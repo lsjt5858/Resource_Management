@@ -25,7 +25,6 @@ private enum Page: String, CaseIterable, Identifiable {
     }
     var pending: String {
         switch self {
-        case .clean: "先做分类扫描和逐项审查，再接可恢复的清理。当前没有删除按钮。"
         case .updates: "待补第三方更新检测、启动项列表和权限保护。当前仅可查看已安装软件。"
         case .ai: "待补缓存、会话及工作树的归属判定；当前不会扫描或修改这些数据。"
         case .tools: "待补菜单栏、系统维护及硬件工具。当前不申请管理员权限。"
@@ -44,6 +43,10 @@ private struct Dashboard: View {
     @State private var search = ""
     @State private var source = "全部来源"
     @State private var reverse = false
+    @State private var ordering: AppOrdering = .name
+    @State private var showLargeFiles = false
+    @State private var candidateRoot: URL?
+    @State private var candidates: CandidateScan.Report?
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var busy = false
@@ -52,24 +55,21 @@ private struct Dashboard: View {
     private var visible: Page { selection ?? .status }
     private var appSources: [String] { ["全部来源"] + Set((apps ?? []).map(\.source)).sorted() }
     private var filteredApps: [InstalledApp] {
-        (apps ?? []).filter { row in
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ordering.arrange((apps ?? []).filter { row in
             (source == "全部来源" || row.source == source) &&
-            (search.trimmingCharacters(in: .whitespaces).isEmpty || [row.name, row.bundle_id, row.uninstall_name].contains { $0.localizedCaseInsensitiveContains(search.trimmingCharacters(in: .whitespaces)) })
-        }.sorted {
-            let comparison = $0.name.localizedStandardCompare($1.name)
-            if comparison == .orderedSame { return $0.path < $1.path }
-            return reverse ? comparison == .orderedDescending : comparison == .orderedAscending
-        }
+            (query.isEmpty || [row.name, row.bundle_id, row.uninstall_name].contains { $0.localizedCaseInsensitiveContains(query) })
+        }, descending: reverse)
     }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
                 Section("已接入 · 只读") {
-                    ForEach([Page.status, .disk, .apps]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
+                    ForEach([Page.status, .disk, .apps, .clean]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
                 }
                 Section("待开发") {
-                    ForEach([Page.clean, .updates, .ai, .tools]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
+                    ForEach([Page.updates, .ai, .tools]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
                 }
             }.navigationSplitViewColumnWidth(min: 170, ideal: 190)
         } detail: {
@@ -80,9 +80,9 @@ private struct Dashboard: View {
                         Text("当前版本只读取数据，不执行清理、卸载或系统设置更改。").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if visible == .disk { Button("选择目录…") { showingPicker = true } }
+                    if visible == .disk || visible == .clean { Button(visible == .clean ? "选择项目…" : "选择目录…") { showingPicker = true } }
                     if busy { Button("取消读取") { stop() } }
-                    else if visible == .status || visible == .apps || (visible == .disk && directory != nil) {
+                    else if visible == .status || visible == .apps || (visible == .disk && directory != nil) || (visible == .clean && candidateRoot != nil) {
                         Button("刷新") { refresh() }
                     }
                 }
@@ -93,6 +93,7 @@ private struct Dashboard: View {
                     case .status: statusPage
                     case .disk: diskPage
                     case .apps: appsPage
+                    case .clean: cleanPage
                     default: ContentUnavailableView("待开发", systemImage: visible.icon, description: Text(visible.pending))
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -107,7 +108,9 @@ private struct Dashboard: View {
         .onDisappear { stop() }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
             switch result {
-            case .success(let url): pick(url)
+            case .success(let url):
+                if visible == .clean { candidates = nil; candidateRoot = url; refresh() }
+                else if visible == .disk { showLargeFiles = false; pick(url) }
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
             }
         }
@@ -149,19 +152,93 @@ private struct Dashboard: View {
                         Button("上一级") { pick(parent) }
                     }
                     Text(scanDescription(report.scan_status, report.total_size))
-                    Text("已统计 \(report.total_files) 个文件").foregroundStyle(.secondary)
+                    if let files = report.total_files { Text("已统计 \(files) 个文件").foregroundStyle(.secondary) }
+                    else if report.scan_status == "complete" { Text("未计入文件").foregroundStyle(.secondary) }
                 }.font(.callout)
-                if let entries = report.entries, !entries.isEmpty {
+                Picker("视图", selection: $showLargeFiles) {
+                    Text("目录内容").tag(false)
+                    Text("最大文件").tag(true)
+                }.pickerStyle(.segmented)
+                if showLargeFiles {
+                    let files = report.rankedLargeFiles
+                    Text("按上游返回的扫描范围和占用排序；未返回时不代表不存在大文件。").font(.caption).foregroundStyle(.secondary)
+                    if files.isEmpty {
+                        ContentUnavailableView("没有返回大文件", systemImage: "doc", description: Text(report.scan_status == "complete" ? "扫描未找到符合上游条件的文件。" : "本次结果未完整覆盖该目录。"))
+                    } else {
+                        Table(files) {
+                            TableColumn("文件") { row in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name)
+                                    Text(row.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            TableColumn("占用") { Text(scanDescription("complete", $0.size)).monospacedDigit() }.width(100)
+                            TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
+                        }
+                    }
+                } else if let entries = report.entries, !entries.isEmpty {
                     Table(entries.sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size }) {
                         TableColumn("名称") { entry in
                             if entry.is_dir { Button { pick(URL(fileURLWithPath: entry.path)) } label: { Label(entry.name, systemImage: "folder") }.buttonStyle(.plain).help("进入目录") }
                             else { Label(entry.name, systemImage: "doc") }
                         }
                         TableColumn("占用") { Text(scanDescription($0.scan_status, $0.size)).monospacedDigit() }.width(min: 120, ideal: 150)
+                        TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
                     }
                 } else { ContentUnavailableView(report.scan_status == "complete" ? "目录为空" : "没有可读取的条目", systemImage: "folder") }
             }
         } else if !busy { ContentUnavailableView("先选择目录", systemImage: "folder", description: Text("结果按占用排序。部分或无法读取的结果不计作空目录。")) }
+    }
+
+    private func revealButton(_ path: String, report: DiskReport) -> some View {
+        Button("在访达显示") {
+            guard let url = report.revealURL(for: path) else {
+                issue = "项目已移动、不可访问，或不在当前扫描目录内。请刷新后重试。"
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }.buttonStyle(.link)
+    }
+
+    private var cleanPage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("只预览你选中的项目根目录，不扫描全盘。按项目标记识别依赖、构建产物和测试缓存；不判断可安全删除，也不会删除文件。")
+                .font(.callout).foregroundStyle(.secondary)
+            if let candidateRoot { Text(candidateRoot.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
+            if let candidates {
+                if !candidates.complete {
+                    Label("部分扫描：有项目被跳过、无法测量，或达到扫描上限。", systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                }
+                if candidates.items.isEmpty {
+                    ContentUnavailableView(candidates.complete ? "未发现已支持的候选项" : "没有可展示的候选项", systemImage: "doc.text.magnifyingglass", description: Text("只覆盖带对应项目标记的依赖、构建产物和测试缓存。"))
+                } else {
+                    List {
+                        ForEach(CandidateScan.Category.allCases, id: \.self) { category in
+                            let items = candidates.items.filter { $0.category == category }
+                            if !items.isEmpty {
+                                Section(category.rawValue) {
+                                    ForEach(items) { item in
+                                        HStack(alignment: .top) {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(item.url.lastPathComponent).font(.headline)
+                                                Text(item.url.path).font(.caption).lineLimit(2).textSelection(.enabled)
+                                                Text(item.reason).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Text(scanDescription(item.complete ? "complete" : "partial", item.measuredBytes)).monospacedDigit()
+                                        }.padding(.vertical, 4)
+                                    }
+                                }
+                            }
+                        }
+                    }.listStyle(.inset)
+                    Text("这里显示的是估算占用，不是可释放空间；未对硬链接或 APFS 共享块去重。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if !busy {
+                ContentUnavailableView("先选择项目根目录", systemImage: "folder", description: Text("例如包含 package.json 或 pyproject.toml 的目录。"))
+            }
+        }
     }
 
     private var appsPage: some View {
@@ -169,7 +246,8 @@ private struct Dashboard: View {
             HStack {
                 TextField("搜索名称或 Bundle ID", text: $search).textFieldStyle(.roundedBorder)
                 Picker("来源", selection: $source) { ForEach(appSources, id: \.self) { Text($0).tag($0) } }.fixedSize()
-                Button(reverse ? "名称降序" : "名称升序") { reverse.toggle() }
+                Picker("排序", selection: $ordering) { ForEach(AppOrdering.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.fixedSize()
+                Button(reverse ? "降序" : "升序") { reverse.toggle() }.help("大小未知的条目始终排在末尾")
             }
             if apps != nil {
                 Text("显示 \(filteredApps.count) 项 · 仅列出 CLI 识别的应用，不含完整 CLI 工具清单").font(.caption).foregroundStyle(.secondary)
@@ -205,12 +283,19 @@ private struct Dashboard: View {
 
     private func refresh() {
         stop(); issue = nil
-        let page = visible, url = directory, ticket = generation
-        guard page == .status || page == .apps || (page == .disk && url != nil) else { return }
+        let page = visible, url = directory, project = candidateRoot, ticket = generation
+        guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
         busy = true
         job = Task {
             defer { if generation == ticket { busy = false; job = nil } }
             do {
+                if page == .clean, let project {
+                    let hasScope = project.startAccessingSecurityScopedResource()
+                    defer { if hasScope { project.stopAccessingSecurityScopedResource() } }
+                    let result = try await CandidateScan.scan(project)
+                    if generation == ticket { candidates = result }
+                    return
+                }
                 let cli = try ReadOnlyCLI.locate()
                 switch page {
                 case .status:

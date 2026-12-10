@@ -19,10 +19,33 @@ public struct DiskReport: Decodable, Sendable {
         public let size: Int64
         public let is_dir: Bool
     }
+    // The Go CLI intentionally uses a smaller schema for this list.
+    public struct LargeFile: Decodable, Sendable, Identifiable {
+        public var id: String { path }
+        public let name, path: String
+        public let size: Int64
+    }
     public let path, scan_status: String
-    public let total_size, total_files: Int64
+    public let total_size: Int64
+    // Go omits total_files for an empty scan.
+    public let total_files: Int64?
     public let entries: [Entry]?
-    public let large_files: [Entry]?
+    public let large_files: [LargeFile]?
+
+    public var rankedLargeFiles: [LargeFile] {
+        (large_files ?? []).sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size }
+    }
+
+    public func revealURL(for path: String) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
+        let directory = URL(fileURLWithPath: self.path).resolvingSymlinksInPath().standardizedFileURL
+        let target = URL(fileURLWithPath: path).standardizedFileURL
+        let resolved = target.resolvingSymlinksInPath().standardizedFileURL
+        let prefix = directory.path == "/" ? "/" : directory.path + "/"
+        guard resolved.path.hasPrefix(prefix), resolved.path != directory.path,
+              FileManager.default.fileExists(atPath: resolved.path) else { return nil }
+        return resolved
+    }
 }
 
 public struct InstalledApp: Decodable, Sendable, Identifiable {
