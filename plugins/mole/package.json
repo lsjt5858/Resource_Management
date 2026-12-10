@@ -7,28 +7,42 @@
   "exports": {
     ".": "./index.js",
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json",
-    "./.claude-plugin/icon.png": "./.claude-plugin/icon.png"
+    "./locale/*.json": "./locale/*.json"
   },
-  "icon": "./.claude-plugin/icon.png",
   "files": [
     "index.js",
     "cordis.patch.yml",
     "locale/*.json",
     "README.zh.md",
     "LICENSE",
-    "skills",
-    ".claude-plugin/icon.png"
+    "skills"
   ],
-  "keywords": ["dsh-plugin", "dsh", "deepseek-harness", "mole", "disk-cleanup", "disk", "clean", "cleanup", "cleaner", "清理", "磁盘清理", "卸载", "macos", "windows", "uninstall", "system-health", "cli"],
-  "homepage": "https://mole.fit",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "mole",
+    "disk-cleanup",
+    "disk",
+    "clean",
+    "cleanup",
+    "cleaner",
+    "清理",
+    "磁盘清理",
+    "卸载",
+    "macos",
+    "windows",
+    "uninstall",
+    "system-health",
+    "cli"
+  ],
+  "homepage": "https://github.com/lsjt5858/Resource_Management",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tw93/Mole.git",
+    "url": "git+https://github.com/lsjt5858/Resource_Management.git",
     "directory": "plugins/mole"
   },
-  "bugs": "https://github.com/tw93/Mole/issues",
-  "author": "Tw93 <hitw93@gmail.com> (https://github.com/tw93)",
+  "bugs": "https://github.com/lsjt5858/Resource_Management/issues",
   "license": "GPL-3.0",
   "engines": {
     "dsh": ">=0.2.0 <0.3.0"

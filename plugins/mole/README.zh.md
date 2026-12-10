@@ -6,7 +6,6 @@
 
 电脑上还没装 Mole 的话，Agent 会先问你，同意后帮你装好。
 
-当然，如果更喜欢 App 形态，可以用官方的界面版本 [Mole](https://mole.fit/zh/)。
 
 安装插件：`dsh plugin --profile <name> add dsh-mole`。
 
