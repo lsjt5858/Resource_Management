@@ -1,22 +1,47 @@
 import ResourceCore
 import SwiftUI
 
+@MainActor
+final class CandidateReviewSession: ObservableObject {
+    @Published var review: CandidateReview
+    private var appliedExclusions: CandidateExclusions
+    let scannedWithRules: Bool
+
+    init(report: CandidateScan.Report, exclusions: CandidateExclusions) {
+        review = CandidateReview(report: report, exclusions: exclusions)
+        appliedExclusions = exclusions
+        scannedWithRules = !exclusions.paths.isEmpty || !exclusions.categories.isEmpty
+    }
+
+    func applyExclusions(_ rules: CandidateExclusions) throws {
+        // A revoked rule can reveal newly measured items only in a fresh report.
+        var effective = appliedExclusions
+        for path in rules.paths where !effective.paths.contains(path) {
+            try effective.addPath(path)
+        }
+        for category in rules.categories { effective.setCategory(category, excluded: true) }
+        guard effective != appliedExclusions else { return }
+        appliedExclusions = effective
+        review.updateExclusions(effective)
+    }
+}
+
 struct CandidateReviewView: View {
-    @State private var review: CandidateReview
+    @ObservedObject var session: CandidateReviewSession
+    let excludePath: (String) -> Void
+    let excludeCategory: (CandidateScan.Category) -> Void
     @State private var details: CandidateScan.Item?
     @State private var showingSummary = false
 
-    init(report: CandidateScan.Report) {
-        _review = State(initialValue: CandidateReview(report: report))
-    }
+    private var review: CandidateReview { session.review }
 
-    var body: some View {
+    private var reviewList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("推荐审查") { review.apply(.recommended) }
+                Button("推荐审查") { session.review.apply(.recommended) }
                     .help("只选择本次完整扫描中识别到的测试或检查缓存")
-                Button("全选可审查项") { review.apply(.all) }
-                Button("取消全选") { review.apply(.none) }
+                Button("全选可审查项") { session.review.apply(.all) }
+                Button("取消全选") { session.review.apply(.none) }
                     .disabled(review.selected.isEmpty)
                 Spacer()
                 Button("查看已选（\(review.selected.count)）") { showingSummary = true }
@@ -24,7 +49,7 @@ struct CandidateReviewView: View {
             }
             List {
                 ForEach(CandidateScan.Category.allCases, id: \.self) { category in
-                    let items = review.report.items.filter { $0.category == category }
+                    let items = review.visibleItems.filter { $0.category == category }
                     if !items.isEmpty {
                         Section {
                             ForEach(items) { item in row(item) }
@@ -32,9 +57,12 @@ struct CandidateReviewView: View {
                             HStack {
                                 Text(category.rawValue)
                                 Spacer()
-                                Button("选中本类") { review.apply(.category(category)) }
+                                Button("选中本类") { session.review.apply(.category(category)) }
                                     .buttonStyle(.borderless)
                                     .disabled(items.allSatisfy { review.risk(for: $0) == .protected })
+                                Button("排除此类") { excludeCategory(category) }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("排除类别：\(category.rawValue)")
                             }
                         }
                     }
@@ -42,6 +70,19 @@ struct CandidateReviewView: View {
             }.listStyle(.inset)
             Text("首次扫描或重新扫描后不默认勾选；未检查运行中的进程或版本控制。占用估算不是可释放空间。")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if review.visibleItems.isEmpty {
+                emptyReview
+            } else {
+                reviewList
+            }
+        }
+        .onChange(of: review.visibleItems.map(\.id)) { _, ids in
+            if let details, !ids.contains(details.id) { self.details = nil }
         }
         .sheet(item: $details) { detail in
             VStack(alignment: .leading, spacing: 12) {
@@ -76,11 +117,27 @@ struct CandidateReviewView: View {
         }
     }
 
+    private var emptyReview: some View {
+        let filtered = session.scannedWithRules || !review.report.items.isEmpty
+        let title = if !review.report.items.isEmpty {
+            "本次候选项已全部排除"
+        } else if session.scannedWithRules {
+            "按排除规则扫描后未发现候选项"
+        } else {
+            review.report.complete ? "未发现已支持的候选项" : "没有可展示的候选项"
+        }
+        return ContentUnavailableView(
+            title,
+            systemImage: "doc.text.magnifyingglass",
+            description: Text(filtered ? "可在「排除规则…」中调整规则，刷新后重新查找。" : "只覆盖带对应项目标记的依赖、构建产物和测试缓存。")
+        )
+    }
+
     private func row(_ item: CandidateScan.Item) -> some View {
         let risk = review.risk(for: item)
         return HStack(alignment: .top, spacing: 10) {
             Toggle("选择 \(item.url.lastPathComponent) 供审查", isOn: Binding(
-                get: { review.selected.contains(item.id) }, set: { review.set(item.id, selected: $0) }
+                get: { review.selected.contains(item.id) }, set: { session.review.set(item.id, selected: $0) }
             )).toggleStyle(.checkbox).labelsHidden().disabled(risk == .protected)
                 .accessibilityLabel("选择 \(item.url.lastPathComponent) 供审查")
             VStack(alignment: .leading, spacing: 3) {
@@ -93,6 +150,8 @@ struct CandidateReviewView: View {
             Text(size(item)).monospacedDigit()
             Button("详情") { details = item }.buttonStyle(.borderless)
                 .accessibilityLabel("\(item.url.lastPathComponent) 的详情")
+            Button("排除此路径") { excludePath(item.url.path) }.buttonStyle(.borderless)
+                .accessibilityLabel("排除此路径：\(item.url.path)")
         }.padding(.vertical, 4)
     }
 

@@ -52,7 +52,7 @@ public enum CandidateScan {
 
     private static let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .isPackageKey, .isUbiquitousItemKey, .volumeIsLocalKey, .volumeIdentifierKey, .volumeURLKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
 
-    @concurrent public static func scan(_ chosen: URL) async throws -> Report {
+    @concurrent public static func scan(_ chosen: URL, excluding exclusions: CandidateExclusions = CandidateExclusions()) async throws -> Report {
         try Task.checkCancellation()
         guard chosen.isFileURL else { throw ScanError.unsupportedDirectory }
         let root = chosen.standardizedFileURL
@@ -87,11 +87,15 @@ public enum CandidateScan {
             return v?.isRegularFile == true && v?.isSymbolicLink != true
         }
         for rule in rules {
+            let candidate = resolved.appendingPathComponent(rule.name, isDirectory: true)
+            if exclusions.excludes(candidate, category: rule.category) {
+                try Task.checkCancellation()
+                continue
+            }
             guard try budget() else { break }
             var markers = rule.matches.filter { marker($0, at: resolved) }
             guard !markers.isEmpty, (rule.category == .testCache || marker("package.json", at: resolved)) else { continue }
             if rule.category != .testCache { markers.insert("package.json", at: 0) }
-            let candidate = resolved.appendingPathComponent(rule.name, isDirectory: true)
             guard let v = try? candidate.resourceValues(forKeys: keys), v.isDirectory == true else { continue }
             guard v.isSymbolicLink != true, v.isPackage != true, v.isUbiquitousItem != true,
                   (v.volumeIdentifier as? NSObject) == volume,

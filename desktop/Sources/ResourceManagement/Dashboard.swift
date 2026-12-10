@@ -4,8 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main struct ResourceManagementApp: App {
+    @StateObject private var exclusionPreferences = CandidateExclusionPreferences()
+
     var body: some Scene {
-        WindowGroup("资源管理") { Dashboard().frame(minWidth: 820, minHeight: 530) }
+        WindowGroup("资源管理") {
+            Dashboard(exclusionPreferences: exclusionPreferences).frame(minWidth: 820, minHeight: 530)
+        }
     }
 }
 
@@ -34,6 +38,7 @@ private enum Page: String, CaseIterable, Identifiable {
 }
 
 private struct Dashboard: View {
+    @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
     @State private var selection: Page? = .status
     @State private var snapshot: Snapshot?
     @State private var report: DiskReport?
@@ -46,8 +51,10 @@ private struct Dashboard: View {
     @State private var ordering: AppOrdering = .name
     @State private var showLargeFiles = false
     @State private var candidateRoot: URL?
-    @State private var candidates: CandidateScan.Report?
+    @State private var candidates: CandidateReviewSession?
     @State private var candidateSnapshot = UUID()
+    @State private var candidateScanRevision: UUID?
+    @State private var showingExclusions = false
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var busy = false
@@ -103,9 +110,11 @@ private struct Dashboard: View {
         .task { if snapshot == nil && !busy && visible == .status { refresh() } }
         .onChange(of: selection) { _, new in
             stop(); issue = nil
+            if new != .clean { candidates?.review.apply(.none) }
             if new == .apps && apps == nil { refresh() }
             if new == .status && snapshot == nil { refresh() }
         }
+        .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
         .onDisappear { stop() }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
             switch result {
@@ -205,19 +214,59 @@ private struct Dashboard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("只预览你选中的项目根目录，不扫描全盘。按项目标记识别依赖、构建产物和测试缓存；不判断可安全删除，也不会删除文件。")
                 .font(.callout).foregroundStyle(.secondary)
-            if let candidateRoot { Text(candidateRoot.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
-            if let candidates {
-                if !candidates.complete {
+            HStack {
+                if let candidateRoot { Text(candidateRoot.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
+                Spacer()
+                Button("排除规则…") { showingExclusions = true }
+            }
+            if exclusionPreferences.rules == nil {
+                ContentUnavailableView {
+                    Label("排除规则不可用", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text(CandidateExclusionPreferences.SaveError.unavailable.localizedDescription)
+                } actions: {
+                    Button("重试读取规则") { _ = exclusionPreferences.reloadRules() }
+                }
+            } else if let candidates {
+                if !candidates.review.report.complete {
                     Label("部分扫描：有项目被跳过、无法测量，或达到扫描上限。", systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
                 }
-                if candidates.items.isEmpty {
-                    ContentUnavailableView(candidates.complete ? "未发现已支持的候选项" : "没有可展示的候选项", systemImage: "doc.text.magnifyingglass", description: Text("只覆盖带对应项目标记的依赖、构建产物和测试缓存。"))
-                } else {
-                    CandidateReviewView(report: candidates).id(candidateSnapshot)
-                }
-            } else if !busy {
+                CandidateReviewView(
+                    session: candidates,
+                    excludePath: { path in editExclusions { try $0.addPath(path) } },
+                    excludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
+                ).id(candidateSnapshot)
+            } else if !busy && candidateRoot == nil {
                 ContentUnavailableView("先选择项目根目录", systemImage: "folder", description: Text("例如包含 package.json 或 pyproject.toml 的目录。"))
+            } else if !busy && issue == nil {
+                ContentUnavailableView("暂无候选扫描结果", systemImage: "doc.text.magnifyingglass", description: Text("点击刷新扫描当前项目。"))
             }
+        }
+        .sheet(isPresented: $showingExclusions) { CandidateExclusionsView(preferences: exclusionPreferences) }
+    }
+
+    private func exclusionsChanged(_ rules: CandidateExclusions?) {
+        // The publisher also emits its current value on subscription.
+        if let candidateScanRevision, candidateScanRevision != exclusionPreferences.revision {
+            stop()
+            if visible == .clean && rules != nil {
+                issue = "排除规则已更改，已停止扫描。请刷新后重新扫描。"
+            }
+        }
+        guard let rules else { candidates = nil; return }
+        do { try candidates?.applyExclusions(rules) }
+        catch {
+            candidates = nil
+            if visible == .clean { issue = "无法更新当前审查结果。请刷新后重新扫描。" }
+        }
+    }
+
+    private func editExclusions(_ edit: (inout CandidateExclusions) throws -> Void) {
+        issue = nil
+        do {
+            try exclusionPreferences.update(edit)
+        } catch {
+            issue = error.localizedDescription
         }
     }
 
@@ -259,22 +308,50 @@ private struct Dashboard: View {
         switch state { case "complete": return size; case "partial": return "至少 \(size)（部分）"; default: return "未能测量" }
     }
     private func pick(_ url: URL) { report = nil; directory = url; refresh() }
-    private func stop() { generation = UUID(); job?.cancel(); job = nil; busy = false }
+    private func stop() {
+        generation = UUID()
+        job?.cancel()
+        job = nil
+        candidateScanRevision = nil
+        busy = false
+    }
 
     private func refresh() {
         stop(); issue = nil
         let page = visible, url = directory, project = candidateRoot, ticket = generation
         guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
+        let scanRules: CandidateExclusions?
+        if page == .clean {
+            candidates = nil
+            guard let rules = exclusionPreferences.reloadRules() else { return }
+            scanRules = rules
+        } else {
+            scanRules = nil
+        }
+        let scanRevision = exclusionPreferences.revision
+        candidateScanRevision = scanRules == nil ? nil : scanRevision
         busy = true
-        if page == .clean { candidates = nil }
         job = Task {
-            defer { if generation == ticket { busy = false; job = nil } }
+            defer {
+                if generation == ticket {
+                    busy = false
+                    job = nil
+                    candidateScanRevision = nil
+                }
+            }
             do {
-                if page == .clean, let project {
+                if page == .clean, let project, let scanRules {
+                    try Task.checkCancellation()
                     let hasScope = project.startAccessingSecurityScopedResource()
                     defer { if hasScope { project.stopAccessingSecurityScopedResource() } }
-                    let result = try await CandidateScan.scan(project)
-                    if generation == ticket { candidates = result; candidateSnapshot = UUID() }
+                    let result = try await CandidateScan.scan(project, excluding: scanRules)
+                    guard generation == ticket else { return }
+                    guard exclusionPreferences.revision == scanRevision else {
+                        issue = "扫描期间排除规则已更改。请刷新后重新扫描。"
+                        return
+                    }
+                    candidates = CandidateReviewSession(report: result, exclusions: scanRules)
+                    candidateSnapshot = UUID()
                     return
                 }
                 let cli = try ReadOnlyCLI.locate()

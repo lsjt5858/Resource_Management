@@ -14,8 +14,21 @@ public struct CandidateReview: Sendable {
 
     public let report: CandidateScan.Report
     public private(set) var selected: Set<String> = []
+    private var exclusions: CandidateExclusions
 
-    public init(report: CandidateScan.Report) { self.report = report }
+    public init(report: CandidateScan.Report, exclusions: CandidateExclusions = CandidateExclusions()) {
+        self.report = report
+        self.exclusions = exclusions
+    }
+
+    public var visibleItems: [CandidateScan.Item] {
+        report.items.filter { !exclusions.excludes($0.url, category: $0.category) }
+    }
+
+    public mutating func updateExclusions(_ exclusions: CandidateExclusions) {
+        self.exclusions = exclusions
+        selected.formIntersection(visibleItems.map(\.id))
+    }
 
     public func risk(for item: CandidateScan.Item) -> Risk {
         if !item.complete { return .protected }
@@ -34,21 +47,21 @@ public struct CandidateReview: Sendable {
     }
 
     public mutating func set(_ id: String, selected enabled: Bool) {
-        guard let item = report.items.first(where: { $0.id == id }), risk(for: item) != .protected else { return }
+        guard let item = visibleItems.first(where: { $0.id == id }), risk(for: item) != .protected else { return }
         if enabled { selected.insert(id) } else { selected.remove(id) }
     }
 
     public mutating func apply(_ scope: Scope) {
         switch scope {
         case .none: selected.removeAll()
-        case .recommended: selected = Set(report.items.filter { risk(for: $0) == .recommended }.map(\.id))
-        case .all: selected = Set(report.items.filter { risk(for: $0) != .protected }.map(\.id))
+        case .recommended: selected = Set(visibleItems.filter { risk(for: $0) == .recommended }.map(\.id))
+        case .all: selected = Set(visibleItems.filter { risk(for: $0) != .protected }.map(\.id))
         case .category(let category):
-            selected.formUnion(report.items.filter { $0.category == category && risk(for: $0) != .protected }.map(\.id))
+            selected.formUnion(visibleItems.filter { $0.category == category && risk(for: $0) != .protected }.map(\.id))
         }
     }
 
-    public var selectedItems: [CandidateScan.Item] { report.items.filter { selected.contains($0.id) } }
+    public var selectedItems: [CandidateScan.Item] { visibleItems.filter { selected.contains($0.id) } }
     public var selectedEstimatedBytes: Int64? {
         var total: Int64 = 0
         for item in selectedItems {
