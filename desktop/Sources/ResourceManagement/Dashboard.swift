@@ -4,12 +4,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main struct ResourceManagementApp: App {
+    @NSApplicationDelegateAdaptor(ResourceManagementAppDelegate.self) private var appDelegate
     @StateObject private var exclusionPreferences = CandidateExclusionPreferences()
 
     var body: some Scene {
         WindowGroup("资源管理") {
             Dashboard(exclusionPreferences: exclusionPreferences).frame(minWidth: 820, minHeight: 530)
         }
+    }
+}
+
+private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // SwiftPM's Bundle.module traps if the executable's resource bundle is missing.
+        let bundleURL = Bundle.main.bundleURL.appendingPathComponent("ResourceManagement_ResourceManagement.bundle")
+        guard let app = notification.object as? NSApplication,
+              Bundle(url: bundleURL) != nil,
+              let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
+              let image = NSImage(contentsOf: url), image.isValid else { return }
+
+        app.applicationIconImage = image
     }
 }
 

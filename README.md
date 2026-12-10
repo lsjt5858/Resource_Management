@@ -1,5 +1,7 @@
 # Resource Management · 资源管理
 
+<img src="desktop/Sources/ResourceManagement/Resources/ProjectLogo.png" alt="Resource Management（资源管理）毛绒玩偶标志" width="120">
+
 面向自用的 macOS 资源管理工具。SwiftUI 桌面端采用独立名称和界面，底层复用 Mole 开源命令行工具的部分功能。与已安装的官方桌面应用相互独立。
 
 ## 当前可用
