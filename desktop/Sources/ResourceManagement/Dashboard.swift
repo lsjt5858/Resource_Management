@@ -16,10 +16,14 @@ import UniformTypeIdentifiers
 
 private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let app = notification.object as? NSApplication else { return }
+
+        // 通过 swift run 启动的可执行文件需要显式注册为普通应用，才会出现在 Dock。
+        _ = app.setActivationPolicy(.regular)
+
         // SwiftPM's Bundle.module traps if the executable's resource bundle is missing.
         let bundleURL = Bundle.main.bundleURL.appendingPathComponent("ResourceManagement_ResourceManagement.bundle")
-        guard let app = notification.object as? NSApplication,
-              Bundle(url: bundleURL) != nil,
+        guard Bundle(url: bundleURL) != nil,
               let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
               let image = NSImage(contentsOf: url), image.isValid else { return }
 
