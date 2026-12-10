@@ -1,0 +1,106 @@
+import ResourceCore
+import SwiftUI
+
+struct CandidateReviewView: View {
+    @State private var review: CandidateReview
+    @State private var details: CandidateScan.Item?
+    @State private var showingSummary = false
+
+    init(report: CandidateScan.Report) {
+        _review = State(initialValue: CandidateReview(report: report))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button("推荐审查") { review.apply(.recommended) }
+                    .help("只选择本次完整扫描中识别到的测试或检查缓存")
+                Button("全选可审查项") { review.apply(.all) }
+                Button("取消全选") { review.apply(.none) }
+                    .disabled(review.selected.isEmpty)
+                Spacer()
+                Button("查看已选（\(review.selected.count)）") { showingSummary = true }
+                    .disabled(review.selected.isEmpty)
+            }
+            List {
+                ForEach(CandidateScan.Category.allCases, id: \.self) { category in
+                    let items = review.report.items.filter { $0.category == category }
+                    if !items.isEmpty {
+                        Section {
+                            ForEach(items) { item in row(item) }
+                        } header: {
+                            HStack {
+                                Text(category.rawValue)
+                                Spacer()
+                                Button("选中本类") { review.apply(.category(category)) }
+                                    .buttonStyle(.borderless)
+                                    .disabled(items.allSatisfy { review.risk(for: $0) == .protected })
+                            }
+                        }
+                    }
+                }
+            }.listStyle(.inset)
+            Text("首次扫描或重新扫描后不默认勾选；未检查运行中的进程或版本控制。占用估算不是可释放空间。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .sheet(item: $details) { detail in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(detail.url.lastPathComponent).font(.title2)
+                Text(review.risk(for: detail).rawValue).font(.headline)
+                Text(detail.url.path).textSelection(.enabled)
+                Text("识别依据：\(detail.reason)")
+                Text("检测到：\(detail.matchedMarkers.joined(separator: "、"))")
+                Text("测量：\(size(detail))")
+                ForEach(CandidateScan.Limitation.allCases.filter { detail.limitations.contains($0) }, id: \.self) { limit in
+                    Label(limit.rawValue, systemImage: "exclamationmark.circle")
+                }
+                Text(review.retentionNote(for: detail)).foregroundStyle(.secondary)
+                HStack { Spacer(); Button("关闭") { details = nil }.keyboardShortcut(.defaultAction) }
+            }.padding(24).frame(minWidth: 430, idealWidth: 530)
+        }
+        .sheet(isPresented: $showingSummary) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("已选审查清单").font(.title2)
+                Text("共 \(review.selected.count) 项 · 估算占用 \(review.selectedEstimatedBytes.map(format) ?? "无法汇总")")
+                Text("仅供核对。不对硬链接或 APFS 共享块去重，不代表可释放空间，此窗口不会修改文件。")
+                    .font(.callout).foregroundStyle(.secondary)
+                List(review.selectedItems) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.url.lastPathComponent).font(.headline)
+                        Text(item.url.path).textSelection(.enabled)
+                        Text("\(review.risk(for: item).rawValue) · \(size(item))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                HStack { Spacer(); Button("返回审查") { showingSummary = false }.keyboardShortcut(.defaultAction) }
+            }.padding(24).frame(minWidth: 450, minHeight: 330)
+        }
+    }
+
+    private func row(_ item: CandidateScan.Item) -> some View {
+        let risk = review.risk(for: item)
+        return HStack(alignment: .top, spacing: 10) {
+            Toggle("选择 \(item.url.lastPathComponent) 供审查", isOn: Binding(
+                get: { review.selected.contains(item.id) }, set: { review.set(item.id, selected: $0) }
+            )).toggleStyle(.checkbox).labelsHidden().disabled(risk == .protected)
+                .accessibilityLabel("选择 \(item.url.lastPathComponent) 供审查")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.url.lastPathComponent).font(.headline)
+                Text(item.url.path).font(.caption).lineLimit(2).textSelection(.enabled)
+                Text(risk.rawValue).font(.caption)
+                    .foregroundStyle(risk == .protected ? Color.orange : Color.secondary)
+            }
+            Spacer()
+            Text(size(item)).monospacedDigit()
+            Button("详情") { details = item }.buttonStyle(.borderless)
+                .accessibilityLabel("\(item.url.lastPathComponent) 的详情")
+        }.padding(.vertical, 4)
+    }
+
+    private func size(_ item: CandidateScan.Item) -> String {
+        item.complete ? format(item.measuredBytes) : (item.measuredBytes > 0 ? "已测 \(format(item.measuredBytes))（部分）" : "未能完整测量")
+    }
+
+    private func format(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}

@@ -1,0 +1,61 @@
+import Foundation
+
+/// Selection is local to one scan snapshot and never authorizes a file operation.
+public struct CandidateReview: Sendable {
+    public enum Risk: String, Sendable {
+        case recommended = "建议优先审查"
+        case manual = "需人工确认"
+        case protected = "保留 · 不可勾选"
+    }
+
+    public enum Scope: Sendable {
+        case recommended, all, category(CandidateScan.Category), none
+    }
+
+    public let report: CandidateScan.Report
+    public private(set) var selected: Set<String> = []
+
+    public init(report: CandidateScan.Report) { self.report = report }
+
+    public func risk(for item: CandidateScan.Item) -> Risk {
+        if !item.complete { return .protected }
+        if item.category == .testCache && report.complete { return .recommended }
+        return .manual
+    }
+
+    public func retentionNote(for item: CandidateScan.Item) -> String {
+        switch risk(for: item) {
+        case .protected: return "范围或占用未能完整核实；本次只展示，不加入待审查清单。"
+        case .recommended: return "已识别为测试或检查缓存，扫描未发现需跳过的内容。未检查运行中的进程或版本控制；这不是删除建议。"
+        case .manual:
+            if !report.complete { return "本次报告不完整，不能自动推荐；可手动加入审查清单，不代表可以删除。" }
+            return item.category == .dependencies ? "依赖可能仍在使用，重新安装可能需要网络或私有源。" : "构建目录可能仍在使用，重建依赖项目当前配置。"
+        }
+    }
+
+    public mutating func set(_ id: String, selected enabled: Bool) {
+        guard let item = report.items.first(where: { $0.id == id }), risk(for: item) != .protected else { return }
+        if enabled { selected.insert(id) } else { selected.remove(id) }
+    }
+
+    public mutating func apply(_ scope: Scope) {
+        switch scope {
+        case .none: selected.removeAll()
+        case .recommended: selected = Set(report.items.filter { risk(for: $0) == .recommended }.map(\.id))
+        case .all: selected = Set(report.items.filter { risk(for: $0) != .protected }.map(\.id))
+        case .category(let category):
+            selected.formUnion(report.items.filter { $0.category == category && risk(for: $0) != .protected }.map(\.id))
+        }
+    }
+
+    public var selectedItems: [CandidateScan.Item] { report.items.filter { selected.contains($0.id) } }
+    public var selectedEstimatedBytes: Int64? {
+        var total: Int64 = 0
+        for item in selectedItems {
+            let (sum, overflow) = total.addingReportingOverflow(item.measuredBytes)
+            if overflow { return nil }
+            total = sum
+        }
+        return total
+    }
+}

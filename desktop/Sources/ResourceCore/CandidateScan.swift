@@ -8,13 +8,21 @@ public enum CandidateScan {
         case testCache = "测试与检查缓存"
     }
 
+    public enum Limitation: String, CaseIterable, Sendable {
+        case protectedContent = "跳过链接、包、云端项目、Git 元数据或其他卷的内容"
+        case unreadable = "部分内容不可读取或无法测量"
+        case budget = "达到扫描时间或条目上限"
+    }
+
     public struct Item: Identifiable, Sendable {
         public var id: String { url.path }
         public let url: URL
         public let category: Category
         public let reason: String
+        public let matchedMarkers: [String]
         public let measuredBytes: Int64
-        public let complete: Bool
+        public let limitations: Set<Limitation>
+        public var complete: Bool { limitations.isEmpty }
     }
 
     public struct Report: Sendable {
@@ -80,34 +88,35 @@ public enum CandidateScan {
         }
         for rule in rules {
             guard try budget() else { break }
-            guard rule.matches.contains(where: { marker($0, at: resolved) }),
-                  (rule.category == .testCache || marker("package.json", at: resolved)) else { continue }
+            var markers = rule.matches.filter { marker($0, at: resolved) }
+            guard !markers.isEmpty, (rule.category == .testCache || marker("package.json", at: resolved)) else { continue }
+            if rule.category != .testCache { markers.insert("package.json", at: 0) }
             let candidate = resolved.appendingPathComponent(rule.name, isDirectory: true)
             guard let v = try? candidate.resourceValues(forKeys: keys), v.isDirectory == true else { continue }
             guard v.isSymbolicLink != true, v.isPackage != true, v.isUbiquitousItem != true,
                   (v.volumeIdentifier as? NSObject) == volume,
                   candidate.resolvingSymlinksInPath().path == candidate.path else { partial = true; continue }
-            var issue = false
+            var limitations: Set<Limitation> = []
             var bytes: Int64 = 0
-            if let walker = fm.enumerator(at: candidate, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in issue = true; return true }) {
+            if let walker = fm.enumerator(at: candidate, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in limitations.insert(.unreadable); return true }) {
                 while let url = walker.nextObject() as? URL {
-                    guard try budget() else { issue = true; break }
-                    guard let meta = try? url.resourceValues(forKeys: keys) else { issue = true; walker.skipDescendants(); continue }
+                    guard try budget() else { limitations.insert(.budget); break }
+                    guard let meta = try? url.resourceValues(forKeys: keys) else { limitations.insert(.unreadable); walker.skipDescendants(); continue }
                     if meta.isSymbolicLink == true || meta.isPackage == true || meta.isUbiquitousItem == true ||
-                       url.lastPathComponent == ".git" || (meta.volumeIdentifier as? NSObject) != volume {
-                        issue = true; walker.skipDescendants(); continue
+                       url.lastPathComponent.lowercased() == ".git" || (meta.volumeIdentifier as? NSObject) != volume {
+                        limitations.insert(.protectedContent); walker.skipDescendants(); continue
                     }
                     if meta.isRegularFile == true {
                         if let size = meta.totalFileAllocatedSize ?? meta.fileAllocatedSize, size >= 0 {
                             let (sum, overflow) = bytes.addingReportingOverflow(Int64(size))
-                            if overflow { issue = true; break }
+                            if overflow { limitations.insert(.unreadable); break }
                             bytes = sum
-                        } else { issue = true }
+                        } else { limitations.insert(.unreadable) }
                     }
                 }
-            } else { issue = true }
-            if issue { partial = true }
-            items.append(Item(url: candidate, category: rule.category, reason: rule.reason, measuredBytes: bytes, complete: !issue))
+            } else { limitations.insert(.unreadable) }
+            if !limitations.isEmpty { partial = true }
+            items.append(Item(url: candidate, category: rule.category, reason: rule.reason, matchedMarkers: markers, measuredBytes: bytes, limitations: limitations))
         }
         return Report(items: items, complete: !partial)
     }

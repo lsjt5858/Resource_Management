@@ -47,6 +47,7 @@ private struct Dashboard: View {
     @State private var showLargeFiles = false
     @State private var candidateRoot: URL?
     @State private var candidates: CandidateScan.Report?
+    @State private var candidateSnapshot = UUID()
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var busy = false
@@ -212,28 +213,7 @@ private struct Dashboard: View {
                 if candidates.items.isEmpty {
                     ContentUnavailableView(candidates.complete ? "未发现已支持的候选项" : "没有可展示的候选项", systemImage: "doc.text.magnifyingglass", description: Text("只覆盖带对应项目标记的依赖、构建产物和测试缓存。"))
                 } else {
-                    List {
-                        ForEach(CandidateScan.Category.allCases, id: \.self) { category in
-                            let items = candidates.items.filter { $0.category == category }
-                            if !items.isEmpty {
-                                Section(category.rawValue) {
-                                    ForEach(items) { item in
-                                        HStack(alignment: .top) {
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                Text(item.url.lastPathComponent).font(.headline)
-                                                Text(item.url.path).font(.caption).lineLimit(2).textSelection(.enabled)
-                                                Text(item.reason).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            Text(scanDescription(item.complete ? "complete" : "partial", item.measuredBytes)).monospacedDigit()
-                                        }.padding(.vertical, 4)
-                                    }
-                                }
-                            }
-                        }
-                    }.listStyle(.inset)
-                    Text("这里显示的是估算占用，不是可释放空间；未对硬链接或 APFS 共享块去重。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    CandidateReviewView(report: candidates).id(candidateSnapshot)
                 }
             } else if !busy {
                 ContentUnavailableView("先选择项目根目录", systemImage: "folder", description: Text("例如包含 package.json 或 pyproject.toml 的目录。"))
@@ -286,6 +266,7 @@ private struct Dashboard: View {
         let page = visible, url = directory, project = candidateRoot, ticket = generation
         guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
         busy = true
+        if page == .clean { candidates = nil }
         job = Task {
             defer { if generation == ticket { busy = false; job = nil } }
             do {
@@ -293,7 +274,7 @@ private struct Dashboard: View {
                     let hasScope = project.startAccessingSecurityScopedResource()
                     defer { if hasScope { project.stopAccessingSecurityScopedResource() } }
                     let result = try await CandidateScan.scan(project)
-                    if generation == ticket { candidates = result }
+                    if generation == ticket { candidates = result; candidateSnapshot = UUID() }
                     return
                 }
                 let cli = try ReadOnlyCLI.locate()
