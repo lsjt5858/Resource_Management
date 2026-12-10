@@ -61,6 +61,12 @@ private struct Dashboard: View {
     @State private var issue: String?
 
     private var visible: Page { selection ?? .status }
+    private var pageSelection: Binding<Page?> {
+        Binding(get: { selection }, set: { page in
+            if selection == .clean && page != .clean { candidates?.resetSelection() }
+            selection = page
+        })
+    }
     private var appSources: [String] { ["全部来源"] + Set((apps ?? []).map(\.source)).sorted() }
     private var filteredApps: [InstalledApp] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,7 +78,7 @@ private struct Dashboard: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: pageSelection) {
                 Section("已接入 · 只读") {
                     ForEach([Page.status, .disk, .apps, .clean]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
                 }
@@ -110,16 +116,15 @@ private struct Dashboard: View {
         .task { if snapshot == nil && !busy && visible == .status { refresh() } }
         .onChange(of: selection) { _, new in
             stop(); issue = nil
-            if new != .clean { candidates?.review.apply(.none) }
             if new == .apps && apps == nil { refresh() }
             if new == .status && snapshot == nil { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
-        .onDisappear { stop() }
+        .onDisappear { candidates?.resetSelection(); stop() }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url):
-                if visible == .clean { candidates = nil; candidateRoot = url; refresh() }
+                if visible == .clean { candidateRoot = url; refresh() }
                 else if visible == .disk { showLargeFiles = false; pick(url) }
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
             }
@@ -253,10 +258,10 @@ private struct Dashboard: View {
                 issue = "排除规则已更改，已停止扫描。请刷新后重新扫描。"
             }
         }
-        guard let rules else { candidates = nil; return }
+        guard let rules else { discardCandidates(); return }
         do { try candidates?.applyExclusions(rules) }
         catch {
-            candidates = nil
+            discardCandidates()
             if visible == .clean { issue = "无法更新当前审查结果。请刷新后重新扫描。" }
         }
     }
@@ -316,13 +321,18 @@ private struct Dashboard: View {
         busy = false
     }
 
+    private func discardCandidates() {
+        candidates?.resetSelection()
+        candidates = nil
+    }
+
     private func refresh() {
         stop(); issue = nil
         let page = visible, url = directory, project = candidateRoot, ticket = generation
         guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
         let scanRules: CandidateExclusions?
         if page == .clean {
-            candidates = nil
+            discardCandidates()
             guard let rules = exclusionPreferences.reloadRules() else { return }
             scanRules = rules
         } else {

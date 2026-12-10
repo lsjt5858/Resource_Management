@@ -1,9 +1,11 @@
+import AppKit
 import ResourceCore
 import SwiftUI
 
 @MainActor
 final class CandidateReviewSession: ObservableObject {
     @Published var review: CandidateReview
+    @Published private(set) var selectionRevision = UUID()
     private var appliedExclusions: CandidateExclusions
     let scannedWithRules: Bool
 
@@ -11,6 +13,12 @@ final class CandidateReviewSession: ObservableObject {
         review = CandidateReview(report: report, exclusions: exclusions)
         appliedExclusions = exclusions
         scannedWithRules = !exclusions.paths.isEmpty || !exclusions.categories.isEmpty
+    }
+
+    func resetSelection() {
+        // A sheet can still hold this session while it is being dismissed.
+        selectionRevision = UUID()
+        if !review.selected.isEmpty { review.apply(.none) }
     }
 
     func applyExclusions(_ rules: CandidateExclusions) throws {
@@ -27,11 +35,16 @@ final class CandidateReviewSession: ObservableObject {
 }
 
 struct CandidateReviewView: View {
+    private struct SummaryPresentation: Identifiable {
+        let id = UUID()
+        let selectionRevision: UUID
+    }
+
     @ObservedObject var session: CandidateReviewSession
     let excludePath: (String) -> Void
     let excludeCategory: (CandidateScan.Category) -> Void
     @State private var details: CandidateScan.Item?
-    @State private var showingSummary = false
+    @State private var summary: SummaryPresentation?
 
     private var review: CandidateReview { session.review }
 
@@ -44,8 +57,9 @@ struct CandidateReviewView: View {
                 Button("取消全选") { session.review.apply(.none) }
                     .disabled(review.selected.isEmpty)
                 Spacer()
-                Button("查看已选（\(review.selected.count)）") { showingSummary = true }
-                    .disabled(review.selected.isEmpty)
+                Button("查看已选（\(review.selected.count)）") {
+                    summary = SummaryPresentation(selectionRevision: session.selectionRevision)
+                }.disabled(review.selected.isEmpty)
             }
             List {
                 ForEach(CandidateScan.Category.allCases, id: \.self) { category in
@@ -84,6 +98,7 @@ struct CandidateReviewView: View {
         .onChange(of: review.visibleItems.map(\.id)) { _, ids in
             if let details, !ids.contains(details.id) { self.details = nil }
         }
+        .onChange(of: session.selectionRevision) { _, _ in summary = nil }
         .sheet(item: $details) { detail in
             VStack(alignment: .leading, spacing: 12) {
                 Text(detail.url.lastPathComponent).font(.title2)
@@ -99,21 +114,8 @@ struct CandidateReviewView: View {
                 HStack { Spacer(); Button("关闭") { details = nil }.keyboardShortcut(.defaultAction) }
             }.padding(24).frame(minWidth: 430, idealWidth: 530)
         }
-        .sheet(isPresented: $showingSummary) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("已选审查清单").font(.title2)
-                Text("共 \(review.selected.count) 项 · 估算占用 \(review.selectedEstimatedBytes.map(format) ?? "无法汇总")")
-                Text("仅供核对。不对硬链接或 APFS 共享块去重，不代表可释放空间，此窗口不会修改文件。")
-                    .font(.callout).foregroundStyle(.secondary)
-                List(review.selectedItems) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.url.lastPathComponent).font(.headline)
-                        Text(item.url.path).textSelection(.enabled)
-                        Text("\(review.risk(for: item).rawValue) · \(size(item))").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                HStack { Spacer(); Button("返回审查") { showingSummary = false }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(minWidth: 450, minHeight: 330)
+        .sheet(item: $summary) { presentation in
+            CandidateReviewSummaryView(session: session, selectionRevision: presentation.selectionRevision)
         }
     }
 
@@ -154,12 +156,74 @@ struct CandidateReviewView: View {
                 .accessibilityLabel("排除此路径：\(item.url.path)")
         }.padding(.vertical, 4)
     }
+}
 
-    private func size(_ item: CandidateScan.Item) -> String {
-        item.complete ? format(item.measuredBytes) : (item.measuredBytes > 0 ? "已测 \(format(item.measuredBytes))（部分）" : "未能完整测量")
+private struct CandidateReviewSummaryView: View {
+    @ObservedObject var session: CandidateReviewSession
+    let selectionRevision: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var copyFeedback: (selection: Set<String>, succeeded: Bool)?
+
+    var body: some View {
+        let review = session.review
+        let isCurrent = session.selectionRevision == selectionRevision
+        let items = isCurrent ? review.selectedItems : []
+        let estimatedBytes = isCurrent ? review.selectedEstimatedBytes : 0
+        VStack(alignment: .leading, spacing: 12) {
+            Text("已选审查清单").font(.title2)
+            Text("共 \(items.count) 项 · 估算占用 \(estimatedBytes.map(format) ?? "无法汇总")")
+            Text("仅供核对。不对硬链接或 APFS 共享块去重，不代表可释放空间，此窗口不会修改文件。")
+                .font(.callout).foregroundStyle(.secondary)
+            Text("Markdown 清单包含本机路径，复制内容仅写入本机剪贴板。")
+                .font(.callout).foregroundStyle(.secondary)
+            List(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.url.lastPathComponent).font(.headline)
+                    Text(item.url.path).textSelection(.enabled)
+                    Text("\(review.risk(for: item).rawValue) · \(size(item))").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("复制 Markdown", action: copyMarkdown).disabled(items.isEmpty)
+                if isCurrent, let copyFeedback, copyFeedback.selection == review.selected {
+                    Text(copyFeedback.succeeded ? "已复制到本机剪贴板。" : "复制失败，请重试。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("返回审查") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(minWidth: 450, minHeight: 330)
+        .onChange(of: review.selected) { _, selection in
+            if copyFeedback?.selection != selection { copyFeedback = nil }
+        }
     }
 
-    private func format(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    private func copyMarkdown() {
+        let review = session.review
+        guard session.selectionRevision == selectionRevision,
+              let markdown = review.markdownForSelectedItems() else {
+            copyFeedback = nil
+            return
+        }
+
+        let item = NSPasteboardItem()
+        let succeeded: Bool
+        if item.setString(markdown, forType: .string) {
+            let pasteboard = NSPasteboard.general
+            _ = pasteboard.prepareForNewContents(with: .currentHostOnly)
+            succeeded = pasteboard.writeObjects([item])
+        } else {
+            succeeded = false
+        }
+        copyFeedback = (review.selected, succeeded)
     }
+}
+
+private func size(_ item: CandidateScan.Item) -> String {
+    item.complete ? format(item.measuredBytes) : (item.measuredBytes > 0 ? "已测 \(format(item.measuredBytes))（部分）" : "未能完整测量")
+}
+
+private func format(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
