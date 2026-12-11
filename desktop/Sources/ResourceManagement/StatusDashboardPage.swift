@@ -11,25 +11,41 @@ struct StatusDashboardPage: View {
     let onRefresh: () -> Void
     let onStop: () -> Void
 
+    @State private var showHealthExplanation = false
+    var previewHealthExpanded = false
+
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12),
                            GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            LazyVGrid(columns: columns, spacing: 12) {
-                healthCard
-                cpuCard
-                PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
-                memoryCard
-                PlaceholderStatusCard(title: "电池", note: "未采集电量、循环次数与功率")
-                diskCard
-                PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
-                PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                LazyVGrid(columns: columns, spacing: 12) {
+                    healthCard
+                    cpuCard
+                    PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
+                    memoryCard
+                    PlaceholderStatusCard(title: "电池", note: "未采集电量、循环次数与功率")
+                    diskCard
+                    PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
+                    PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
+                }
+                if let breakdown = snapshot?.healthBreakdown {
+                    DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
+                        HealthBreakdownView(breakdown: breakdown)
+                            .padding(.top, 8)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("查看健康评分依据").font(.callout)
+                            PlaceholderBadge(text: "待对图")
+                        }
+                    }
+                }
+                processCard
             }
-            processCard
+            .padding(24)
         }
-        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
@@ -88,6 +104,8 @@ struct StatusDashboardPage: View {
             if let used = snapshot?.memory?.used {
                 Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
             }
+            Text(MemoryCompressionSummary(memory: snapshot?.memory).text)
+                .font(.caption).foregroundStyle(.secondary)
             Text(MemorySwapSummary(memory: snapshot?.memory).text)
                 .font(.caption).foregroundStyle(.secondary)
             Text(MemoryPressureSummary(memory: snapshot?.memory).text)

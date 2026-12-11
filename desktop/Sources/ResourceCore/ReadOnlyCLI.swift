@@ -8,8 +8,10 @@ public struct Snapshot: Decodable, Sendable {
         public let swap_used, swap_total: UInt64?
         public let swap_available: Bool?
         public let pressure: String?
+        public let compressed_bytes: UInt64?
+        public let compression_status: String?
 
-        private enum CodingKeys: String, CodingKey { case total, used, available, used_percent, swap_used, swap_total, swap_available, pressure }
+        private enum CodingKeys: String, CodingKey { case total, used, available, used_percent, swap_used, swap_total, swap_available, pressure, compressed_bytes, compression_status }
 
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +23,8 @@ public struct Snapshot: Decodable, Sendable {
             swap_total = try? values.decodeIfPresent(UInt64.self, forKey: .swap_total)
             swap_available = try? values.decodeIfPresent(Bool.self, forKey: .swap_available)
             pressure = try? values.decodeIfPresent(String.self, forKey: .pressure)
+            compressed_bytes = try? values.decodeIfPresent(UInt64.self, forKey: .compressed_bytes)
+            compression_status = try? values.decodeIfPresent(String.self, forKey: .compression_status)
         }
     }
     public struct Disk: Decodable, Sendable { public let mount, device: String; public let used, total: UInt64; public let used_percent: Double? }
@@ -28,7 +32,31 @@ public struct Snapshot: Decodable, Sendable {
     public let memory: Memory?
     public let disks: [Disk]?
     public let health_score: Double?
+    public let health_score_msg: String?
+    public let health_explanation: HealthExplanation?
     public let collected_at: String?
+
+    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        cpu = try values.decodeIfPresent(CPU.self, forKey: .cpu)
+        memory = try values.decodeIfPresent(Memory.self, forKey: .memory)
+        disks = try values.decodeIfPresent([Disk].self, forKey: .disks)
+        health_score = try values.decodeIfPresent(Double.self, forKey: .health_score)
+        health_score_msg = try? values.decodeIfPresent(String.self, forKey: .health_score_msg)
+        health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)
+        collected_at = try values.decodeIfPresent(String.self, forKey: .collected_at)
+    }
+
+    public var healthBreakdown: HealthBreakdown {
+        let score = health_score.flatMap(Int.init(exactly:))
+        // Don't pair an explanation from a different score/message with this snapshot.
+        let explanation = health_explanation.flatMap { details in
+            details.score == score && score != nil && details.message == health_score_msg ? details : nil
+        }
+        return HealthExplainer.breakdown(HealthSnapshot(health_score: score, health_score_msg: health_score_msg, health_explanation: explanation))
+    }
 }
 
 public struct DiskReport: Decodable, Sendable {

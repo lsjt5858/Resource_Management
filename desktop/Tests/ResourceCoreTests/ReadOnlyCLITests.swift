@@ -36,6 +36,16 @@ private func script(_ body: String, at url: URL) throws {
     #expect(decoded.memory?.used_percent == 0)
 }
 
+@Test func snapshotDoesNotUseAnExplanationForAnotherScoreOrMessage() throws {
+    for (score, message) in [(90, "Good"), (84, "Stale")] {
+        let json = #"{"health_score":84,"health_score_msg":"Good","health_explanation":{"score":\#(score),"message":"\#(message)","factors":[],"caps":[]}}"#
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+        #expect(snapshot.healthBreakdown.state == .unavailable)
+        #expect(snapshot.healthBreakdown.score == 84)
+        #expect(snapshot.healthBreakdown.message == "Good")
+    }
+}
+
 @Test func childUsesPrivateHomeAndInvalidOutputSurfacesAnError() async throws {
     let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
     let cli = ReadOnlyCLI(root: root)

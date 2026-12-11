@@ -472,6 +472,7 @@ func TestMetricsSnapshotFieldsHaveCollectionClassifications(t *testing.T) {
 		"Hardware":              "enrichment",
 		"HealthScore":           "recomputed",
 		"HealthScoreMsg":        "recomputed",
+		"HealthExplanation":     "recomputed",
 		"CPU":                   "mixed",
 		"GPU":                   "enrichment",
 		"Memory":                "mixed",

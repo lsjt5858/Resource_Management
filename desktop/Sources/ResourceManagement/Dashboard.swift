@@ -45,6 +45,8 @@ struct Dashboard: View {
     let previewDisk: DiskReport?
     let previewLargeFiles: Bool
     let previewShowDistribution: Bool
+    let previewShowTreemap: Bool
+    let previewHealthExpanded: Bool
     let previewSizeFilter: AppSizeFilter?
     let softwareScenario: SoftwarePreviewScenario
     let previewUpdateIgnored: Bool
@@ -85,13 +87,17 @@ struct Dashboard: View {
          previewDisk: DiskReport? = nil,
          previewLargeFiles: Bool = false,
          previewShowDistribution: Bool = false,
+         previewShowTreemap: Bool = false,
          previewSizeFilter: AppSizeFilter? = nil,
          softwareScenario: SoftwarePreviewScenario = .initial,
          previewUpdateIgnored: Bool = false,
-         previewSnapshot: Snapshot? = nil) {
+         previewSnapshot: Snapshot? = nil,
+         previewHealthExpanded: Bool = false) {
+        self.previewHealthExpanded = preview && previewHealthExpanded
         self.previewUpdateIgnored = preview && previewUpdateIgnored
         self.previewSizeFilter = preview ? previewSizeFilter : nil
         self.previewShowDistribution = preview && previewShowDistribution
+        self.previewShowTreemap = preview && previewShowTreemap
         self.softwareScenario = preview ? softwareScenario : .initial
         self.exclusionPreferences = exclusionPreferences
         self.preview = preview
@@ -321,7 +327,8 @@ struct Dashboard: View {
             onPick: pick,
             onReveal: reveal,
             showLargeFiles: $showLargeFiles,
-            previewShowDistribution: previewShowDistribution
+            previewShowDistribution: previewShowDistribution,
+            previewShowTreemap: previewShowTreemap
         )
     }
 
@@ -331,7 +338,8 @@ struct Dashboard: View {
             busy: busy,
             snapshot: snapshot,
             onRefresh: refresh,
-            onStop: stop
+            onStop: stop,
+            previewHealthExpanded: previewHealthExpanded
         )
     }
 

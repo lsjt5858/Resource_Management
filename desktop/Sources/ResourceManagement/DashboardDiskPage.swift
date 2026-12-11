@@ -23,14 +23,23 @@ struct DashboardDiskPage: View {
     /// 类型与顺序保持不变。
     var previewShowDistribution: Bool
 
-    @State private var showDistribution: Bool
+    /// 离屏 / 共享 harness 专用：仅决定初始是否落在「占用面积图」视图。生产
+    /// 环境传入也不预选；预览中该标志不触发任何实际回调。
+    var previewShowTreemap: Bool
 
-    private enum LocalView { case directory, largeFiles, distribution }
+    @State private var showDistribution: Bool
+    @State private var showTreemap: Bool
+
+    private enum LocalView { case directory, largeFiles, distribution, treemap }
 
     /// 测试可见：当前是否选中分布视图。
     var distributionIsSelected: Bool { showDistribution }
 
+    /// 测试可见：当前是否选中面积图视图。
+    var treemapIsSelected: Bool { showTreemap }
+
     private var localView: LocalView {
+        if showTreemap { return .treemap }
         if showDistribution { return .distribution }
         return showLargeFiles ? .largeFiles : .directory
     }
@@ -39,6 +48,7 @@ struct DashboardDiskPage: View {
         Binding(
             get: { localView },
             set: {
+                showTreemap = ($0 == .treemap)
                 showDistribution = ($0 == .distribution)
                 showLargeFiles = ($0 == .largeFiles)
             }
@@ -52,7 +62,8 @@ struct DashboardDiskPage: View {
          onPick: @escaping (URL) -> Void,
          onReveal: @escaping (String, DiskReport) -> Void,
          showLargeFiles: Binding<Bool>,
-         previewShowDistribution: Bool = false) {
+         previewShowDistribution: Bool = false,
+         previewShowTreemap: Bool = false) {
         self.preview = preview
         self.busy = busy
         self.report = report
@@ -64,7 +75,9 @@ struct DashboardDiskPage: View {
         self.onReveal = onReveal
         self._showLargeFiles = showLargeFiles
         self.previewShowDistribution = previewShowDistribution
+        self.previewShowTreemap = previewShowTreemap
         self._showDistribution = State(initialValue: preview && previewShowDistribution)
+        self._showTreemap = State(initialValue: preview && previewShowTreemap)
     }
 
     var body: some View {
@@ -133,14 +146,16 @@ struct DashboardDiskPage: View {
                 Text("目录内容").tag(LocalView.directory)
                 Text("最大文件").tag(LocalView.largeFiles)
                 Text("占用分布").tag(LocalView.distribution)
+                Text("占用面积图").tag(LocalView.treemap)
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 520)
 
             switch localView {
             case .directory: entries(report)
             case .largeFiles: largeFiles(report)
             case .distribution: distribution(report)
+            case .treemap: treemap(report)
             }
         }
     }
@@ -209,6 +224,144 @@ struct DashboardDiskPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - Treemap (F035)
+
+    private func treemap(_ report: DiskReport) -> some View {
+        let tree = DiskTreemap(entries: report.entries ?? [])
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("占用面积图").font(.callout)
+                TreemapPendingBadge()
+            }
+
+            Text("面积只绘制本次返回、可核验且实测占用 >0 的直接条目；0 B 实测、部分读取（下界）、不可用与未知条目单列提示，不拼入面积，也不代表整盘占用。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 16) {
+                distributionStat(title: "实测合计",
+                                 value: tree.hasMeasuredArea
+                                    ? (tree.measuredBytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tree.measuredBytes))
+                                    : "未能测量",
+                                 detail: "\(tree.tiles.count) 个瓦片")
+                distributionStat(title: "0 B 实测", value: "\(tree.excluded.zeroMeasured)", detail: "报告占用为零")
+                distributionStat(title: "部分（下界）", value: "\(tree.excluded.partial)",
+                                 detail: tree.excluded.partialLowerBoundBytes > 0
+                                     ? "至少 \(DashboardFormat.bytes(tree.excluded.partialLowerBoundBytes))" : "未能测量")
+                distributionStat(title: "不可用", value: "\(tree.excluded.unavailable)", detail: "未测得占用")
+                distributionStat(title: "状态未知", value: "\(tree.excluded.unknown)", detail: "不计作 0")
+            }
+
+            if !tree.hasMeasuredArea {
+                ContentUnavailableView(
+                    "没有可绘制的实测占用",
+                    systemImage: "square.3.stack.3d",
+                    description: Text("本次结果缺少 complete 且占用 >0 的条目；部分或不可用结果不暗示覆盖整盘。")
+                )
+            } else {
+                treemapCanvas(tree, report: report)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func treemapCanvas(_ tree: DiskTreemap, report: DiskReport) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(tree.tiles.enumerated()), id: \.element.id) { index, tile in
+                    treemapTile(tile, index: index, count: tree.tiles.count, size: geo.size, report: report)
+                }
+            }
+        }
+        .frame(height: 320)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func treemapTile(_ tile: DiskTreemap.Tile, index: Int, count: Int, size: CGSize, report: DiskReport) -> some View {
+        let rect = tile.rect
+        let frame = CGRect(
+            x: rect.x * size.width,
+            y: rect.y * size.height,
+            width: max(0, rect.width * size.width),
+            height: max(0, rect.height * size.height)
+        )
+        let label = VStack(alignment: .leading, spacing: 2) {
+            Text(tile.name).lineLimit(1).truncationMode(.middle)
+            Text(tile.bytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tile.bytes))
+                .font(.caption).monospacedDigit()
+        }
+        Group {
+            if tile.isDirectory, !tile.isAggregate {
+                // 只允许进入当前报告的直接目录；校验在点击时完成，渲染阶段不访问磁盘。
+                Button { treemapPick(tile, report: report) } label: { label }
+                    .buttonStyle(.plain)
+                    .disabled(preview)
+                    .help("进入目录")
+            } else {
+                label
+            }
+        }
+        .padding(4)
+        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+        .background(Self.tileColor(index: index, count: count).opacity(0.9))
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.15), lineWidth: 1))
+        .position(x: frame.midX, y: frame.midY)
+    }
+
+    /// 点击时校验：绝对路径、无 `..` 穿越、词法父目录等于报告根路径、命中当前
+    /// 报告的直接目录条目；再复用 `report.revealURL` 复核解析后仍在目录内，
+    /// 并确认存在且为目录（不是文件）。渲染阶段不调用本方法。
+    /// internal 仅供离屏契约测试复用，不对外暴露。
+    static func safeDirectChildURL(path: String, report: DiskReport) -> URL? {
+        guard path.hasPrefix("/"), report.path.hasPrefix("/"),
+              !path.utf8.contains(0), !report.path.utf8.contains(0) else { return nil }
+        // Check raw path components before URL normalization.
+        guard !path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }),
+              !report.path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }) else { return nil }
+
+        let root = URL(fileURLWithPath: report.path)
+        let rootPath = root.standardizedFileURL.path
+        let candidate = URL(fileURLWithPath: path)
+        let parent = candidate.deletingLastPathComponent().standardizedFileURL.path
+        // 词法父目录必须就是报告根，后代路径（如 /root/a/b）不允许下钻。
+        guard parent == rootPath else { return nil }
+
+        let isDirectChild = (report.entries ?? []).contains { $0.is_dir && $0.path == path }
+        guard isDirectChild else { return nil }
+
+        guard let resolved = report.revealURL(for: path),
+              resolved.deletingLastPathComponent().standardizedFileURL.path == root.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return resolved
+    }
+
+    private func treemapPick(_ tile: DiskTreemap.Tile, report: DiskReport) {
+        guard let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
+        onPick(url)
+    }
+
+    private static func tileColor(index: Int, count: Int) -> Color {
+        let hue = count > 1 ? Double(index) / Double(count - 1) : 0.08
+        return Color(hue: hue, saturation: 0.5, brightness: 0.72)
+    }
+
+    /// 面积图样式待对照设计图；仅出现在面积图面板，不影响目录列表。
+    private struct TreemapPendingBadge: View {
+        var body: some View {
+            Text("待对图")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+                .background(Capsule().strokeBorder(.secondary.opacity(0.35)))
+                .accessibilityLabel("面积图样式待对照设计图")
+        }
     }
 
     // MARK: - Distribution (F037)
