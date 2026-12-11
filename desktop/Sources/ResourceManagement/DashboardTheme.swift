@@ -118,7 +118,10 @@ enum PreviewSample {
         try? JSONDecoder().decode(Snapshot.self, from: Data(snapshotJSON.utf8))
     }
 
-    static func applications() -> [InstalledApp] {
-        (try? JSONDecoder().decode([InstalledApp].self, from: Data(appsJSON.utf8))) ?? []
+    static func applications(includeUnknownCapacity: Bool = false) -> [InstalledApp] {
+        let json = includeUnknownCapacity
+            ? appsJSON.replacingOccurrences(of: "\"96 MB\"", with: "\"N/A\"")
+            : appsJSON
+        return (try? JSONDecoder().decode([InstalledApp].self, from: Data(json.utf8))) ?? []
     }
 }

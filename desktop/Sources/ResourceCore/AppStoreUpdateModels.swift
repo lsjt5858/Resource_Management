@@ -32,12 +32,41 @@ public struct AppStoreRemoteEntry: Equatable, Sendable {
     public let version: String
     public let name: String?
     public let seller: String?
+    /// 远端记录里的最低 macOS 版本原始字符串；缺省为 nil。仅作版本对照，
+    /// 不据此判定可安装（架构、授权、收据等均不在本功能校验范围）。
+    public let minimumOSVersion: String?
 
-    public init(bundleID: String, version: String, name: String?, seller: String?) {
+    public init(
+        bundleID: String,
+        version: String,
+        name: String?,
+        seller: String?,
+        minimumOSVersion: String?
+    ) {
         self.bundleID = bundleID
         self.version = version
         self.name = name
         self.seller = seller
+        self.minimumOSVersion = minimumOSVersion
+    }
+}
+
+/// 最低系统要求的保守对照结论。满足只代表注入的系统版本号不低于远端要求，
+/// 不等于可安装；缺字段、版本号不可解析或本机版本不可得时归为未知，不猜。
+public enum AppStoreOSRequirement: Equatable, Sendable {
+    /// 有证据：注入的系统版本不低于远端最低要求。
+    case met
+    /// 有证据：注入的系统版本低于远端最低要求。
+    case notMet
+    /// 远端缺字段、字段/版本不可解析，或本机版本不可得：不推断满足与否。
+    case unknown
+
+    public var title: String {
+        switch self {
+        case .met: "满足"
+        case .notMet: "不满足"
+        case .unknown: "未知"
+        }
     }
 }
 
@@ -83,9 +112,9 @@ public enum AppStoreUpdateOutcome: Equatable, Sendable {
     /// 已在本地选中，尚未发起 Lookup 查询。
     case selectedLocally(LocalMASApp)
     /// 远端有匹配的 Mac 记录，且远端版本不高于本机。
-    case upToDate(local: LocalMASApp, remote: AppStoreRemoteEntry)
+    case upToDate(local: LocalMASApp, remote: AppStoreRemoteEntry, requirement: AppStoreOSRequirement)
     /// 远端版本高于本机。
-    case updateAvailable(local: LocalMASApp, remote: AppStoreRemoteEntry)
+    case updateAvailable(local: LocalMASApp, remote: AppStoreRemoteEntry, requirement: AppStoreOSRequirement)
     /// 任一保守判定为不可用的路径。
     case unavailable(AppStoreUpdateUnavailable)
 }

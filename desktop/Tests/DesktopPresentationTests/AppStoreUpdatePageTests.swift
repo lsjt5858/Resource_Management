@@ -24,7 +24,7 @@ import Testing
 
     @Test func resultSampleKeepsLocalAndRemoteVersionsApart() throws {
         let page = AppStoreUpdatePage(preview: true, scenario: .result)
-        guard case .updateAvailable(let local, let remote) = page.sample else {
+        guard case .updateAvailable(let local, let remote, let requirement) = page.sample else {
             Issue.record("应为有更新")
             return
         }
@@ -32,15 +32,21 @@ import Testing
         #expect(local.marketingVersion == "1.8.2")
         #expect(remote.version == "2.4.0")
         #expect(remote.name == "预览样例编辑器")
+        #expect(remote.minimumOSVersion == "12.0")
+        // .result 离屏样例展示有证据的「满足」档。
+        #expect(requirement == .met)
     }
 
-    @Test func emptySampleReportsNoHigherVersion() throws {
+    @Test func emptySampleReportsNoHigherVersionAndUnknownRequirement() throws {
         let page = AppStoreUpdatePage(preview: true, scenario: .empty)
-        guard case .upToDate(let local, let remote) = page.sample else {
+        guard case .upToDate(let local, let remote, let requirement) = page.sample else {
             Issue.record("应为无更高版本")
             return
         }
         #expect(local.marketingVersion == remote.version)
+        #expect(remote.minimumOSVersion == nil)
+        // 无最低系统字段时归未知，不猜满足。
+        #expect(requirement == .unknown)
     }
 
     @Test func failureSampleIsConservativeUnavailable() throws {

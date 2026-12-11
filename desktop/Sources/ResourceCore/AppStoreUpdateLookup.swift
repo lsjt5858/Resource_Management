@@ -47,6 +47,28 @@ public enum AppStoreLookupReviewer {
         let version: String?
         let trackName: String?
         let sellerName: String?
+        let minimumOsVersion: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case bundleId, kind, version, trackName, sellerName, minimumOsVersion
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            // 其余字段维持既有解码行为；类型不匹配仍按非法响应处理。
+            bundleId = try container.decodeIfPresent(String.self, forKey: .bundleId)
+            kind = try container.decodeIfPresent(String.self, forKey: .kind)
+            version = try container.decodeIfPresent(String.self, forKey: .version)
+            trackName = try container.decodeIfPresent(String.self, forKey: .trackName)
+            sellerName = try container.decodeIfPresent(String.self, forKey: .sellerName)
+            // 仅此字段放宽：JSON 里是数字/对象/数组等错类型时 fail-soft 为 nil，
+            // 系统要求归未知，不拖垮整条记录，也不阻断版本更新比较。
+            if let text = try? container.decodeIfPresent(String.self, forKey: .minimumOsVersion) {
+                minimumOsVersion = text
+            } else {
+                minimumOsVersion = nil
+            }
+        }
     }
 
     private struct Response: Decodable {
@@ -54,7 +76,11 @@ public enum AppStoreLookupReviewer {
         let results: [RemoteRecord]?
     }
 
-    public static func evaluate(data: Data, selected: LocalMASApp) -> AppStoreUpdateOutcome {
+    public static func evaluate(
+        data: Data,
+        selected: LocalMASApp,
+        currentSystemVersion: String
+    ) -> AppStoreUpdateOutcome {
         let response: Response
         do {
             response = try JSONDecoder().decode(Response.self, from: data)
@@ -90,23 +116,47 @@ public enum AppStoreLookupReviewer {
             bundleID: selected.bundleID,
             version: remoteVersion,
             name: record.trackName,
-            seller: record.sellerName
+            seller: record.sellerName,
+            minimumOSVersion: record.minimumOsVersion
         )
+        let requirement = Self.requirement(remoteMinimum: record.minimumOsVersion, currentSystemVersion: currentSystemVersion)
         switch comparison {
         case .orderedDescending:
-            return .updateAvailable(local: selected, remote: entry)
+            return .updateAvailable(local: selected, remote: entry, requirement: requirement)
         case .orderedSame, .orderedAscending:
-            return .upToDate(local: selected, remote: entry)
+            return .upToDate(local: selected, remote: entry, requirement: requirement)
+        }
+    }
+
+    /// 保守对照远端最低系统版本与注入的本机系统版本。任一端不可解析或缺字段
+    /// 都归未知；只有两端都是合法点分版本时才判满足/不满足。
+    static func requirement(remoteMinimum: String?, currentSystemVersion: String) -> AppStoreOSRequirement {
+        guard let rawMinimum = remoteMinimum?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawMinimum.isEmpty,
+              DotVersion.components(rawMinimum) != nil,
+              DotVersion.components(currentSystemVersion) != nil,
+              let comparison = DotVersion.compare(currentSystemVersion, rawMinimum)
+        else { return .unknown }
+        switch comparison {
+        case .orderedAscending: return .notMet
+        case .orderedSame, .orderedDescending: return .met
         }
     }
 }
 
 /// 把传输错误映射为保守的不可用结论；解析仍交给 ``AppStoreLookupReviewer``。
 public enum AppStoreUpdateChecker {
+    /// 当前进程系统版本，格式化为点分字符串；测试可注入任意值替代。
+    public static var currentSystemVersionString: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+    }
+
     public static func check(
         local: LocalMASApp,
         transport: AppStoreLookupTransport,
-        country: String = AppStoreLookupHTTPClient.defaultCountry
+        country: String = AppStoreLookupHTTPClient.defaultCountry,
+        currentSystemVersion: String = AppStoreUpdateChecker.currentSystemVersionString
     ) async -> AppStoreUpdateOutcome {
         let data: Data
         do {
@@ -118,7 +168,8 @@ public enum AppStoreUpdateChecker {
         } catch {
             return .unavailable(.networkFailure)
         }
-        return AppStoreLookupReviewer.evaluate(data: data, selected: local)
+        return AppStoreLookupReviewer.evaluate(
+            data: data, selected: local, currentSystemVersion: currentSystemVersion)
     }
 }
 

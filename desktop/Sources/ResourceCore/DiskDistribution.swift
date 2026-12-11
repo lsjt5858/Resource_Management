@@ -1,0 +1,211 @@
+import Foundation
+
+/// F037 · 目录结果分布分组。
+///
+/// 只消费 `DiskReport.entries` 中 CLI 已直接观察到的条目：不递归子目录、
+/// 不扩大扫描范围、不读取宿主文件日期。目录占用来自 CLI 汇总，不统计条目
+/// 内部文件数量；文件类型按文件名可验证扩展名推断。
+public struct DiskDistribution: Sendable {
+    public enum Measurement: String, Sendable {
+        case complete
+        case partial
+        case unavailable
+        case unknown
+    }
+
+    public struct ClassifiedEntry: Sendable, Identifiable {
+        public var id: String { path }
+        public let name: String
+        public let path: String
+        public let isDirectory: Bool
+        public let measurement: Measurement
+        /// 完整条目为实测字节；partial 为下界字节；其余为 nil（未知，不当作 0）。
+        public let size: Int64?
+        /// 文件按文件名推断的扩展名；目录与无扩展名文件为 nil。
+        public let inferredExtension: String?
+    }
+
+    public struct SizeBucket: Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public var count: Int
+        public var bytes: UInt64
+    }
+
+    public struct ExtensionGroup: Sendable, Identifiable {
+        public var id: String { extensionHint }
+        public let extensionHint: String
+        public var count: Int
+        /// 仅当组内存在已测得的完整文件时为精确字节；否则为 nil（未能测量，不填 0）。
+        public var measuredBytes: UInt64?
+    }
+
+    public private(set) var complete: [ClassifiedEntry]
+    public private(set) var partial: [ClassifiedEntry]
+    public private(set) var unavailable: [ClassifiedEntry]
+    public private(set) var unknown: [ClassifiedEntry]
+    public private(set) var sizeBuckets: [SizeBucket]
+    public private(set) var extensionGroups: [ExtensionGroup]
+
+    /// 完整条目实测字节合计；不含 partial 下界，不含未知条目。
+    public private(set) var measuredBytes: UInt64
+    /// partial 条目的下界字节合计；单列展示，不并入实测合计。
+    public private(set) var partialLowerBoundBytes: UInt64
+
+    public var observedCount: Int {
+        complete.count + partial.count + unavailable.count + unknown.count
+    }
+
+    /// 当前条目模型不携带可核验修改时间，分布视图需明示“未采集”。
+    public let mtimeCollected = false
+
+    public init(entries: [DiskReport.Entry]) {
+        var complete: [ClassifiedEntry] = []
+        var partial: [ClassifiedEntry] = []
+        var unavailable: [ClassifiedEntry] = []
+        var unknown: [ClassifiedEntry] = []
+        var buckets = Self.emptyBuckets()
+        var measured: UInt64 = 0
+        var lowerBounds: UInt64 = 0
+        var extensionOrder: [String] = []
+        var extensionCount: [String: Int] = [:]
+        var extensionBytes: [String: UInt64] = [:]
+        var extensionMeasured: Set<String> = []
+
+        for entry in entries {
+            let (measurement, size) = Self.classify(entry)
+            let inferred = entry.is_dir ? nil : Self.inferredExtension(entry.name)
+            let row = ClassifiedEntry(
+                name: entry.name,
+                path: entry.path,
+                isDirectory: entry.is_dir,
+                measurement: measurement,
+                size: size,
+                inferredExtension: inferred
+            )
+            switch measurement {
+            case .complete:
+                complete.append(row)
+                let bytes = UInt64(clamping: size ?? 0)
+                measured = Self.saturatingAdd(measured, bytes)
+                let index = Self.bucketIndex(for: size ?? 0)
+                buckets[index].count += 1
+                buckets[index].bytes = Self.saturatingAdd(buckets[index].bytes, bytes)
+            case .partial:
+                partial.append(row)
+                if let bound = size, bound > 0 {
+                    lowerBounds = Self.saturatingAdd(lowerBounds, UInt64(clamping: bound))
+                }
+            case .unavailable:
+                unavailable.append(row)
+            case .unknown:
+                unknown.append(row)
+            }
+
+            if !entry.is_dir {
+                let key = inferred ?? Self.noExtension
+                if extensionCount[key] == nil { extensionOrder.append(key) }
+                extensionCount[key, default: 0] += 1
+                if measurement == .complete, let bytes = size.map(UInt64.init(clamping:)) {
+                    extensionBytes[key] = Self.saturatingAdd(extensionBytes[key] ?? 0, bytes)
+                    extensionMeasured.insert(key)
+                }
+            }
+        }
+
+        self.complete = complete
+        self.partial = partial
+        self.unavailable = unavailable
+        self.unknown = unknown
+        self.sizeBuckets = buckets
+        self.measuredBytes = measured
+        self.partialLowerBoundBytes = lowerBounds
+        self.extensionGroups = extensionOrder.map { key in
+            ExtensionGroup(
+                extensionHint: key,
+                count: extensionCount[key] ?? 0,
+                measuredBytes: extensionMeasured.contains(key) ? extensionBytes[key] ?? 0 : nil
+            )
+        }
+    }
+
+    // MARK: - Type split
+
+    public var directoryCount: Int { complete.filter(\.isDirectory).count + partial.filter(\.isDirectory).count + unavailable.filter(\.isDirectory).count + unknown.filter(\.isDirectory).count }
+    public var fileCount: Int { observedCount - directoryCount }
+
+    /// 目录占用为 CLI 汇总值；这里只累加已测得的完整目录条目，不展开其内部文件。
+    public var directoryMeasuredBytes: UInt64 {
+        complete.filter(\.isDirectory).reduce(0) { acc, row in
+            Self.saturatingAdd(acc, UInt64(clamping: row.size ?? 0))
+        }
+    }
+
+    public var fileMeasuredBytes: UInt64 {
+        complete.filter { !$0.isDirectory }.reduce(0) { acc, row in
+            Self.saturatingAdd(acc, UInt64(clamping: row.size ?? 0))
+        }
+    }
+
+    // MARK: - Classification
+
+    private static func classify(_ entry: DiskReport.Entry) -> (Measurement, Int64?) {
+        switch entry.scan_status {
+        case "complete":
+            // 0 B 是有效实测（空目录/空文件）；负值在 Go 侧表示未知，不转成 0。
+            return entry.size >= 0 ? (.complete, entry.size) : (.unknown, nil)
+        case "partial":
+            // 部分读取语义保留：缺少正向下界时归为 partial 且大小未知，不转入 unknown。
+            return entry.size > 0 ? (.partial, entry.size) : (.partial, nil)
+        case "unavailable":
+            return (.unavailable, nil)
+        default:
+            return (.unknown, nil)
+        }
+    }
+
+    private static let noExtension = "无扩展名"
+
+    /// 仅按文件名后缀推断扩展名；隐藏文件（点开头）、后缀含非字母数字字符
+    /// 或无后缀的文件归为“无扩展名”。推断结果不访问文件系统。
+    private static func inferredExtension(_ name: String) -> String? {
+        guard let dot = name.lastIndex(of: ".") else { return nil }
+        guard dot > name.startIndex else { return nil }
+        let suffix = name[name.index(after: dot)...]
+        guard !suffix.isEmpty, suffix.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        return String(suffix).lowercased()
+    }
+
+    // MARK: - Size buckets
+
+    private static func emptyBuckets() -> [SizeBucket] {
+        [
+            SizeBucket(id: "empty", label: "0 B", count: 0, bytes: 0),
+            SizeBucket(id: "b1", label: "1 B – 1 KiB", count: 0, bytes: 0),
+            SizeBucket(id: "b1k", label: "1 – 10 KiB", count: 0, bytes: 0),
+            SizeBucket(id: "b10k", label: "10 – 100 KiB", count: 0, bytes: 0),
+            SizeBucket(id: "b100k", label: "100 KiB – 1 MiB", count: 0, bytes: 0),
+            SizeBucket(id: "b1m", label: "1 – 10 MiB", count: 0, bytes: 0),
+            SizeBucket(id: "b10m", label: "10 – 100 MiB", count: 0, bytes: 0),
+            SizeBucket(id: "b100m", label: "≥ 100 MiB", count: 0, bytes: 0)
+        ]
+    }
+
+    private static func bucketIndex(for size: Int64) -> Int {
+        switch size {
+        case 0: return 0
+        case 1..<1024: return 1
+        case 1024..<10240: return 2
+        case 10240..<102400: return 3
+        case 102400..<1_048_576: return 4
+        case 1_048_576..<10_485_760: return 5
+        case 10_485_760..<104_857_600: return 6
+        default: return 7
+        }
+    }
+
+    private static func saturatingAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? .max : sum
+    }
+}

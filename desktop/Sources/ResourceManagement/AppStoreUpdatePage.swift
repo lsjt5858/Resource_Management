@@ -27,8 +27,15 @@ struct AppStoreUpdatePage: View {
         guard preview else { return .notSelected }
         switch scenario {
         case .initial: return .notSelected
-        case .result: return .updateAvailable(local: Self.sampleLocal, remote: Self.sampleRemote(version: "2.4.0"))
-        case .empty: return .upToDate(local: Self.sampleLocal, remote: Self.sampleRemote(version: "1.8.2"))
+        // .result 展示有证据的「满足」档；.empty 展示「未知」档；「不满足」由离线 fixture 覆盖。
+        case .result: return .updateAvailable(
+            local: Self.sampleLocal,
+            remote: Self.sampleRemote(version: "2.4.0", minimumOS: "12.0"),
+            requirement: .met)
+        case .empty: return .upToDate(
+            local: Self.sampleLocal,
+            remote: Self.sampleRemote(version: "1.8.2", minimumOS: nil),
+            requirement: .unknown)
         case .failure: return .unavailable(.noMatch)
         }
     }
@@ -85,7 +92,7 @@ struct AppStoreUpdatePage: View {
 
     private var displayedBundleID: String {
         switch shown {
-        case .selectedLocally(let app), .upToDate(let app, _), .updateAvailable(let app, _):
+        case .selectedLocally(let app), .upToDate(let app, _, _), .updateAvailable(let app, _, _):
             return app.bundleID
         case .notSelected, .unavailable:
             return local?.bundleID ?? "<所选 Bundle ID>"
@@ -110,16 +117,16 @@ struct AppStoreUpdatePage: View {
                     : "点击「选择本地 App…」挑选单个 .app；进入页面或刷新系统源都不会联网。")
             )
         case .selectedLocally(let app):
-            localSummary(app, remote: nil)
+            localSummary(app, remote: nil, requirement: .unknown)
             Text("尚未查询；点击「查询中国区 Mac App Store」发起一次 Lookup。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-        case .upToDate(let app, let remote):
-            localSummary(app, remote: remote)
+        case .upToDate(let app, let remote, let requirement):
+            localSummary(app, remote: remote, requirement: requirement)
             Label("未发现更高版本", systemImage: "checkmark.circle")
                 .foregroundStyle(.secondary)
-        case .updateAvailable(let app, let remote):
-            localSummary(app, remote: remote)
+        case .updateAvailable(let app, let remote, let requirement):
+            localSummary(app, remote: remote, requirement: requirement)
             Label("发现更高版本", systemImage: "arrow.up.circle")
                 .foregroundStyle(.orange)
             Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
@@ -136,7 +143,11 @@ struct AppStoreUpdatePage: View {
         }
     }
 
-    private func localSummary(_ app: LocalMASApp, remote: AppStoreRemoteEntry?) -> some View {
+    private func localSummary(
+        _ app: LocalMASApp,
+        remote: AppStoreRemoteEntry?,
+        requirement: AppStoreOSRequirement
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             labelRow("Bundle ID", app.bundleID)
             labelRow("本机版本", app.marketingVersion)
@@ -144,6 +155,7 @@ struct AppStoreUpdatePage: View {
                 labelRow("远端版本", remote.version)
                 if let name = remote.name { labelRow("名称", name) }
                 if let seller = remote.seller { labelRow("开发者", seller) }
+                labelRow("最低系统", requirementText(requirement, minimum: remote.minimumOSVersion))
             }
             labelRow("MAS 收据", app.masReceiptPresent ? "存在（仅作范围提示）" : "未发现")
         }
@@ -152,8 +164,21 @@ struct AppStoreUpdatePage: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private func requirementText(_ requirement: AppStoreOSRequirement, minimum: String?) -> String {
+        switch requirement {
+        case .met:
+            let required = minimum.map { "要求 macOS \($0) · " } ?? ""
+            return "\(required)满足（满足不等于可安装）"
+        case .notMet:
+            let required = minimum.map { "要求 macOS \($0) · " } ?? ""
+            return "\(required)不满足（本机低于商店要求）"
+        case .unknown:
+            return "未知（缺少可核实的版本字段）"
+        }
+    }
+
     private var limitationNote: some View {
-        Text("仅核对中国区 Mac 软件记录；响应中的网页链接一律忽略，不跨站、不使用 HTTP。收据存在不等于条目在架或可安装；没有收据时仍只对照同 ID 的中国区商店版本，不判定本机安装渠道或可升级性。")
+        Text("仅核对中国区 Mac 软件记录；响应中的网页链接一律忽略，不跨站、不使用 HTTP。收据存在不等于条目在架或可安装；最低系统满足不等于可安装，不校验芯片架构、授权或收据；没有收据时仍只对照同 ID 的中国区商店版本，不判定本机安装渠道或可升级性。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -227,12 +252,13 @@ extension AppStoreUpdatePage {
         )
     }
 
-    internal static func sampleRemote(version: String) -> AppStoreRemoteEntry {
+    internal static func sampleRemote(version: String, minimumOS: String?) -> AppStoreRemoteEntry {
         AppStoreRemoteEntry(
             bundleID: sampleLocal.bundleID,
             version: version,
             name: "预览样例编辑器",
-            seller: "示例开发者"
+            seller: "示例开发者",
+            minimumOSVersion: minimumOS
         )
     }
 }

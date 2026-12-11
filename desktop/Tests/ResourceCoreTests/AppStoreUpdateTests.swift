@@ -95,8 +95,9 @@ import Testing
 
     @Test func reviewerMarksHigherRemoteVersionAsUpdateAvailable() throws {
         let local = sampleLocal(version: "1.8.2")
-        let outcome = AppStoreLookupReviewer.evaluate(data: fixtureData(remoteVersion: "2.4.0"), selected: local)
-        guard case .updateAvailable(let matchedLocal, let remote) = outcome else {
+        let outcome = AppStoreLookupReviewer.evaluate(
+            data: fixtureData(remoteVersion: "2.4.0"), selected: local, currentSystemVersion: "14.0")
+        guard case .updateAvailable(let matchedLocal, let remote, let requirement) = outcome else {
             Issue.record("应为有更新，实际：\(outcome)")
             return
         }
@@ -105,15 +106,19 @@ import Testing
         #expect(remote.version == "2.4.0")
         #expect(remote.name == "预览样例编辑器")
         #expect(remote.seller == "示例开发者")
+        #expect(remote.minimumOSVersion == nil)
+        #expect(requirement == .unknown)
     }
 
     @Test func reviewerTreatsEqualOrHigherLocalVersionAsUpToDate() throws {
         let equal = AppStoreLookupReviewer.evaluate(
-            data: fixtureData(remoteVersion: "1.8.2"), selected: sampleLocal(version: "1.8.2"))
+            data: fixtureData(remoteVersion: "1.8.2"), selected: sampleLocal(version: "1.8.2"),
+            currentSystemVersion: "14.0")
         #expect(equal.isUpToDate)
 
         let newerLocal = AppStoreLookupReviewer.evaluate(
-            data: fixtureData(remoteVersion: "1.7.0"), selected: sampleLocal(version: "1.8.2"))
+            data: fixtureData(remoteVersion: "1.7.0"), selected: sampleLocal(version: "1.8.2"),
+            currentSystemVersion: "14.0")
         #expect(newerLocal.isUpToDate)
     }
 
@@ -121,41 +126,47 @@ import Testing
         let local = sampleLocal(version: "1.8.2")
 
         let noMatch = AppStoreLookupReviewer.evaluate(
-            data: Data(#"{"resultCount":0,"results":[]}"#.utf8), selected: local)
+            data: Data(#"{"resultCount":0,"results":[]}"#.utf8), selected: local,
+            currentSystemVersion: "14.0")
         #expect(noMatch.unavailableReason == .noMatch)
 
         let mismatch = AppStoreLookupReviewer.evaluate(
-            data: fixtureData(remoteVersion: "2.0.0", bundleID: "dev.example.other"), selected: local)
+            data: fixtureData(remoteVersion: "2.0.0", bundleID: "dev.example.other"), selected: local,
+            currentSystemVersion: "14.0")
         #expect(mismatch.unavailableReason == .bundleIDMismatch)
 
         let ios = AppStoreLookupReviewer.evaluate(
-            data: fixtureData(remoteVersion: "2.0.0", kind: "software"), selected: local)
+            data: fixtureData(remoteVersion: "2.0.0", kind: "software"), selected: local,
+            currentSystemVersion: "14.0")
         #expect(ios.unavailableReason == .nonMacSoftware)
 
-        let broken = AppStoreLookupReviewer.evaluate(data: Data("not json".utf8), selected: local)
+        let broken = AppStoreLookupReviewer.evaluate(
+            data: Data("not json".utf8), selected: local, currentSystemVersion: "14.0")
         #expect(broken.unavailableReason == .invalidResponse)
 
         let badVersion = AppStoreLookupReviewer.evaluate(
-            data: fixtureData(remoteVersion: "2.x"), selected: local)
+            data: fixtureData(remoteVersion: "2.x"), selected: local, currentSystemVersion: "14.0")
         #expect(badVersion.unavailableReason == .unsupportedVersion)
     }
 
     @Test func reviewerRejectsEmptyShapeCountMismatchAndDuplicateRecords() throws {
         let local = sampleLocal(version: "1.8.2")
 
-        let emptyObject = AppStoreLookupReviewer.evaluate(data: Data("{}".utf8), selected: local)
+        let emptyObject = AppStoreLookupReviewer.evaluate(
+            data: Data("{}".utf8), selected: local, currentSystemVersion: "14.0")
         #expect(emptyObject.unavailableReason == .invalidResponse)
 
         let missingResults = AppStoreLookupReviewer.evaluate(
-            data: Data(#"{"resultCount":1}"#.utf8), selected: local)
+            data: Data(#"{"resultCount":1}"#.utf8), selected: local, currentSystemVersion: "14.0")
         #expect(missingResults.unavailableReason == .invalidResponse)
 
         let mismatchCount = AppStoreLookupReviewer.evaluate(
             data: Data(#"{"resultCount":2,"results":[{"bundleId":"dev.example.preview.editor","kind":"mac-software","version":"2.4.0"}]}"#.utf8),
-            selected: local)
+            selected: local, currentSystemVersion: "14.0")
         #expect(mismatchCount.unavailableReason == .invalidResponse)
 
-        let duplicate = AppStoreLookupReviewer.evaluate(data: duplicateFixture(), selected: local)
+        let duplicate = AppStoreLookupReviewer.evaluate(
+            data: duplicateFixture(), selected: local, currentSystemVersion: "14.0")
         #expect(duplicate.unavailableReason == .invalidResponse)
     }
 
@@ -180,7 +191,8 @@ import Testing
         let local = LocalMASApp(
             bundlePath: "/示例/iMovie.app", bundleID: "com.apple.iMovie",
             marketingVersion: "0.0.1", masReceiptPresent: false)
-        let outcome = AppStoreLookupReviewer.evaluate(data: liveShape, selected: local)
+        let outcome = AppStoreLookupReviewer.evaluate(
+            data: liveShape, selected: local, currentSystemVersion: "14.0")
         #expect(outcome.unavailableReason == .nonMacSoftware)
     }
 
@@ -203,8 +215,9 @@ import Testing
         let local = LocalMASApp(
             bundlePath: "/示例/com.apple.FinalCut.app", bundleID: "com.apple.FinalCut",
             marketingVersion: "0.0.1", masReceiptPresent: false)
-        let outcome = AppStoreLookupReviewer.evaluate(data: liveShape, selected: local)
-        guard case .updateAvailable(let matchedLocal, let remote) = outcome else {
+        let outcome = AppStoreLookupReviewer.evaluate(
+            data: liveShape, selected: local, currentSystemVersion: "14.0")
+        guard case .updateAvailable(let matchedLocal, let remote, let requirement) = outcome else {
             Issue.record("应为有更新，实际：\(outcome)")
             return
         }
@@ -213,6 +226,85 @@ import Testing
         #expect(remote.version == "13.0")
         #expect(remote.name == "Final Cut Pro")
         #expect(remote.seller == "Apple Distribution International")
+        // 该去敏 fixture 未收录最低系统字段，结论应为未知，不猜满足。
+        #expect(remote.minimumOSVersion == nil)
+        #expect(requirement == .unknown)
+    }
+
+    @Test func requirementComparesRemoteMinimumAgainstInjectedSystemVersion() {
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "12.0", currentSystemVersion: "14.0") == .met)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "14.0", currentSystemVersion: "14.0") == .met)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "14.1", currentSystemVersion: "14.0") == .notMet)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "16.0", currentSystemVersion: "14.0") == .notMet)
+    }
+
+    @Test func requirementIsUnknownWhenFieldMissingOrEitherVersionMalformed() {
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: nil, currentSystemVersion: "14.0") == .unknown)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "   ", currentSystemVersion: "14.0") == .unknown)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "13.x", currentSystemVersion: "14.0") == .unknown)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "13.0", currentSystemVersion: "") == .unknown)
+        #expect(AppStoreLookupReviewer.requirement(remoteMinimum: "13.0", currentSystemVersion: "14.0 (23A12)") == .unknown)
+    }
+
+    @Test func evaluateAttachesMetNotMetAndUnknownRequirementToMacOutcome() throws {
+        let local = sampleLocal(version: "1.8.2")
+
+        let met = AppStoreLookupReviewer.evaluate(
+            data: fixtureData(remoteVersion: "2.4.0", minimumOS: "12.0"),
+            selected: local, currentSystemVersion: "14.0")
+        guard case .updateAvailable(_, let metRemote, let metRequirement) = met else {
+            Issue.record("应为有更新，实际：\(met)"); return
+        }
+        #expect(metRemote.minimumOSVersion == "12.0")
+        #expect(metRequirement == .met)
+
+        let notMet = AppStoreLookupReviewer.evaluate(
+            data: fixtureData(remoteVersion: "2.4.0", minimumOS: "16.0"),
+            selected: local, currentSystemVersion: "14.0")
+        guard case .updateAvailable(_, let notMetRemote, let notMetRequirement) = notMet else {
+            Issue.record("应为有更新，实际：\(notMet)"); return
+        }
+        #expect(notMetRemote.minimumOSVersion == "16.0")
+        #expect(notMetRequirement == .notMet)
+
+        let unknown = AppStoreLookupReviewer.evaluate(
+            data: fixtureData(remoteVersion: "2.4.0", minimumOS: "13.x"),
+            selected: local, currentSystemVersion: "14.0")
+        guard case .updateAvailable(_, let unknownRemote, let unknownRequirement) = unknown else {
+            Issue.record("应为有更新，实际：\(unknown)"); return
+        }
+        #expect(unknownRemote.minimumOSVersion == "13.x")
+        // 字段不可解析：版本更新结论照常，要求档位保守归未知，不误报满足。
+        #expect(unknownRequirement == .unknown)
+    }
+
+    @Test func malformedMinimumOsVersionTypeFallsBackToUnknownWithoutBlockingUpdate() throws {
+        let local = sampleLocal(version: "1.8.2")
+        // 远端最低字段是数字 / 对象 / 数组等错类型：fail-soft 为 nil，要求归未知，
+        // 但版本更新比较与其余字段校验照常进行，不误判整条响应非法。
+        let rawFields = ["26.6", "{\"value\":\"26.6\"}", "[\"26.6\"]"]
+        for raw in rawFields {
+            let data = Data("""
+            {
+              "resultCount": 1,
+              "results": [{
+                "bundleId": "dev.example.preview.editor",
+                "kind": "mac-software",
+                "version": "2.4.0",
+                "trackName": "预览样例编辑器",
+                "sellerName": "示例开发者",
+                "minimumOsVersion": \(raw)
+              }]
+            }
+            """.utf8)
+            let outcome = AppStoreLookupReviewer.evaluate(
+                data: data, selected: local, currentSystemVersion: "14.0")
+            guard case .updateAvailable(_, let remote, let requirement) = outcome else {
+                Issue.record("应为有更新，实际：\(outcome)"); return
+            }
+            #expect(remote.minimumOSVersion == nil)
+            #expect(requirement == .unknown)
+        }
     }
 
     @Test func requestBuilderKeepsOfficialHttpsGetBoundary() throws {
@@ -305,12 +397,15 @@ import Testing
         let record = snapshot?.results?.first
         print("[live] resultCount=\(snapshot?.resultCount ?? -1), kind=\(record?.kind ?? "nil"), " +
               "version=\(record?.version ?? "nil"), bundleId=\(record?.bundleId ?? "nil"), " +
-              "name=\(record?.trackName ?? "nil"), seller=\(record?.sellerName ?? "nil")")
+              "name=\(record?.trackName ?? "nil"), seller=\(record?.sellerName ?? "nil"), " +
+              "minOs=\(record?.minimumOsVersion ?? "nil"), minOS=\(record?.minimumOSVersion ?? "nil"), " +
+              "minSystem=\(record?.minimumSystemVersion ?? "nil"), minMacOS=\(record?.minimumMacOSVersion ?? "nil")")
 
         let local = LocalMASApp(
             bundlePath: "/示例/\(sampleID).app", bundleID: sampleID,
             marketingVersion: "0.0.1", masReceiptPresent: false)
-        let outcome = AppStoreLookupReviewer.evaluate(data: data, selected: local)
+        let outcome = AppStoreLookupReviewer.evaluate(
+            data: data, selected: local, currentSystemVersion: "14.0")
         print("[live] outcome=\(outcome)")
 
         #expect(status == 200)
@@ -344,6 +439,11 @@ import Testing
         let version: String?
         let trackName: String?
         let sellerName: String?
+        // 候选最低系统字段：legacy Lookup 常见 minimumOsVersion；其余拼写仅取证打印。
+        let minimumOsVersion: String?
+        let minimumOSVersion: String?
+        let minimumSystemVersion: String?
+        let minimumMacOSVersion: String?
     }
 
     private struct LiveResponse: Decodable {
@@ -389,7 +489,8 @@ import Testing
     private func sampleLocal(version: String) -> LocalMASApp { Self.sampleLocal(version: version) }
 
     private func fixtureData(remoteVersion: String, bundleID: String = "dev.example.preview.editor",
-                             kind: String = "mac-software") -> Data {
+                             kind: String = "mac-software", minimumOS: String? = nil) -> Data {
+        let minField = minimumOS.map { ",\n            \"minimumOsVersion\": \"\($0)\"" } ?? ""
         let json = """
         {
           "resultCount": 1,
@@ -398,7 +499,7 @@ import Testing
             "kind": "\(kind)",
             "version": "\(remoteVersion)",
             "trackName": "预览样例编辑器",
-            "sellerName": "示例开发者",
+            "sellerName": "示例开发者"\(minField),
             "trackViewUrl": "https://apps.apple.com/cn/app/id123456",
             "artistUrl": "https://developer.example/ignore"
           }]

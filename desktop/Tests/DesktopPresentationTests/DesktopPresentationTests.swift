@@ -68,6 +68,8 @@ import Testing
             try await render(view, page.rawValue, page.title, reference: page.referenceImage, size: CGSize(width: 1000, height: height))
         }
 
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .apps, preview: true,
+                                   previewSizeFilter: .unknown), "appsFiltered", "已装软件 · 容量未知筛选")
         for scenario in [SoftwarePreviewScenario.result, .empty, .failure] {
             for page in [DesktopPage.startup, .updates] {
                 let title: String
@@ -88,6 +90,13 @@ import Testing
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
                                        previewDisk: fakeDisk, previewLargeFiles: large), id, title)
         }
+        let completeDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":2155008,"entries":[{"name":"缓存","path":"/示例项目/缓存","scan_status":"complete","size":2097152,"is_dir":true},{"name":"说明.MD","path":"/示例项目/说明.MD","scan_status":"complete","size":4096,"is_dir":false},{"name":"样例.json","path":"/示例项目/样例.json","scan_status":"complete","size":53760,"is_dir":false},{"name":"占位","path":"/示例项目/占位","scan_status":"complete","size":0,"is_dir":false}]}"#.utf8))
+        let partialDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"partial","total_size":126976,"entries":[{"name":"日志.log","path":"/示例项目/日志.log","scan_status":"complete","size":4096,"is_dir":false},{"name":"缓存","path":"/示例项目/缓存","scan_status":"partial","size":122880,"is_dir":true},{"name":"受限目录","path":"/示例项目/受限目录","scan_status":"unavailable","size":0,"is_dir":true},{"name":"未知.dat","path":"/示例项目/未知.dat","scan_status":"unknown","size":-1,"is_dir":false}]}"#.utf8))
+        for (id, title, report) in [("diskDistribution", "分析 · 占用分布", completeDistribution), ("diskDistributionPartial", "分析 · 部分占用分布", partialDistribution)] {
+            let view = Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
+                                 previewDisk: report, previewShowDistribution: true)
+            try await render(view, id, title, size: CGSize(width: 1000, height: 900))
+        }
         let item = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/.ruff_cache"), category: .testCache,
             reason: "项目包含 Ruff 配置。", matchedMarkers: ["ruff.toml"], measuredBytes: 16384, limitations: [],
             evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
@@ -107,7 +116,7 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 12)
+        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 15)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
     }

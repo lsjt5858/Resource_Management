@@ -22,18 +22,52 @@ struct AppsDashboardPage: View {
     @Binding var reverse: Bool
     @Binding var ordering: AppOrdering
 
+    /// 容量过滤只作用于本页。预览场景可由 harness 注入初始值；正常模式恒为 `.all`。
+    @State var sizeFilter: AppSizeFilter
+
     private var tabs: [DesktopPage] { DesktopPage.softwareTabs }
 
+    init(
+        active: DesktopPage,
+        preview: Bool,
+        scenario: SoftwarePreviewScenario,
+        apps: [InstalledApp]?,
+        onRefresh: @escaping () -> Void,
+        navigate: @escaping (DesktopPage) -> Void,
+        search: Binding<String>,
+        source: Binding<String>,
+        reverse: Binding<Bool>,
+        ordering: Binding<AppOrdering>,
+        previewSizeFilter: AppSizeFilter? = nil
+    ) {
+        self.active = active
+        self.preview = preview
+        self.scenario = scenario
+        self.apps = apps
+        self.onRefresh = onRefresh
+        self.navigate = navigate
+        _search = search
+        _source = source
+        _reverse = reverse
+        _ordering = ordering
+        // 仅预览模式采纳注入值；正常运行忽略该参数，回到默认“全部容量”。
+        let initialFilter: AppSizeFilter = (preview ? previewSizeFilter : nil) ?? .all
+        _sizeFilter = State(initialValue: initialFilter)
+    }
+
     private var appSources: [String] {
-        ["全部来源"] + Set((apps ?? []).map(\.source)).sorted()
+        AppInventoryFilter.sourceOptions(in: apps ?? [])
     }
 
     private var filteredApps: [InstalledApp] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ordering.arrange((apps ?? []).filter { row in
-            (source == "全部来源" || row.source == source) &&
-            (query.isEmpty || [row.name, row.bundle_id, row.uninstall_name].contains { $0.localizedCaseInsensitiveContains(query) })
-        }, descending: reverse)
+        AppInventoryFilter.apply(
+            apps ?? [],
+            query: search,
+            source: source,
+            size: sizeFilter,
+            ordering: ordering,
+            descending: reverse
+        )
     }
 
     var body: some View {
@@ -90,6 +124,9 @@ struct AppsDashboardPage: View {
                 Picker("来源", selection: $source) {
                     ForEach(appSources, id: \.self) { Text($0).tag($0) }
                 }.fixedSize()
+                Picker("容量", selection: $sizeFilter) {
+                    ForEach(AppSizeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.fixedSize()
                 Picker("排序", selection: $ordering) {
                     ForEach(AppOrdering.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.fixedSize()
@@ -99,6 +136,9 @@ struct AppsDashboardPage: View {
             }
             if apps != nil {
                 Text("显示 \(filteredApps.count) 项 · 仅列出 CLI 识别的应用，不含完整 CLI 工具清单")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("安装日期、最近使用时间未由 CLI 清单采集；本页不读取宿主隐私索引，也不展示或推测时间。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if filteredApps.isEmpty {
