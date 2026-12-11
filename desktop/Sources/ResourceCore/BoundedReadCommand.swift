@@ -23,7 +23,10 @@ enum BoundedReadCommand {
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: scratch) }
         let home = scratch.appendingPathComponent("home", isDirectory: true)
+        let childTemp = scratch.appendingPathComponent("tmp", isDirectory: true)
         try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        // A tool may use generic names such as stdout or stderr for its own scratch files.
+        try fm.createDirectory(at: childTemp, withIntermediateDirectories: false)
         let out = scratch.appendingPathComponent("stdout")
         let err = scratch.appendingPathComponent("stderr")
         try Data().write(to: out); try Data().write(to: err)
@@ -44,7 +47,7 @@ enum BoundedReadCommand {
                    // Handles open in the app must not stay open in an unrelated read worker.
                    posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)),
                    posix_spawnattr_setpgroup(&attrs, 0)] where rc != 0 { throw CLIError.failed(rc) }
-        let base = ["HOME=\(home.path)", "TMPDIR=\(scratch.path)/", "LC_ALL=C", "TERM=dumb",
+        let base = ["HOME=\(home.path)", "TMPDIR=\(childTemp.path)/", "LC_ALL=C", "TERM=dumb",
                     "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"]
         var argv = ([file.path] + arguments).map { strdup($0) } + [nil]
         defer { for p in argv { free(p) } }

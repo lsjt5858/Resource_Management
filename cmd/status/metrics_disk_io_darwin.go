@@ -130,6 +130,10 @@ func readDarwinDiskIOCounters() (map[uint64]diskIOCounter, error) {
 	if err != nil {
 		return nil, err
 	}
+	return api.readCounters()
+}
+
+func (api *darwinDiskIOAPI) readCounters() (map[uint64]diskIOCounter, error) {
 	// Match the statistics owners directly. BSD names belong to media
 	// entries, which can be re-created independently of these handles.
 	matching := api.serviceMatching("IOBlockStorageDriver")

@@ -89,6 +89,23 @@ private func script(_ body: String, at url: URL) throws {
     #expect(result.status == 0)
 }
 
+@Test func readCommandKeepsChildTemporaryFilesSeparateFromCapturedOutput() async throws {
+    let result = try await BoundedReadCommand.run(
+        URL(fileURLWithPath: "/bin/sh"),
+        arguments: ["-c", """
+        set -e
+        printf 'temporary output' > "$TMPDIR/stdout"
+        printf 'temporary diagnostics' > "$TMPDIR/stderr"
+        printf 'report'
+        printf 'notice' >&2
+        """],
+        timeout: 2
+    )
+    #expect(result.status == 0)
+    #expect(result.stdout == Data("report".utf8))
+    #expect(result.stderr == Data("notice".utf8))
+}
+
 @Test func readCommandStopsItsGroupWhenTheLeaderExits() async throws {
     let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
     let ready = root.appendingPathComponent("worker-ready")

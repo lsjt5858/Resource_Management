@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -255,6 +256,220 @@ func TestDiskIOSampleDecodesNativeCounterProperties(t *testing.T) {
 			var sampler diskIOSampler
 			if s := sampler.observe(time.Unix(100, 0), counters, err); s.state != tt.state || got != tt.want {
 				t.Fatalf("counter decoding = %+v, state %v, error %v; want %+v, state %v", got, s.state, err, tt.want, tt.state)
+			}
+		})
+	}
+}
+
+type diskIOEnumerationDriver struct {
+	id                    uint64
+	readBytes, writeBytes int64
+	noStatistics, noWrite bool
+	writeConversionFails  bool
+}
+
+// Only the IOKit and CoreFoundation calls are faked. Each nonzero iterator,
+// driver and Statistics reference handed to the enumerator must be released.
+func enumerateDiskIOFixture(t *testing.T, invalid bool, drivers ...diskIOEnumerationDriver) (map[uint64]diskIOCounter, error) {
+	t.Helper()
+	const (
+		iterator       = 100
+		matching       = 1
+		statisticsKey  = 2
+		readKey        = 3
+		writeKey       = 4
+		dictionaryType = 1
+		numberType     = 2
+	)
+	type number struct {
+		bytes           int64
+		conversionFails bool
+	}
+	objects := make(map[uint32]bool)
+	properties := make(map[uintptr]map[uintptr]uintptr)
+	numbers := make(map[uintptr]number)
+	next := 0
+	api := darwinDiskIOAPI{
+		statisticsKey: statisticsKey, readKey: readKey, writeKey: writeKey,
+		dictionaryType: dictionaryType, numberType: numberType,
+		serviceMatching: func(class string) uintptr {
+			if class != "IOBlockStorageDriver" {
+				t.Fatalf("matched unexpected service class %q", class)
+			}
+			return matching
+		},
+		getServices: func(port uint32, query uintptr, out *uint32) int32 {
+			if port != 0 || query != matching {
+				t.Fatalf("getServices called with port %d and query %d", port, query)
+			}
+			*out = iterator
+			objects[iterator] = true
+			return 0
+		},
+		iteratorNext: func(handle uint32) uint32 {
+			if handle != iterator || !objects[handle] {
+				t.Fatalf("iterating with invalid handle %d", handle)
+			}
+			if next == len(drivers) {
+				return 0
+			}
+			next++
+			driver := uint32(next)
+			objects[driver] = true
+			return driver
+		},
+		iteratorValid: func(handle uint32) int32 {
+			if handle != iterator || !objects[handle] || next != len(drivers) {
+				t.Errorf("checking iterator %d before reaching the end", handle)
+			}
+			if invalid {
+				return 0
+			}
+			return 1
+		},
+		registryID: func(driver uint32, out *uint64) int32 {
+			*out = drivers[driver-1].id
+			return 0
+		},
+		createProperty: func(driver uint32, key, _ uintptr, _ uint32) uintptr {
+			d := drivers[driver-1]
+			if key != statisticsKey || d.noStatistics {
+				return 0
+			}
+			stats := 100 + uintptr(driver)*3
+			read, write := stats+1, stats+2
+			properties[stats] = map[uintptr]uintptr{readKey: read}
+			numbers[read] = number{bytes: d.readBytes}
+			if !d.noWrite {
+				properties[stats][writeKey] = write
+				numbers[write] = number{d.writeBytes, d.writeConversionFails}
+			}
+			return stats
+		},
+		objectRelease: func(handle uint32) int32 {
+			if !objects[handle] {
+				t.Errorf("released unowned IOKit handle %d", handle)
+			}
+			delete(objects, handle)
+			return 0
+		},
+		cfRelease: func(ref uintptr) {
+			if _, owned := properties[ref]; !owned {
+				t.Errorf("released unowned CF reference %d", ref)
+			}
+			delete(properties, ref)
+		},
+		cfTypeID: func(ref uintptr) uint {
+			if _, ok := properties[ref]; ok {
+				return dictionaryType
+			}
+			if _, ok := numbers[ref]; ok {
+				return numberType
+			}
+			return 0
+		},
+		cfDictValue:   func(dict, key uintptr) uintptr { return properties[dict][key] },
+		cfNumberFloat: func(uintptr) bool { return false },
+		cfNumberValue: func(ref uintptr, kind int, out *int64) bool {
+			n, ok := numbers[ref]
+			// A failed conversion can still write a value. The status must win.
+			*out = n.bytes
+			return ok && kind == darwinDiskIOSInt64 && !n.conversionFails
+		},
+	}
+	counters, err := api.readCounters()
+	if len(objects) != 0 || len(properties) != 0 {
+		t.Errorf("unreleased IOKit handles: %v; unreleased Statistics references: %v", objects, properties)
+	}
+	return counters, err
+}
+
+func TestDarwinDiskIOEnumerationAcceptsMultipleDriversAndZero(t *testing.T) {
+	first := diskIOEnumerationDriver{id: 41, readBytes: 4 << 20, writeBytes: 8 << 20}
+	idle := diskIOEnumerationDriver{id: 42}
+	want := map[uint64]diskIOCounter{41: {readBytes: 4 << 20, writeBytes: 8 << 20}, 42: {}}
+	var sampler diskIOSampler
+	start := time.Unix(100, 0)
+	for i, state := range []diskIOSampleState{diskIOWarmup, diskIOReady} {
+		counters, err := enumerateDiskIOFixture(t, false, first, idle)
+		if err != nil || !maps.Equal(counters, want) {
+			t.Fatalf("enumeration = %v, %v; want %v", counters, err, want)
+		}
+		at := start.Add(time.Duration(i) * time.Second)
+		sample := sampler.observe(at, counters, err)
+		if sample.state != state || sample.interval != time.Duration(i)*time.Second || sample.readRate != 0 || sample.writeRate != 0 {
+			t.Fatalf("sample %d = %+v, want state %v and zero rates", i, sample, state)
+		}
+	}
+}
+
+func TestDarwinDiskIOEnumerationDiscardsIncompleteRound(t *testing.T) {
+	first := diskIOEnumerationDriver{id: 41, readBytes: 4 << 20, writeBytes: 8 << 20}
+	second := diskIOEnumerationDriver{id: 42, readBytes: 2 << 20, writeBytes: 3 << 20}
+	for _, tt := range []struct {
+		name, wantError string
+		drivers         []diskIOEnumerationDriver
+		invalid         bool
+		state           diskIOSampleState
+	}{
+		{
+			name: "second driver has no Statistics", wantError: "Statistics property:",
+			drivers: []diskIOEnumerationDriver{first, {id: second.id, noStatistics: true}},
+			state:   diskIOMissing,
+		},
+		{
+			name: "second driver has no write counter", wantError: "Bytes (Write):",
+			drivers: []diskIOEnumerationDriver{first, {id: second.id, readBytes: second.readBytes, noWrite: true}},
+			state:   diskIOMissing,
+		},
+		{
+			name: "second driver write conversion fails", wantError: "outside the nonnegative signed 64-bit range",
+			drivers: []diskIOEnumerationDriver{first, {id: second.id, readBytes: second.readBytes, writeBytes: second.writeBytes, writeConversionFails: true}},
+			state:   diskIOFailed,
+		},
+		{
+			name: "second driver repeats registry ID", wantError: "duplicate disk driver registry ID",
+			drivers: []diskIOEnumerationDriver{first, {id: first.id, readBytes: second.readBytes, writeBytes: second.writeBytes}},
+			state:   diskIOFailed,
+		},
+		{
+			name: "iterator invalid after first driver", wantError: "iterator was invalidated",
+			drivers: []diskIOEnumerationDriver{first}, invalid: true,
+			state: diskIOFailed,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sampler diskIOSampler
+			start := time.Unix(100, 0)
+			observe := func(at time.Time, a, b diskIOEnumerationDriver) diskIOSample {
+				t.Helper()
+				counters, err := enumerateDiskIOFixture(t, false, a, b)
+				if err != nil {
+					t.Fatalf("complete enumeration failed: %v", err)
+				}
+				return sampler.observe(at, counters, err)
+			}
+			if s := observe(start, first, second); s.state != diskIOWarmup {
+				t.Fatalf("baseline = %+v, want warmup", s)
+			}
+
+			counters, err := enumerateDiskIOFixture(t, tt.invalid, tt.drivers...)
+			if counters != nil || err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("incomplete enumeration = %v, %v; want nil counters and %q", counters, err, tt.wantError)
+			}
+			if s := sampler.observe(start.Add(time.Second), counters, err); s.state != tt.state || s.interval != 0 || s.readRate != 0 || s.writeRate != 0 {
+				t.Fatalf("incomplete sample = %+v, want state %v without a rate", s, tt.state)
+			}
+			if s := observe(start.Add(2*time.Second), first, second); s.state != diskIOWarmup || s.interval != 0 || s.readRate != 0 || s.writeRate != 0 {
+				t.Fatalf("first complete sample after gap = %+v, want warmup without a rate", s)
+			}
+			nextFirst, nextSecond := first, second
+			nextFirst.readBytes += 1 << 20
+			nextFirst.writeBytes += 2 << 20
+			nextSecond.readBytes += 2 << 20
+			nextSecond.writeBytes += 3 << 20
+			if s := observe(start.Add(3*time.Second), nextFirst, nextSecond); s.state != diskIOReady || s.interval != time.Second || s.readRate != 3 || s.writeRate != 5 {
+				t.Fatalf("second complete sample after gap = %+v, want 3/5 MiB/s over one second", s)
 			}
 		})
 	}
