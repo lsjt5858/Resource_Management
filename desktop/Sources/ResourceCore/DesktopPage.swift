@@ -47,7 +47,7 @@ public enum DesktopPage: String, CaseIterable, Identifiable, Sendable {
     /// may reuse an existing read-only snapshot; it is not a live menu bar agent.
     public var isPlaceholder: Bool {
         switch self {
-        case .clean, .apps, .disk, .status, .mainMenu, .menuPanel: false
+        case .clean, .apps, .updates, .startup, .disk, .status, .mainMenu, .menuPanel: false
         default: true
         }
     }

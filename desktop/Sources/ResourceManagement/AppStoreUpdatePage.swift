@@ -1,0 +1,238 @@
+import AppKit
+import ResourceCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// F030 · 单渠道（Mac App Store）应用更新检测。
+///
+/// 固定公共签名：`AppStoreUpdatePage(preview:scenario:)`。
+///
+/// - `preview == true`：只渲染内置确定性样例，不读取本机、不发网络请求；
+///   `scenario` 决定 初始未查 / 有更新 / 无更高版本 / 渠道不可用 四种展示。
+/// - `preview == false`：进入页面、选中应用、刷新系统源都不联网；只有用户
+///   再次点击「查询中国区 Mac App Store」才通过固定 HTTPS Lookup 发一次
+///   所选 Bundle ID。不下载、不升级、不打开返回里的任何链接。
+struct AppStoreUpdatePage: View {
+    let preview: Bool
+    let scenario: SoftwarePreviewScenario
+
+    @State private var local: LocalMASApp?
+    @State private var outcome: AppStoreUpdateOutcome = .notSelected
+    @State private var busy = false
+    @State private var job: Task<Void, Never>?
+    @State private var generation = UUID()
+
+    /// 离屏预览样例按场景给出；非预览一律从「未选择」开始。
+    internal var sample: AppStoreUpdateOutcome {
+        guard preview else { return .notSelected }
+        switch scenario {
+        case .initial: return .notSelected
+        case .result: return .updateAvailable(local: Self.sampleLocal, remote: Self.sampleRemote(version: "2.4.0"))
+        case .empty: return .upToDate(local: Self.sampleLocal, remote: Self.sampleRemote(version: "1.8.2"))
+        case .failure: return .unavailable(.noMatch)
+        }
+    }
+
+    private var shown: AppStoreUpdateOutcome { preview ? sample : outcome }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            scopeNote
+            requestSummary
+            content
+            limitationNote
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .onDisappear { stop() }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Mac App Store 更新检测").font(.headline)
+            PlaceholderBadge(text: "待对图")
+            if preview { SampleBadge() }
+            Spacer()
+            if busy {
+                Button("取消", action: stop)
+            } else {
+                Button("选择本地 App…", action: chooseApp).disabled(preview)
+                Button("查询中国区 Mac App Store", action: refresh)
+                    .disabled(preview || local == nil)
+            }
+        }
+    }
+
+    private var scopeNote: some View {
+        Text("仅读取所选 .app 的 Bundle ID、营销版本与 MAS 收据存在性作为范围提示；不校验签名或购买凭证。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private var requestSummary: some View {
+        let request = AppStoreLookupRequest(bundleID: displayedBundleID, country: "cn")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("查询约定").font(.subheadline)
+            labelRow("目的地", request.destination)
+            labelRow("地区", "中国区（cn）")
+            labelRow("发送字段", request.sentFields.map { "\($0.name)=\($0.value)" }.joined(separator: " · "))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var displayedBundleID: String {
+        switch shown {
+        case .selectedLocally(let app), .upToDate(let app, _), .updateAvailable(let app, _):
+            return app.bundleID
+        case .notSelected, .unavailable:
+            return local?.bundleID ?? "<所选 Bundle ID>"
+        }
+    }
+
+    private func labelRow(_ name: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(name).font(.caption).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            Text(value).font(.callout).monospacedDigit()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch shown {
+        case .notSelected:
+            ContentUnavailableView(
+                preview ? "预览样例 · 尚未选择应用" : "尚未选择本机 App",
+                systemImage: "app.badge",
+                description: Text(preview
+                    ? "此为离屏预览状态，不会读取本机目录或发起查询。"
+                    : "点击「选择本地 App…」挑选单个 .app；进入页面或刷新系统源都不会联网。")
+            )
+        case .selectedLocally(let app):
+            localSummary(app, remote: nil)
+            Text("尚未查询；点击「查询中国区 Mac App Store」发起一次 Lookup。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        case .upToDate(let app, let remote):
+            localSummary(app, remote: remote)
+            Label("未发现更高版本", systemImage: "checkmark.circle")
+                .foregroundStyle(.secondary)
+        case .updateAvailable(let app, let remote):
+            localSummary(app, remote: remote)
+            Label("发现更高版本", systemImage: "arrow.up.circle")
+                .foregroundStyle(.orange)
+            Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .unavailable(let reason):
+            VStack(alignment: .leading, spacing: 8) {
+                Label(reason.title, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                Text("保守判定为渠道不可用；不据此推断已是最新，也不展示猜测的更新状态。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func localSummary(_ app: LocalMASApp, remote: AppStoreRemoteEntry?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            labelRow("Bundle ID", app.bundleID)
+            labelRow("本机版本", app.marketingVersion)
+            if let remote {
+                labelRow("远端版本", remote.version)
+                if let name = remote.name { labelRow("名称", name) }
+                if let seller = remote.seller { labelRow("开发者", seller) }
+            }
+            labelRow("MAS 收据", app.masReceiptPresent ? "存在（仅作范围提示）" : "未发现")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var limitationNote: some View {
+        Text("仅核对中国区 Mac 软件记录；响应中的网页链接一律忽略，不跨站、不使用 HTTP。收据存在不等于条目在架或可安装；没有收据时仍只对照同 ID 的中国区商店版本，不判定本机安装渠道或可升级性。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func chooseApp() {
+        guard !preview else { return }
+        stop()
+        let ticket = generation
+        busy = true
+        job = Task {
+            defer {
+                if generation == ticket {
+                    busy = false
+                    job = nil
+                }
+            }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.prompt = "选择"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let result = AppStoreUpdateBundleReader.read(at: url)
+            // 已取消或期间切换过任务：丢弃本次读取结果。
+            guard generation == ticket else { return }
+            switch result {
+            case .success(let app):
+                local = app
+                outcome = .selectedLocally(app)
+            case .failure(let reason):
+                // 读取失败必须清掉旧条目，禁止再拿上一个 App 发起查询。
+                local = nil
+                outcome = .unavailable(reason)
+            }
+        }
+    }
+
+    private func refresh() {
+        guard !preview, let local else { return }
+        stop()
+        let ticket = generation
+        busy = true
+        job = Task {
+            let result = await AppStoreUpdateChecker.check(
+                local: local, transport: AppStoreLookupHTTPClient())
+            guard generation == ticket else { return }
+            busy = false
+            job = nil
+            outcome = result
+        }
+    }
+
+    private func stop() {
+        generation = UUID()
+        job?.cancel()
+        job = nil
+        busy = false
+    }
+}
+
+// MARK: - 离屏预览确定性样例（仅 preview == true 使用）
+
+extension AppStoreUpdatePage {
+    internal static var sampleLocal: LocalMASApp {
+        LocalMASApp(
+            bundlePath: "/Applications/预览样例编辑器.app",
+            bundleID: "dev.example.preview.editor",
+            marketingVersion: "1.8.2",
+            masReceiptPresent: true
+        )
+    }
+
+    internal static func sampleRemote(version: String) -> AppStoreRemoteEntry {
+        AppStoreRemoteEntry(
+            bundleID: sampleLocal.bundleID,
+            version: version,
+            name: "预览样例编辑器",
+            seller: "示例开发者"
+        )
+    }
+}

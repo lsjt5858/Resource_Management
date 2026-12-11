@@ -1,12 +1,18 @@
 import ResourceCore
 import SwiftUI
 
-/// Software surface (reference 03). Hosts the `softwareTabs` strip: installed
-/// apps are the only read-only list wired to the CLI; updates and startup
-/// items are placeholder routes.
+/// Sample state is passed only to the offscreen preview. Normal pages start
+/// unchecked and perform read-only work only on explicit user action.
+enum SoftwarePreviewScenario: String, CaseIterable {
+    case initial, result, empty, failure
+}
+
+/// Software navigation: the installed apps list, single-app update check, and
+/// launchd configuration inventory each own a separate data source.
 struct AppsDashboardPage: View {
     let active: DesktopPage
     let preview: Bool
+    let scenario: SoftwarePreviewScenario
     let apps: [InstalledApp]?
     let onRefresh: () -> Void
     let navigate: (DesktopPage) -> Void
@@ -35,7 +41,9 @@ struct AppsDashboardPage: View {
             tabStrip
             switch active {
             case .apps: appsBody
-            default: StartupUpdatesPlaceholder(page: active)
+            case .updates: AppStoreUpdatePage(preview: preview, scenario: scenario)
+            case .startup: StartupInventoryPage(preview: preview, scenario: scenario)
+            default: EmptyView()
             }
         }
         .padding(24)

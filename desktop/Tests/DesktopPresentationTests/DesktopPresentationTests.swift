@@ -12,7 +12,7 @@ import Testing
         #expect(DesktopPage.networkTabs == [.network, .speed])
         #expect(DesktopPage.allCases.allSatisfy { DesktopPage.primaryTabs.contains($0.primary) })
         #expect(Set(DesktopPage.allCases.filter { $0.referenceImage == nil }) == [.updates, .startup, .ai, .speed, .tools, .diagnostics, .about])
-        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.updates, .startup, .optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .diagnostics, .about])
+        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .diagnostics, .about])
     }
 
     struct Record: Codable {
@@ -68,6 +68,21 @@ import Testing
             try await render(view, page.rawValue, page.title, reference: page.referenceImage, size: CGSize(width: 1000, height: height))
         }
 
+        for scenario in [SoftwarePreviewScenario.result, .empty, .failure] {
+            for page in [DesktopPage.startup, .updates] {
+                let title: String
+                switch (page, scenario) {
+                case (.startup, .result): title = "启动项 · 配置结果"
+                case (.startup, .empty): title = "启动项 · 空清单"
+                case (.startup, .failure): title = "启动项 · 读取失败"
+                case (.updates, .result): title = "软件更新 · 有更新"
+                case (.updates, .empty): title = "软件更新 · 无更高版本"
+                default: title = "软件更新 · 渠道不可用"
+                }
+                let view = Dashboard(exclusionPreferences: preferences, initialPage: page, preview: true, softwareScenario: scenario)
+                try await render(view, page.rawValue + "-" + scenario.rawValue, title)
+            }
+        }
         let fakeDisk = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":24576,"total_files":2,"entries":[{"name":"构建产物","path":"/示例项目/构建产物","scan_status":"complete","size":24576,"is_dir":true}],"large_files":[{"name":"示例资源.bin","path":"/示例项目/构建产物/示例资源.bin","size":16384}]}"#.utf8))
         for (id, title, large) in [("diskDirectory", "分析 · 目录结果", false), ("diskFiles", "分析 · 最大文件", true)] {
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
@@ -92,7 +107,7 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 6)
+        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 12)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
     }

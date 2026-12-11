@@ -44,6 +44,7 @@ struct Dashboard: View {
     let preview: Bool
     let previewDisk: DiskReport?
     let previewLargeFiles: Bool
+    let softwareScenario: SoftwarePreviewScenario
 
     @State private var selection: DesktopPage
     @State private var menuOpen: Bool
@@ -79,7 +80,9 @@ struct Dashboard: View {
          initialPage: DesktopPage = .clean,
          preview: Bool = false,
          previewDisk: DiskReport? = nil,
-         previewLargeFiles: Bool = false) {
+         previewLargeFiles: Bool = false,
+         softwareScenario: SoftwarePreviewScenario = .initial) {
+        self.softwareScenario = preview ? softwareScenario : .initial
         self.exclusionPreferences = exclusionPreferences
         self.preview = preview
         self.previewDisk = previewDisk
@@ -283,6 +286,7 @@ struct Dashboard: View {
         AppsDashboardPage(
             active: visible,
             preview: preview,
+            scenario: softwareScenario,
             apps: apps,
             onRefresh: refresh,
             navigate: navigate,
