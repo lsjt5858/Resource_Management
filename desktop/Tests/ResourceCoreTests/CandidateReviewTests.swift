@@ -49,6 +49,16 @@ private func item(_ name: String, _ category: CandidateScan.Category, _ bytes: I
     #expect(second.selected == [cache.id])
 }
 
+@Test func selectedItemsDropProtectedDuplicateOfReviewablePath() {
+    let reviewable = item("cache", .testCache, 4096)
+    let protectedCopy = item("cache", .testCache, 8192, limitations: [.budget])
+    var review = CandidateReview(report: .init(items: [reviewable, protectedCopy], complete: false))
+    review.apply(.all)
+    #expect(review.selected == [reviewable.id])
+    #expect(review.selectedItems.map(\.id) == [reviewable.id])
+    #expect(review.selectedEstimatedBytes == 4096)
+}
+
 @Test func reviewSummaryDoesNotOverflow() {
     let a = item("a", .testCache, Int64.max)
     let b = item("b", .testCache, 1)

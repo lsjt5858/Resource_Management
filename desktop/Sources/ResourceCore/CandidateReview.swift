@@ -22,7 +22,7 @@ public struct CandidateReview: Sendable {
     }
 
     public var visibleItems: [CandidateScan.Item] {
-        report.items.filter { !exclusions.excludes($0.url, category: $0.category) }
+        report.items.filter { !exclusions.excludesCandidate($0.url, category: $0.category) }
     }
 
     public mutating func updateExclusions(_ exclusions: CandidateExclusions) {
@@ -63,7 +63,12 @@ public struct CandidateReview: Sendable {
         }
     }
 
-    public var selectedItems: [CandidateScan.Item] { visibleItems.filter { selected.contains($0.id) } }
+    // Recheck protection per item, matching the Markdown export: a protected
+    // duplicate of a reviewable path must not appear in the summary or its
+    // size total even though selection is keyed by path id.
+    public var selectedItems: [CandidateScan.Item] {
+        visibleItems.filter { selected.contains($0.id) && risk(for: $0) != .protected }
+    }
     public var selectedEstimatedBytes: Int64? {
         var total: Int64 = 0
         for item in selectedItems {

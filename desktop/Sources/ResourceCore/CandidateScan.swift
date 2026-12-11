@@ -91,7 +91,7 @@ public enum CandidateScan {
         }
         for rule in rules {
             let candidate = resolved.appendingPathComponent(rule.name, isDirectory: true)
-            if exclusions.excludes(candidate, category: rule.category) {
+            if exclusions.excludesCandidate(candidate, category: rule.category) {
                 try Task.checkCancellation()
                 continue
             }

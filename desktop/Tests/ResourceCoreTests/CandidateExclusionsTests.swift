@@ -87,6 +87,33 @@ import Testing
         #expect(!loaded.excludes(excluded, category: .dependencies))
     }
 
+    @Test func candidateExclusionCoversSelfAncestorDescendantAndSibling() throws {
+        let candidate = URL(fileURLWithPath: "/fixture/node_modules")
+
+        var pathOnly = CandidateExclusions()
+        try pathOnly.addPath("/fixture/node_modules/keep.txt")
+        // A descendant rule excludes the whole candidate at candidate level...
+        #expect(pathOnly.excludesCandidate(candidate, category: .dependencies))
+        // ...while the public one-way `excludes` still only matches ancestor/self.
+        #expect(!pathOnly.excludes(candidate, category: .dependencies))
+        #expect(pathOnly.excludesCandidate(URL(fileURLWithPath: "/fixture"), category: .dependencies))
+        #expect(pathOnly.excludesCandidate(candidate, category: .dependencies))
+        // Same-prefix sibling and an unrelated component stay visible.
+        #expect(!pathOnly.excludesCandidate(URL(fileURLWithPath: "/fixture/node_modules-copy"), category: .dependencies))
+        #expect(!pathOnly.excludesCandidate(URL(fileURLWithPath: "/fixture/other/node_modules"), category: .build))
+
+        // A preset descendant path that does not exist on disk still excludes lexically.
+        var missing = CandidateExclusions()
+        try missing.addPath("/fixture/node_modules/missing.txt")
+        #expect(missing.excludesCandidate(candidate, category: .dependencies))
+
+        var categorized = CandidateExclusions()
+        categorized.setCategory(.dependencies, excluded: true)
+        #expect(categorized.excludesCandidate(candidate, category: .dependencies))
+        #expect(!categorized.excludesCandidate(candidate, category: .build))
+        #expect(!pathOnly.excludesCandidate(try #require(URL(string: "https://example.org/node_modules")), category: .dependencies))
+    }
+
     @Test func pathAndCategoryRulesCanOverlap() throws {
         let cache = URL(fileURLWithPath: "/fixture/cache")
         let other = URL(fileURLWithPath: "/different-project/cache")
@@ -188,6 +215,50 @@ import Testing
         #expect(try Data(contentsOf: outside) == contents)
     }
 
+    @Test func nestedPathRuleSkipsWholeCandidateBeforeMeasurementAndRevocationRestores() async throws {
+        let fm = FileManager.default
+        let anchor = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("resource-nested-exclusion-\(UUID())")
+        try fm.createDirectory(at: anchor, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: anchor) }
+
+        let project = anchor.appendingPathComponent("project")
+        let dependencies = project.appendingPathComponent("node_modules")
+        let nested = dependencies.appendingPathComponent("keep.txt")
+        let retainedFile = dependencies.appendingPathComponent("pkg/index.js")
+        let cache = project.appendingPathComponent(".pytest_cache")
+        try fm.createDirectory(at: dependencies.appendingPathComponent("pkg"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+
+        let excludedContent = Data(repeating: 0x45, count: 4096)
+        let retainedContent = Data(repeating: 0x46, count: 8192)
+        let cacheContent = Data(repeating: 0x47, count: 2048)
+        try excludedContent.write(to: nested)
+        try retainedContent.write(to: retainedFile)
+        try cacheContent.write(to: cache.appendingPathComponent("data"))
+        for name in ["package.json", "package-lock.json", "pyproject.toml"] {
+            try Data().write(to: project.appendingPathComponent(name))
+        }
+
+        var rules = CandidateExclusions()
+        try rules.addPath(nested.path)
+
+        let report = try await CandidateScan.scan(project, excluding: rules)
+        #expect(report.items.map(\.url.path).filter { $0.hasSuffix("/project/.pytest_cache") }.count == 1)
+        #expect(!report.items.contains { $0.url.path.hasSuffix("/project/node_modules") })
+
+        var review = CandidateReview(report: report, exclusions: rules)
+        #expect(review.visibleItems.allSatisfy { !$0.url.path.hasSuffix("/project/node_modules") })
+        review.apply(.all)
+        let markdown = try #require(review.markdownForSelectedItems())
+        #expect(!markdown.contains("node_modules"))
+        #expect(try Data(contentsOf: nested) == excludedContent)
+        #expect(try Data(contentsOf: retainedFile) == retainedContent)
+
+        rules.removePath(nested.path)
+        let restored = try await CandidateScan.scan(project, excluding: rules)
+        #expect(restored.items.contains { $0.url.path.hasSuffix("/project/node_modules") })
+    }
+
     @Test func reviewRemovesSelectionsImmediatelyAndPresetsOnlyUseVisibleItems() throws {
         let excludedCache = item("cache", .testCache)
         let dependencies = item("dependencies", .dependencies)
@@ -228,6 +299,25 @@ import Testing
         review.updateExclusions(CandidateExclusions())
         #expect(review.visibleItems.map(\.id) == report.items.map(\.id))
         #expect(review.selected == [keptCache.id])
+    }
+
+    @Test func nestedRuleRemovesWholeCandidateFromReviewAndExportImmediately() throws {
+        let dependencies = item("node_modules", .dependencies)
+        let sibling = item("node_modules-copy", .dependencies)
+        let cache = item("cache", .testCache)
+        let report = CandidateScan.Report(items: [dependencies, sibling, cache], complete: true)
+        var review = CandidateReview(report: report)
+        review.apply(.all)
+        #expect(review.selected == [dependencies.id, sibling.id, cache.id])
+
+        var rules = CandidateExclusions()
+        try rules.addPath("/fixture/node_modules/keep.txt")
+        review.updateExclusions(rules)
+        #expect(review.visibleItems.map(\.id) == [sibling.id, cache.id])
+        #expect(review.selected == [sibling.id, cache.id])
+        let markdown = try #require(review.markdownForSelectedItems())
+        let pathLines = markdown.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("路径：") }.map(String.init)
+        #expect(pathLines == ["路径：\"\(sibling.id)\"", "路径：\"\(cache.id)\""])
     }
 
     private func item(_ name: String, _ category: CandidateScan.Category,

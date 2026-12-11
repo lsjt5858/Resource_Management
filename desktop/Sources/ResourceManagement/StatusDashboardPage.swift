@@ -1,0 +1,153 @@
+import ResourceCore
+import SwiftUI
+
+/// Status dashboard (reference 06). Only fields present in `Snapshot` are
+/// rendered; GPU, battery, network rate, fan and per-process rows have no real
+/// field, so those cards read 未采集 instead of a fabricated zero or curve.
+struct StatusDashboardPage: View {
+    let preview: Bool
+    let busy: Bool
+    let snapshot: Snapshot?
+    let onRefresh: () -> Void
+    let onStop: () -> Void
+
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12),
+                           GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            LazyVGrid(columns: columns, spacing: 12) {
+                healthCard
+                cpuCard
+                PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
+                memoryCard
+                PlaceholderStatusCard(title: "电池", note: "未采集电量、循环次数与功率")
+                diskCard
+                PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
+                PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
+            }
+            processCard
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var header: some View {
+        HStack {
+            Text("状态仪表盘").font(.headline)
+            if preview { SampleBadge() }
+            Spacer()
+            if busy { Button("取消读取", action: onStop) }
+            else { Button("刷新", action: onRefresh).disabled(preview) }
+        }
+    }
+
+    private var healthCard: some View {
+        StatusCard(title: "健康分", trailing: snapshot?.health_score == nil ? "未评定" : nil) {
+            Text(healthValue).font(.title.monospacedDigit())
+            if let collected = snapshot?.collected_at {
+                Text("快照：\(collected)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var healthValue: String {
+        guard let score = snapshot?.health_score else { return "—" }
+        return score.formatted(.number.precision(.fractionLength(0)))
+    }
+
+    private var cpuCard: some View {
+        StatusCard(title: "CPU", trailing: nil) {
+            Text(DashboardFormat.percent(snapshot?.cpu?.usage))
+                .font(.title2.monospacedDigit())
+            if let cores = snapshot?.cpu?.logical_cpu {
+                Text("\(cores) 个逻辑核心").font(.caption).foregroundStyle(.secondary)
+            }
+            if let perCore = snapshot?.cpu?.per_core, !perCore.isEmpty {
+                coreBars(perCore)
+            }
+        }
+    }
+
+    private func coreBars(_ values: [Double]) -> some View {
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.green.opacity(0.7))
+                    .frame(width: 8, height: max(4, min(28, CGFloat(value / 100) * 28)))
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private var memoryCard: some View {
+        StatusCard(title: "内存", trailing: nil) {
+            Text(DashboardFormat.percent(snapshot?.memory?.used_percent))
+                .font(.title2.monospacedDigit())
+            if let used = snapshot?.memory?.used {
+                Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var diskCard: some View {
+        StatusCard(title: "可用空间", trailing: nil) {
+            if let disks = snapshot?.disks, !disks.isEmpty {
+                ForEach(Array(disks.enumerated()), id: \.offset) { _, disk in
+                    let free = disk.total >= disk.used ? disk.total - disk.used : 0
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(DashboardFormat.bytes(free)).font(.title2.monospacedDigit())
+                            Spacer()
+                            Text(disk.mount).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("已用 \(DashboardFormat.bytes(disk.used)) · \(DashboardFormat.percent(disk.used_percent))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text("未采集卷数据").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var processCard: some View {
+        StatusCard(title: "进程", trailing: "未采集") {
+            Text("快照不含按进程的内存、CPU、能耗与 PID 字段；本页不编造进程排行。")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .gridCellColumns(4)
+    }
+}
+
+private struct StatusCard<Content: View>: View {
+    let title: String
+    let trailing: String?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).font(.subheadline.weight(.medium))
+                Spacer()
+                if let trailing { Text(trailing).font(.caption).foregroundStyle(.secondary) }
+            }
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct PlaceholderStatusCard: View {
+    let title: String
+    let note: String
+
+    var body: some View {
+        StatusCard(title: title, trailing: "未采集") {
+            Text(note).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}

@@ -1,0 +1,99 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import ResourceCore
+@testable import ResourceManagement
+
+@Suite struct DesktopPresentationTests {
+    @Test func navigationAndReferenceCoverageAreDistinctFromBusinessProgress() {
+        #expect(DesktopPage.primaryTabs == [.clean, .apps, .optimize, .disk, .status])
+        #expect(DesktopPage.softwareTabs == [.apps, .updates, .startup])
+        #expect(DesktopPage.settingsTabs == [.preferencesGeneral, .preferencesTools, .preferencesMenu])
+        #expect(DesktopPage.networkTabs == [.network, .speed])
+        #expect(DesktopPage.allCases.allSatisfy { DesktopPage.primaryTabs.contains($0.primary) })
+        #expect(Set(DesktopPage.allCases.filter { $0.referenceImage == nil }) == [.updates, .startup, .ai, .speed, .tools, .diagnostics, .about])
+        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.updates, .startup, .optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .diagnostics, .about])
+    }
+
+    struct Record: Codable {
+        let id, title: String
+        let reference: String?
+        let width, height: Int
+    }
+
+    // This is an opt-in, local, manual artifact export. Never run the application
+    // scene or its delegate. Every window stays unordered and the process cannot
+    // activate. Use a fresh output folder; never replace someone else's files.
+    @MainActor @Test func renderNativePagesOffscreen() async throws {
+        guard let path = ProcessInfo.processInfo.environment["RESOURCE_PREVIEW_DIR"] else { return }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        guard path.hasPrefix("/"), try FileManager.default.contentsOfDirectory(atPath: path).isEmpty else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let app = NSApplication.shared
+        // An XCTest process may already be prohibited; setting the same policy
+        // is then a no-op and AppKit can return false. Verify the resulting state.
+        if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
+        try #require(app.activationPolicy() == .prohibited && !app.isActive)
+        let defaults = try #require(UserDefaults(suiteName: "ResourceManagement.Preview.\(UUID())"))
+        let preferences = CandidateExclusionPreferences(defaults: defaults)
+        var pages = [Record]()
+
+        func render<V: View>(_ content: V, _ id: String, _ title: String, reference: String? = nil,
+                             size: CGSize = CGSize(width: 1000, height: 676)) async throws {
+            let view = NSHostingView(rootView: content.environment(\.locale, Locale(identifier: "zh_CN"))
+                .environment(\.colorScheme, .dark).frame(width: size.width, height: size.height)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let frame = CGRect(origin: .zero, size: size)
+            let host = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            host.isReleasedWhenClosed = false
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.contentView = view
+            view.frame = frame
+            view.layoutSubtreeIfNeeded()
+            // Let SwiftUI reconcile Tables, Forms and other AppKit-backed controls.
+            try await Task.sleep(for: .milliseconds(100))
+            host.displayIfNeeded(); view.layoutSubtreeIfNeeded()
+            try #require(!host.isVisible && !NSApp.isActive)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: dir.appendingPathComponent(id + ".png"), options: .withoutOverwriting)
+            pages.append(Record(id: id, title: title, reference: reference, width: rep.pixelsWide, height: rep.pixelsHigh))
+            host.contentView = nil
+        }
+        for page in DesktopPage.allCases {
+            let view = Dashboard(exclusionPreferences: preferences, initialPage: page, preview: true)
+            let height: CGFloat = DesktopPage.settingsTabs.contains(page) ? 1200 : page == .menuPanel ? 910 : 676
+            try await render(view, page.rawValue, page.title, reference: page.referenceImage, size: CGSize(width: 1000, height: height))
+        }
+
+        let fakeDisk = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":24576,"total_files":2,"entries":[{"name":"构建产物","path":"/示例项目/构建产物","scan_status":"complete","size":24576,"is_dir":true}],"large_files":[{"name":"示例资源.bin","path":"/示例项目/构建产物/示例资源.bin","size":16384}]}"#.utf8))
+        for (id, title, large) in [("diskDirectory", "分析 · 目录结果", false), ("diskFiles", "分析 · 最大文件", true)] {
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
+                                       previewDisk: fakeDisk, previewLargeFiles: large), id, title)
+        }
+        let item = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/.ruff_cache"), category: .testCache,
+            reason: "项目包含 Ruff 配置。", matchedMarkers: ["ruff.toml"], measuredBytes: 16384, limitations: [],
+            evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
+        let blocked = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/node_modules"), category: .dependencies,
+            reason: "项目包含依赖锁文件。", matchedMarkers: ["package.json", "pnpm-lock.yaml"], measuredBytes: 8192, limitations: [],
+            evidence: .init(openHandles: .found, gitTracking: .notTracked))
+        let session = CandidateReviewSession(report: .init(items: [item, blocked], complete: true), exclusions: CandidateExclusions())
+        session.review.apply(.all)
+        func tagged<V: View>(_ view: V) -> some View {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("预览样例 · 隔离项目，不是本机扫描结果").font(.caption).foregroundStyle(.secondary)
+                view
+            }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        try await render(tagged(CandidateReviewView(session: session, excludePath: { _ in }, excludeCategory: { _ in })), "candidateList", "清理 · 候选审查")
+        try await render(tagged(CandidateDetailView(detail: blocked, review: session.review, close: {})), "candidateDetail", "清理 · 候选详情", size: CGSize(width: 650, height: 450))
+        try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
+        try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
+        try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
+        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 6)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
+    }
+}

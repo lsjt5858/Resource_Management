@@ -31,33 +31,24 @@ private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelega
     }
 }
 
-private enum Page: String, CaseIterable, Identifiable {
-    case status = "系统状态", disk = "磁盘分析", apps = "已装软件", clean = "清理与回收", updates = "软件更新与启动项", ai = "AI 数据", tools = "系统维护与工具"
-    var id: Self { self }
-    var icon: String {
-        switch self {
-        case .status: "waveform.path.ecg"
-        case .disk: "internaldrive"
-        case .apps: "square.grid.2x2"
-        case .clean: "trash"
-        case .updates: "arrow.trianglehead.clockwise.rotate.90"
-        case .ai: "shippingbox"
-        case .tools: "wrench.and.screwdriver"
-        }
-    }
-    var pending: String {
-        switch self {
-        case .updates: "待补第三方更新检测、启动项列表和权限保护。当前仅可查看已安装软件。"
-        case .ai: "待补缓存、会话及工作树的归属判定；当前不会扫描或修改这些数据。"
-        case .tools: "待补菜单栏、系统维护及硬件工具。当前不申请管理员权限。"
-        default: ""
-        }
-    }
-}
-
-private struct Dashboard: View {
+/// Main window owned by the dashboard side. Navigation routes are declared in
+/// `ResourceCore.DesktopPage`; auxiliary surfaces are hosted through
+/// `AuxiliaryPage` provided by the counterpart module.
+struct Dashboard: View {
     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
-    @State private var selection: Page? = .status
+
+    /// Offscreen / test injection. `preview == true` never launches a real
+    /// machine read, file picker, host-data read or system prompt; any data
+    /// shown is the deterministic fixture from `PreviewSample`. Buttons stay
+    /// visible in the same disabled state as production.
+    let preview: Bool
+    let previewDisk: DiskReport?
+    let previewLargeFiles: Bool
+
+    @State private var selection: DesktopPage
+    @State private var menuOpen: Bool
+
+    // Preserved read-only read state.
     @State private var snapshot: Snapshot?
     @State private var report: DiskReport?
     @State private var apps: [InstalledApp]?
@@ -78,64 +69,56 @@ private struct Dashboard: View {
     @State private var busy = false
     @State private var issue: String?
 
-    private var visible: Page { selection ?? .status }
-    private var pageSelection: Binding<Page?> {
-        Binding(get: { selection }, set: { page in
-            if selection == .clean && page != .clean { candidates?.resetSelection() }
-            selection = page
-        })
-    }
-    private var appSources: [String] { ["全部来源"] + Set((apps ?? []).map(\.source)).sorted() }
-    private var filteredApps: [InstalledApp] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ordering.arrange((apps ?? []).filter { row in
-            (source == "全部来源" || row.source == source) &&
-            (query.isEmpty || [row.name, row.bundle_id, row.uninstall_name].contains { $0.localizedCaseInsensitiveContains(query) })
-        }, descending: reverse)
+    /// Routes hosted by the counterpart auxiliary module.
+    private static let auxiliaryRoutes: Set<DesktopPage> = [
+        .preferencesGeneral, .preferencesTools, .preferencesMenu,
+        .network, .speed, .menuPanel, .diagnostics, .tools, .about
+    ]
+
+    init(exclusionPreferences: CandidateExclusionPreferences,
+         initialPage: DesktopPage = .clean,
+         preview: Bool = false,
+         previewDisk: DiskReport? = nil,
+         previewLargeFiles: Bool = false) {
+        self.exclusionPreferences = exclusionPreferences
+        self.preview = preview
+        self.previewDisk = previewDisk
+        self.previewLargeFiles = previewLargeFiles
+        // `.mainMenu` is the open-menu state over the clean background, not a
+        // standalone body route.
+        _selection = State(initialValue: initialPage == .mainMenu ? .clean : initialPage)
+        _menuOpen = State(initialValue: initialPage == .mainMenu)
+        _showLargeFiles = State(initialValue: previewLargeFiles)
+        if preview {
+            _snapshot = State(initialValue: PreviewSample.snapshot())
+            _apps = State(initialValue: PreviewSample.applications())
+            _report = State(initialValue: previewDisk)
+        }
     }
 
+    private var visible: DesktopPage { selection }
+
     var body: some View {
-        NavigationSplitView {
-            List(selection: pageSelection) {
-                Section("已接入 · 只读") {
-                    ForEach([Page.status, .disk, .apps, .clean]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
-                }
-                Section("待开发") {
-                    ForEach([Page.updates, .ai, .tools]) { item in Label(item.rawValue, systemImage: item.icon).tag(item) }
-                }
-            }.navigationSplitViewColumnWidth(min: 170, ideal: 190)
-        } detail: {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(visible.rawValue).font(.largeTitle.weight(.semibold))
-                        Text("当前版本只读取数据，不执行清理、卸载或系统设置更改。").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if visible == .disk || visible == .clean { Button(visible == .clean ? "选择项目…" : "选择目录…") { showingPicker = true } }
-                    if busy { Button("取消读取") { stop() } }
-                    else if visible == .status || visible == .apps || (visible == .disk && directory != nil) || (visible == .clean && candidateRoot != nil) {
-                        Button("刷新") { refresh() }
-                    }
-                }
-                if busy { ProgressView("正在后台读取…").controlSize(.small) }
-                if let issue { Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel(issue) }
-                Group {
-                    switch visible {
-                    case .status: statusPage
-                    case .disk: diskPage
-                    case .apps: appsPage
-                    case .clean: cleanPage
-                    default: ContentUnavailableView("待开发", systemImage: visible.icon, description: Text(visible.pending))
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }.padding(24)
+        ZStack(alignment: .topLeading) {
+            DashboardTheme.background(visible).ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+                chrome
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .task { if snapshot == nil && !busy && visible == .status { refresh() } }
+        .preferredColorScheme(.dark)
+        .task {
+            guard !preview else { return }
+            if snapshot == nil, visible == .status { refresh() }
+        }
         .onChange(of: selection) { _, new in
             stop(); issue = nil
-            if new == .apps && apps == nil { refresh() }
-            if new == .status && snapshot == nil { refresh() }
+            guard !preview else { return }
+            if new == .apps, apps == nil { refresh() }
+            if new == .status, snapshot == nil { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
         .onDisappear { candidates?.resetSelection(); stop() }
@@ -144,135 +127,211 @@ private struct Dashboard: View {
             case .success(let url):
                 if visible == .clean { candidateRoot = url; refresh() }
                 else if visible == .disk { showLargeFiles = false; pick(url) }
-            case .failure(let error): if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
             }
         }
     }
 
-    private var statusPage: some View {
-        ScrollView {
-            if let snapshot {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 10) {
-                        metric("健康分", snapshot.health_score.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "未采集")
-                        metric("CPU", percent(snapshot.cpu?.usage), snapshot.cpu?.logical_cpu.map { "\($0) 个逻辑核心" })
-                        metric("内存", percent(snapshot.memory?.used_percent), snapshot.memory?.used.map { "已用 \(bytes($0))" })
-                    }
-                    if let sampled = snapshot.collected_at { Text("快照：\(sampled)").font(.caption).foregroundStyle(.secondary) }
-                    if let cores = snapshot.cpu?.per_core, !cores.isEmpty {
-                        GroupBox("各逻辑核心") { Text(cores.enumerated().map { "\($0.offset + 1)：\(percent($0.element))" }.joined(separator: "  ")).font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(4) }
-                    }
-                    GroupBox("磁盘卷") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let disks = snapshot.disks, !disks.isEmpty {
-                                ForEach(Array(disks.enumerated()), id: \.offset) { _, row in
-                                    HStack { Text(row.mount).lineLimit(1); Spacer(); Text("\(bytes(row.used)) / \(bytes(row.total))").monospacedDigit() }
-                                }
-                            } else { Text("没有可显示的卷数据").foregroundStyle(.secondary) }
-                        }.padding(4)
-                    }
+    private var chrome: some View {
+        HStack(spacing: 12) {
+            if busy {
+                ProgressView("正在后台读取…").controlSize(.small)
+                Button("取消读取", action: stop)
+            }
+            if let issue {
+                Label(issue, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(issue)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 4)
+    }
+
+    // MARK: - Top navigation
+
+    private var topBar: some View {
+        ZStack(alignment: .top) {
+            HStack {
+                Spacer()
+                localBadge
+            }
+            HStack {
+                Spacer()
+                navCluster
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .zIndex(1)
+    }
+
+    private var navCluster: some View {
+        HStack(spacing: 6) {
+            logoButton
+            ForEach(DesktopPage.primaryTabs, id: \.self) { tab in primaryTab(tab) }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(alignment: .topLeading) {
+            if menuOpen {
+                MainMenuDropdown(navigate: navigate)
+                    .offset(y: 48)
+            }
+        }
+    }
+
+    private var logoButton: some View {
+        Button {
+            menuOpen.toggle()
+        } label: {
+            Group {
+                if let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
+                   let image = NSImage(contentsOf: url), image.isValid {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "circle.fill")
                 }
-            } else if !busy { ContentUnavailableView("暂无快照", systemImage: "waveform.path", description: Text("点击刷新读取当前状态。")) }
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(Circle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("menu.toggle")
+        .accessibilityLabel("主菜单")
     }
 
-    @ViewBuilder private var diskPage: some View {
-        if let report {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(report.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                HStack {
-                    if directory?.deletingLastPathComponent().path != directory?.path, let parent = directory?.deletingLastPathComponent() {
-                        Button("上一级") { pick(parent) }
-                    }
-                    Text(scanDescription(report.scan_status, report.total_size))
-                    if let files = report.total_files { Text("已统计 \(files) 个文件").foregroundStyle(.secondary) }
-                    else if report.scan_status == "complete" { Text("未计入文件").foregroundStyle(.secondary) }
-                }.font(.callout)
-                Picker("视图", selection: $showLargeFiles) {
-                    Text("目录内容").tag(false)
-                    Text("最大文件").tag(true)
-                }.pickerStyle(.segmented)
-                if showLargeFiles {
-                    let files = report.rankedLargeFiles
-                    Text("按上游返回的扫描范围和占用排序；未返回时不代表不存在大文件。").font(.caption).foregroundStyle(.secondary)
-                    if files.isEmpty {
-                        ContentUnavailableView("没有返回大文件", systemImage: "doc", description: Text(report.scan_status == "complete" ? "扫描未找到符合上游条件的文件。" : "本次结果未完整覆盖该目录。"))
-                    } else {
-                        Table(files) {
-                            TableColumn("文件") { row in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.name)
-                                    Text(row.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                }
-                            }
-                            TableColumn("占用") { Text(scanDescription("complete", $0.size)).monospacedDigit() }.width(100)
-                            TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
-                        }
-                    }
-                } else if let entries = report.entries, !entries.isEmpty {
-                    Table(entries.sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size }) {
-                        TableColumn("名称") { entry in
-                            if entry.is_dir { Button { pick(URL(fileURLWithPath: entry.path)) } label: { Label(entry.name, systemImage: "folder") }.buttonStyle(.plain).help("进入目录") }
-                            else { Label(entry.name, systemImage: "doc") }
-                        }
-                        TableColumn("占用") { Text(scanDescription($0.scan_status, $0.size)).monospacedDigit() }.width(min: 120, ideal: 150)
-                        TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
-                    }
-                } else { ContentUnavailableView(report.scan_status == "complete" ? "目录为空" : "没有可读取的条目", systemImage: "folder") }
-            }
-        } else if !busy { ContentUnavailableView("先选择目录", systemImage: "folder", description: Text("结果按占用排序。部分或无法读取的结果不计作空目录。")) }
+    private func primaryTab(_ tab: DesktopPage) -> some View {
+        let active = visible.primary == tab
+        return Button {
+            navigate(tab)
+        } label: {
+            Text(tab.title)
+                .font(.body.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(active ? Color.white : Color.clear, in: Capsule())
+                .foregroundStyle(active ? Color.black : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("route.\(tab.rawValue)")
     }
 
-    private func revealButton(_ path: String, report: DiskReport) -> some View {
-        Button("在访达显示") {
-            guard let url = report.revealURL(for: path) else {
-                issue = "项目已移动、不可访问，或不在当前扫描目录内。请刷新后重试。"
-                return
-            }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }.buttonStyle(.link)
+    /// Read-only local build marker. No activation, trial, purchase or license
+    /// flow exists in this pass; the badge states the fact instead of a brand.
+    private var localBadge: some View {
+        HStack(spacing: 6) {
+            Circle().fill(Color.secondary).frame(width: 8, height: 8)
+            Text("本地只读版").font(.callout)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.quaternary, in: Capsule())
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("build.readonly")
+        .accessibilityLabel("本地只读版：无激活或购买入口")
+    }
+
+    // MARK: - Content routing
+
+    @ViewBuilder private var content: some View {
+        switch visible {
+        case .clean:
+            cleanPage
+        case .apps, .updates, .startup:
+            appsPage
+        case .optimize:
+            PlaceholderDashboardPage(page: .optimize, preview: preview)
+        case .disk:
+            diskPage
+        case .status:
+            statusPage
+        case .ai:
+            PlaceholderDashboardPage(page: .ai, preview: preview)
+        case let page where Self.auxiliaryRoutes.contains(page):
+            AuxiliaryPage(page: page, snapshot: snapshot, navigate: navigate)
+        default:
+            PlaceholderDashboardPage(page: visible, preview: preview)
+        }
     }
 
     private var cleanPage: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("只预览你选中的项目根目录。按项目标记识别候选项，并检查可见进程的打开项和 Git 索引；这些结果不能用来判断能否安全删除。")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                if let candidateRoot { Text(candidateRoot.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
-                Spacer()
-                Button("排除规则…") { showingExclusions = true }
-            }
-            if exclusionPreferences.rules == nil {
-                ContentUnavailableView {
-                    Label("排除规则不可用", systemImage: "exclamationmark.circle")
-                } description: {
-                    Text(CandidateExclusionPreferences.SaveError.unavailable.localizedDescription)
-                } actions: {
-                    Button("重试读取规则") { _ = exclusionPreferences.reloadRules() }
-                }
-            } else if let candidates {
-                if !candidates.review.report.complete {
-                    Label("部分扫描：有项目被跳过、无法测量，或达到扫描上限。", systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
-                }
-                CandidateReviewView(
-                    session: candidates,
-                    excludePath: { path in editExclusions { try $0.addPath(path) } },
-                    excludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
-                ).id(candidateSnapshot)
-            } else if !busy && candidateRoot == nil {
-                ContentUnavailableView("先选择项目根目录", systemImage: "folder", description: Text("例如包含 package.json 或 pyproject.toml 的目录。"))
-            } else if !busy && issue == nil {
-                ContentUnavailableView("暂无候选扫描结果", systemImage: "doc.text.magnifyingglass", description: Text("点击刷新扫描当前项目。"))
-            }
+        CleanDashboardPage(
+            preview: preview,
+            busy: busy,
+            candidateRoot: candidateRoot,
+            candidates: candidates,
+            candidateSnapshot: candidateSnapshot,
+            rulesAvailable: exclusionPreferences.rules != nil,
+            onChooseProject: { showingPicker = true },
+            onRefresh: refresh,
+            onStop: stop,
+            onOpenExclusions: { showingExclusions = true },
+            onRetryRules: { _ = exclusionPreferences.reloadRules() },
+            onExcludePath: { path in editExclusions { try $0.addPath(path) } },
+            onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
+        )
+        .sheet(isPresented: $showingExclusions) {
+            CandidateExclusionsView(preferences: exclusionPreferences)
         }
-        .sheet(isPresented: $showingExclusions) { CandidateExclusionsView(preferences: exclusionPreferences) }
+    }
+
+    private var appsPage: some View {
+        AppsDashboardPage(
+            active: visible,
+            preview: preview,
+            apps: apps,
+            onRefresh: refresh,
+            navigate: navigate,
+            search: $search,
+            source: $source,
+            reverse: $reverse,
+            ordering: $ordering
+        )
+    }
+
+    private var diskPage: some View {
+        DashboardDiskPage(
+            preview: preview,
+            busy: busy,
+            report: report,
+            directory: directory,
+            onChooseDirectory: { showingPicker = true },
+            onRefresh: refresh,
+            onStop: stop,
+            onPick: pick,
+            onReveal: reveal,
+            showLargeFiles: $showLargeFiles
+        )
+    }
+
+    private var statusPage: some View {
+        StatusDashboardPage(
+            preview: preview,
+            busy: busy,
+            snapshot: snapshot,
+            onRefresh: refresh,
+            onStop: stop
+        )
+    }
+
+    // MARK: - Read-only actions (preserved)
+
+    private func reveal(_ path: String, report: DiskReport) {
+        guard let url = report.revealURL(for: path) else {
+            issue = "项目已移动、不可访问，或不在当前扫描目录内。请刷新后重试。"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func exclusionsChanged(_ rules: CandidateExclusions?) {
-        // The publisher also emits its current value on subscription.
         if let candidateScanRevision, candidateScanRevision != exclusionPreferences.revision {
             stop()
-            if visible == .clean && rules != nil {
+            if visible == .clean, rules != nil {
                 issue = "排除规则已更改，已停止扫描。请刷新后重新扫描。"
             }
         }
@@ -286,51 +345,14 @@ private struct Dashboard: View {
 
     private func editExclusions(_ edit: (inout CandidateExclusions) throws -> Void) {
         issue = nil
-        do {
-            try exclusionPreferences.update(edit)
-        } catch {
-            issue = error.localizedDescription
-        }
+        do { try exclusionPreferences.update(edit) }
+        catch { issue = error.localizedDescription }
     }
 
-    private var appsPage: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField("搜索名称或 Bundle ID", text: $search).textFieldStyle(.roundedBorder)
-                Picker("来源", selection: $source) { ForEach(appSources, id: \.self) { Text($0).tag($0) } }.fixedSize()
-                Picker("排序", selection: $ordering) { ForEach(AppOrdering.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.fixedSize()
-                Button(reverse ? "降序" : "升序") { reverse.toggle() }.help("大小未知的条目始终排在末尾")
-            }
-            if apps != nil {
-                Text("显示 \(filteredApps.count) 项 · 仅列出 CLI 识别的应用，不含完整 CLI 工具清单").font(.caption).foregroundStyle(.secondary)
-                if filteredApps.isEmpty { ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass") }
-                else {
-                    Table(filteredApps) {
-                        TableColumn("名称", value: \.name)
-                        TableColumn("Bundle ID", value: \.bundle_id)
-                        TableColumn("来源", value: \.source).width(90)
-                        TableColumn("大小", value: \.size).width(85)
-                    }
-                }
-            } else if !busy { ContentUnavailableView("暂无应用清单", systemImage: "square.grid.2x2") }
-        }
+    private func pick(_ url: URL) {
+        report = nil; directory = url; refresh()
     }
 
-    private func metric(_ name: String, _ value: String, _ detail: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title.monospacedDigit())
-            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(14).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func percent(_ value: Double?) -> String { value.map { ($0 / 100).formatted(.percent.precision(.fractionLength(1))) } ?? "未采集" }
-    private func bytes(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file) }
-    private func scanDescription(_ state: String, _ value: Int64) -> String {
-        let size = ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
-        switch state { case "complete": return size; case "partial": return "至少 \(size)（部分）"; default: return "未能测量" }
-    }
-    private func pick(_ url: URL) { report = nil; directory = url; refresh() }
     private func stop() {
         generation = UUID()
         job?.cancel()
@@ -345,6 +367,7 @@ private struct Dashboard: View {
     }
 
     private func refresh() {
+        guard !preview else { return }
         stop(); issue = nil
         let page = visible, url = directory, project = candidateRoot, ticket = generation
         guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
@@ -392,10 +415,25 @@ private struct Dashboard: View {
                     if generation == ticket { report = result }
                 case .apps:
                     let result = try await cli.applications()
-                    if generation == ticket { apps = result; if !appSources.contains(source) { source = "全部来源" } }
+                    if generation == ticket {
+                        apps = result
+                        if !appSources.contains(source) { source = "全部来源" }
+                    }
                 default: break
                 }
-            } catch is CancellationError {} catch { if generation == ticket { issue = error.localizedDescription } }
+            } catch is CancellationError {}
+            catch { if generation == ticket { issue = error.localizedDescription } }
         }
+    }
+
+    private var appSources: [String] {
+        ["全部来源"] + Set((apps ?? []).map(\.source)).sorted()
+    }
+
+    private func navigate(_ page: DesktopPage) {
+        stop(); issue = nil
+        if selection == .clean { candidates?.resetSelection() }
+        selection = page
+        menuOpen = false
     }
 }

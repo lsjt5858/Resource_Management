@@ -100,24 +100,7 @@ struct CandidateReviewView: View {
         }
         .onChange(of: session.selectionRevision) { _, _ in summary = nil }
         .sheet(item: $details) { detail in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(detail.url.lastPathComponent).font(.title2)
-                Text(review.risk(for: detail).rawValue).font(.headline)
-                Text(detail.url.path).textSelection(.enabled)
-                Text("识别依据：\(detail.reason)")
-                Text("检测到：\(detail.matchedMarkers.joined(separator: "、"))")
-                Text("测量：\(size(detail))")
-                Text("进程占用：\(detail.evidence.openHandles.description)")
-                Text("Git 跟踪：\(detail.evidence.gitTracking.description)")
-                ForEach(CandidateScan.Limitation.allCases.filter { detail.limitations.contains($0) }, id: \.self) { limit in
-                    Label(limit.rawValue, systemImage: "exclamationmark.circle")
-                }
-                Text(detail.complete && review.risk(for: detail) == .protected
-                     ? "本次不加入待审查清单。条件变化后可刷新。"
-                     : review.retentionNote(for: detail))
-                    .foregroundStyle(.secondary)
-                HStack { Spacer(); Button("关闭") { details = nil }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(minWidth: 430, idealWidth: 530)
+            CandidateDetailView(detail: detail, review: review) { details = nil }
         }
         .sheet(item: $summary) { presentation in
             CandidateReviewSummaryView(session: session, selectionRevision: presentation.selectionRevision)
@@ -164,11 +147,46 @@ struct CandidateReviewView: View {
     }
 }
 
-private struct CandidateReviewSummaryView: View {
+struct CandidateDetailView: View {
+    let detail: CandidateScan.Item
+    let review: CandidateReview
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(detail.url.lastPathComponent).font(.title2)
+            Text(review.risk(for: detail).rawValue).font(.headline)
+            Text(detail.url.path).textSelection(.enabled)
+            Text("识别依据：\(detail.reason)")
+            Text("检测到：\(detail.matchedMarkers.joined(separator: "、"))")
+            Text("测量：\(size(detail))")
+            Text("进程占用：\(detail.evidence.openHandles.description)")
+            Text("Git 跟踪：\(detail.evidence.gitTracking.description)")
+            ForEach(CandidateScan.Limitation.allCases.filter { detail.limitations.contains($0) }, id: \.self) { limit in
+                Label(limit.rawValue, systemImage: "exclamationmark.circle")
+            }
+            Text(detail.complete && review.risk(for: detail) == .protected
+                 ? "本次不加入待审查清单。条件变化后可刷新。"
+                 : review.retentionNote(for: detail))
+                .foregroundStyle(.secondary)
+            HStack { Spacer(); Button("关闭", action: close).keyboardShortcut(.defaultAction) }
+        }.padding(24).frame(minWidth: 430, idealWidth: 530)
+    }
+}
+
+struct CandidateReviewSummaryView: View {
     @ObservedObject var session: CandidateReviewSession
     let selectionRevision: UUID
+    private let injectedSender: (any CandidateReviewMarkdownSending)?
     @Environment(\.dismiss) private var dismiss
     @State private var copyFeedback: (selection: Set<String>, succeeded: Bool)?
+
+    init(session: CandidateReviewSession, selectionRevision: UUID,
+         sender: (any CandidateReviewMarkdownSending)? = nil) {
+        self.session = session
+        self.selectionRevision = selectionRevision
+        self.injectedSender = sender
+    }
 
     var body: some View {
         let review = session.review
@@ -208,23 +226,21 @@ private struct CandidateReviewSummaryView: View {
     }
 
     private func copyMarkdown() {
-        let review = session.review
-        guard session.selectionRevision == selectionRevision,
-              let markdown = review.markdownForSelectedItems() else {
+        guard session.selectionRevision == selectionRevision else {
             copyFeedback = nil
             return
         }
-
-        let item = NSPasteboardItem()
-        let succeeded: Bool
-        if item.setString(markdown, forType: .string) {
-            let pasteboard = NSPasteboard.general
-            _ = pasteboard.prepareForNewContents(with: .currentHostOnly)
-            succeeded = pasteboard.writeObjects([item])
-        } else {
-            succeeded = false
+        // Resolve the local general pasteboard only on the actual click, not
+        // when the summary view is constructed.
+        let sender = injectedSender ?? CandidateReviewMarkdownPasteboardSender(pasteboard: .general)
+        switch session.review.copyMarkdown(using: sender) {
+        case .copied:
+            copyFeedback = (session.review.selected, true)
+        case .copyFailed:
+            copyFeedback = (session.review.selected, false)
+        case .nothingToCopy:
+            copyFeedback = nil
         }
-        copyFeedback = (review.selected, succeeded)
     }
 }
 

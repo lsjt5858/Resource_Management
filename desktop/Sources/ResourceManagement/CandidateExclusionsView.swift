@@ -10,7 +10,7 @@ struct CandidateExclusionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("排除规则").font(.title2)
-            Text("规则适用于所有项目。路径按字面匹配，包含该路径及其子路径。撤销后，刷新可重新查找候选项。")
+            Text("规则适用于所有项目。路径按字面匹配：排除候选本身、其祖先目录，或候选内部的任意子路径时，该候选整项排除；预设路径即使不存在也按规则保守排除，同级不同目录不受影响。撤销后，刷新可重新查找候选项。")
                 .font(.callout).foregroundStyle(.secondary)
             if let rules = preferences.rules {
                 Form {

@@ -28,6 +28,22 @@ public struct CandidateExclusions: Codable, Equatable, Sendable {
         return paths.contains { components.starts(with: Self.splitPath($0)) }
     }
 
+    /// Candidate-level decision for the scanner and the review list. In addition to
+    /// the ancestor/self match kept by `excludes(_:category:)`, a path rule also
+    /// excludes the candidate when the named path sits inside it: review targets
+    /// whole items, so a nested rule conservatively removes the whole candidate.
+    /// Matching is lexical, so a preset path that does not exist on disk still
+    /// excludes the candidate.
+    func excludesCandidate(_ url: URL, category: CandidateScan.Category) -> Bool {
+        guard url.isFileURL else { return false }
+        if categories.contains(category) { return true }
+        guard !paths.isEmpty, let components = Self.normalizedComponents(url.path) else { return false }
+        return paths.contains { rule in
+            guard let ruleComponents = Self.normalizedComponents(rule) else { return false }
+            return components.starts(with: ruleComponents) || ruleComponents.starts(with: components)
+        }
+    }
+
     private static let schemaVersion = 1
 
     // Accept any key here so the decoder exposes unknown fields instead of ignoring them.
