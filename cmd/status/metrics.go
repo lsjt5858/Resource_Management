@@ -154,8 +154,13 @@ type MemoryStatus struct {
 	UsedPercent float64 `json:"used_percent"`
 	SwapUsed    uint64  `json:"swap_used"`
 	SwapTotal   uint64  `json:"swap_total"`
-	Cached      uint64  `json:"cached"`   // File cache that can be freed if needed
-	Pressure    string  `json:"pressure"` // macOS memory pressure: normal/warn/critical
+	// SwapAvailable classifies the swap probe. nil means unknown (older schema
+	// or an unclassified sample), false means the swap read failed and the
+	// zero bytes below must not be read as "no swap", true means the probe
+	// succeeded and the bytes are real.
+	SwapAvailable *bool  `json:"swap_available,omitempty"`
+	Cached        uint64 `json:"cached"` // File cache that can be freed if needed
+	Pressure      string `json:"pressure"` // macOS memory pressure: normal/warn/critical
 }
 
 type DiskStatus struct {

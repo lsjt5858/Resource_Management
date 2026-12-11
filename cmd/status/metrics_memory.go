@@ -18,15 +18,26 @@ func collectMemoryFast() (MemoryStatus, error) {
 	return collectMemoryWithOptions(false)
 }
 
+// collectSwapFunc is indirection so tests can fixture an unavailable swap
+// probe; a failed read must stay marked unavailable instead of looking like
+// a machine with no swap configured.
+var collectSwapFunc = mem.SwapMemory
+
 func collectMemoryWithOptions(includeSlowAnnotations bool) (MemoryStatus, error) {
 	vm, err := mem.VirtualMemory()
 	if err != nil {
 		return MemoryStatus{}, err
 	}
 
-	swap, _ := mem.SwapMemory()
-	if swap == nil {
+	swap, swapErr := collectSwapFunc()
+	var swapAvailable *bool
+	if swapErr != nil || swap == nil {
+		unavailable := false
+		swapAvailable = &unavailable
 		swap = &mem.SwapMemoryStat{}
+	} else {
+		available := true
+		swapAvailable = &available
 	}
 	var pressure string
 	if includeSlowAnnotations {
@@ -44,10 +55,11 @@ func collectMemoryWithOptions(includeSlowAnnotations bool) (MemoryStatus, error)
 		Total:       vm.Total,
 		Available:   vm.Available,
 		UsedPercent: vm.UsedPercent,
-		SwapUsed:    swap.Used,
-		SwapTotal:   swap.Total,
-		Cached:      cached,
-		Pressure:    pressure,
+		SwapUsed:      swap.Used,
+		SwapTotal:     swap.Total,
+		SwapAvailable: swapAvailable,
+		Cached:        cached,
+		Pressure:      pressure,
 	}, nil
 }
 

@@ -3,6 +3,7 @@ import Testing
 @testable import ResourceCore
 @testable import ResourceManagement
 
+@MainActor
 @Suite struct AppStoreUpdatePageTests {
     @Test func previewScenariosMapToDeterministicOutcomes() {
         #expect(AppStoreUpdatePage(preview: true, scenario: .initial).sample == .notSelected)

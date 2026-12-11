@@ -7,7 +7,7 @@ import Testing
 // 正常模式忽略该参数。不启动应用、不读取宿主目录。
 
 @Suite struct AppsDashboardPageF019Tests {
-    private static func makePage(preview: Bool, previewSizeFilter: AppSizeFilter?) -> AppsDashboardPage {
+    @MainActor private static func makePage(preview: Bool, previewSizeFilter: AppSizeFilter?) -> AppsDashboardPage {
         AppsDashboardPage(
             active: .apps,
             preview: preview,

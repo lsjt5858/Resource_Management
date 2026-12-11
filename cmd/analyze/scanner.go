@@ -408,7 +408,7 @@ scanChildren:
 			}
 
 			// Count link size only to avoid double-counting targets.
-			size, lastAccess, err := child.actualSize(fullPath)
+			size, lastAccess, modTime, err := child.actualSize(fullPath)
 			if err != nil {
 				noteFailure(err)
 				continue
@@ -421,6 +421,7 @@ scanChildren:
 				Size:       size,
 				IsDir:      isDir,
 				LastAccess: lastAccess,
+				ModTime:    modTime,
 			}, scanSendTimeout)
 			continue
 
@@ -447,6 +448,7 @@ scanChildren:
 					State:   scanComplete,
 					IsDir:   true,
 					IsMount: true,
+					ModTime: child.bulkModTime(),
 				}, scanSendTimeout)
 				continue
 			}
@@ -487,6 +489,7 @@ scanChildren:
 						State:      result.State,
 						IsDir:      true,
 						LastAccess: time.Time{},
+						ModTime:    child.bulkModTime(),
 					}, scanSendTimeout)
 				}
 				if limiter.tryAcquireEntry() {
@@ -535,6 +538,7 @@ scanChildren:
 						State:      measurementState(folded.size, err),
 						IsDir:      true,
 						LastAccess: time.Time{},
+						ModTime:    child.bulkModTime(),
 					}, scanSendTimeout)
 				})
 				continue
@@ -565,6 +569,7 @@ scanChildren:
 					State:      result.State,
 					IsDir:      true,
 					LastAccess: time.Time{},
+					ModTime:    child.bulkModTime(),
 				}, scanSendTimeout)
 			}
 			if limiter.tryAcquireEntry() {
@@ -579,7 +584,7 @@ scanChildren:
 		}
 
 		// Actual disk usage for sparse/cloud files, deduping hardlinks and clones.
-		size, attribution, lastAccess, err := child.countableSize(fullPath, &limiter.seen)
+		size, attribution, lastAccess, modTime, err := child.countableSize(fullPath, &limiter.seen)
 		if err != nil {
 			noteFailure(err)
 			continue
@@ -597,6 +602,7 @@ scanChildren:
 			Size:       size,
 			IsDir:      false,
 			LastAccess: lastAccess,
+			ModTime:    modTime,
 		}, scanSendTimeout)
 
 		// Track large files only.
@@ -839,7 +845,7 @@ func calculateDirSizeFastResultWithLimiter(ctx context.Context, root string, lim
 					walk(subDir)
 				}
 			} else {
-				size, attribution, _, err := entry.countableSize(filepath.Join(dirPath, entry.Name()), seen)
+				size, attribution, _, _, err := entry.countableSize(filepath.Join(dirPath, entry.Name()), seen)
 				failures.record(err)
 				if err == nil {
 					if attribution != fileSizeIndependent {

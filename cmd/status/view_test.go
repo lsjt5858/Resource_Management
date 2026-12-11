@@ -1885,6 +1885,25 @@ func TestRenderMemoryCardShowsSwapSizeOnWideWidth(t *testing.T) {
 	}
 }
 
+func TestRenderMemoryCardHidesSwapWhenProbeUnavailable(t *testing.T) {
+	unavailable := false
+	card := renderMemoryCard(MemoryStatus{
+		Used:        8 << 30,
+		Total:       16 << 30,
+		Available:   8 << 30,
+		UsedPercent: 50.0,
+		SwapUsed:    482,
+		SwapTotal:   1000,
+		SwapAvailable: &unavailable,
+	}, 60)
+
+	for _, line := range card.lines {
+		if strings.HasPrefix(stripANSI(line), "Swap") {
+			t.Fatalf("unavailable swap probe must not render a swap line: %q", line)
+		}
+	}
+}
+
 func TestRenderMemoryCardUsesCollectedAvailableMemory(t *testing.T) {
 	card := renderMemoryCard(MemoryStatus{
 		Used:        12 << 30,

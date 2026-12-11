@@ -76,6 +76,11 @@ type dirEntry struct {
 	Size       int64
 	IsDir      bool
 	LastAccess time.Time
+	// ModTime is the direct entry's modification time from the metadata already
+	// resolved for sizing. It is distinct from LastAccess (access time); an
+	// aggregate directory row, a partial/unavailable entry and any path whose
+	// metadata did not carry a mtime leave this zero and omit modified_at.
+	ModTime time.Time
 	// IsMount marks a directory on another file system than the scan root.
 	// Its size is not counted here, but the row stays browsable (#1979).
 	IsMount bool

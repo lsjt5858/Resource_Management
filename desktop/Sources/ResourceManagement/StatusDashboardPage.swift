@@ -88,6 +88,10 @@ struct StatusDashboardPage: View {
             if let used = snapshot?.memory?.used {
                 Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
             }
+            Text(MemorySwapSummary(memory: snapshot?.memory).text)
+                .font(.caption).foregroundStyle(.secondary)
+            Text(MemoryPressureSummary(memory: snapshot?.memory).text)
+                .font(.caption).foregroundStyle(MemoryPressureSummary(memory: snapshot?.memory).color)
         }
     }
 
@@ -118,6 +122,73 @@ struct StatusDashboardPage: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         .gridCellColumns(4)
+    }
+}
+
+/// F046 · 交换空间状态。已核验的读数与不可用必须分行呈现：探针失败、旧版 schema
+/// 没有标记、或 used 大于 total 都归为未核验，不把零字节当作“无交换”。
+enum MemorySwapSummary: Equatable {
+    case bytes(String)
+    case verifiedZero
+    case unavailable
+
+    init(memory: Snapshot.Memory?) {
+        guard let mem = memory, mem.swap_available == true else {
+            self = .unavailable
+            return
+        }
+        guard let total = mem.swap_total, let used = mem.swap_used else {
+            self = .unavailable
+            return
+        }
+        if used > total {
+            self = .unavailable
+            return
+        }
+        if total == 0 && used == 0 {
+            self = .verifiedZero
+            return
+        }
+        self = .bytes("交换 \(DashboardFormat.bytes(used)) / \(DashboardFormat.bytes(total))")
+    }
+
+    var text: String {
+        switch self {
+        case .bytes(let value): return value
+        case .verifiedZero: return "交换 0 B / 0 B"
+        case .unavailable: return "交换：未核验"
+        }
+    }
+}
+
+/// F046 · 内存压力分级。normal、warn、critical 与未知互不折叠；未知不按健康处理。
+enum MemoryPressureSummary: Equatable {
+    case normal, warn, critical, unknown
+
+    init(memory: Snapshot.Memory?) {
+        switch memory?.pressure {
+        case "normal": self = .normal
+        case "warn": self = .warn
+        case "critical": self = .critical
+        default: self = .unknown
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .normal: return "压力：正常"
+        case .warn: return "压力：偏高"
+        case .critical: return "压力：紧急"
+        case .unknown: return "压力：未核验"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .warn: return .orange
+        case .critical: return .red
+        default: return .secondary
+        }
     }
 }
 

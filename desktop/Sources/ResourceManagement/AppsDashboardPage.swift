@@ -13,6 +13,7 @@ struct AppsDashboardPage: View {
     let active: DesktopPage
     let preview: Bool
     let scenario: SoftwarePreviewScenario
+    let previewUpdateIgnored: Bool
     let apps: [InstalledApp]?
     let onRefresh: () -> Void
     let navigate: (DesktopPage) -> Void
@@ -38,11 +39,13 @@ struct AppsDashboardPage: View {
         source: Binding<String>,
         reverse: Binding<Bool>,
         ordering: Binding<AppOrdering>,
-        previewSizeFilter: AppSizeFilter? = nil
+        previewSizeFilter: AppSizeFilter? = nil,
+        previewUpdateIgnored: Bool = false
     ) {
         self.active = active
         self.preview = preview
         self.scenario = scenario
+        self.previewUpdateIgnored = preview && previewUpdateIgnored
         self.apps = apps
         self.onRefresh = onRefresh
         self.navigate = navigate
@@ -75,7 +78,7 @@ struct AppsDashboardPage: View {
             tabStrip
             switch active {
             case .apps: appsBody
-            case .updates: AppStoreUpdatePage(preview: preview, scenario: scenario)
+            case .updates: AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored)
             case .startup: StartupInventoryPage(preview: preview, scenario: scenario)
             default: EmptyView()
             }

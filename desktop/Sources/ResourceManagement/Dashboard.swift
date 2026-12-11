@@ -47,6 +47,7 @@ struct Dashboard: View {
     let previewShowDistribution: Bool
     let previewSizeFilter: AppSizeFilter?
     let softwareScenario: SoftwarePreviewScenario
+    let previewUpdateIgnored: Bool
 
     @State private var selection: DesktopPage
     @State private var menuOpen: Bool
@@ -85,7 +86,10 @@ struct Dashboard: View {
          previewLargeFiles: Bool = false,
          previewShowDistribution: Bool = false,
          previewSizeFilter: AppSizeFilter? = nil,
-         softwareScenario: SoftwarePreviewScenario = .initial) {
+         softwareScenario: SoftwarePreviewScenario = .initial,
+         previewUpdateIgnored: Bool = false,
+         previewSnapshot: Snapshot? = nil) {
+        self.previewUpdateIgnored = preview && previewUpdateIgnored
         self.previewSizeFilter = preview ? previewSizeFilter : nil
         self.previewShowDistribution = preview && previewShowDistribution
         self.softwareScenario = preview ? softwareScenario : .initial
@@ -99,7 +103,7 @@ struct Dashboard: View {
         _menuOpen = State(initialValue: initialPage == .mainMenu)
         _showLargeFiles = State(initialValue: previewLargeFiles)
         if preview {
-            _snapshot = State(initialValue: PreviewSample.snapshot())
+            _snapshot = State(initialValue: (previewSnapshot ?? PreviewSample.snapshot()))
             _apps = State(initialValue: PreviewSample.applications(includeUnknownCapacity: previewSizeFilter != nil))
             _report = State(initialValue: previewDisk)
         }
@@ -300,7 +304,8 @@ struct Dashboard: View {
             source: $source,
             reverse: $reverse,
             ordering: $ordering,
-            previewSizeFilter: previewSizeFilter
+            previewSizeFilter: previewSizeFilter,
+            previewUpdateIgnored: previewUpdateIgnored
         )
     }
 

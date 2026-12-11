@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/shirou/gopsutil/v4/mem"
 )
 
 func TestParseMemoryPressureLevel(t *testing.T) {
@@ -54,5 +57,75 @@ func TestGetMemoryPressureReadsKernelLevel(t *testing.T) {
 	}
 	if got := getMemoryPressure(); got != "" {
 		t.Fatalf("a failed read must report no level, got %q", got)
+	}
+}
+
+func TestCollectMemoryDistinguishesSwapUnavailableFromNoSwap(t *testing.T) {
+	origSwap := collectSwapFunc
+	t.Cleanup(func() { collectSwapFunc = origSwap })
+
+	// A failed swap probe publishes zero bytes but must read as unavailable,
+	// not as a configured-but-empty swap table.
+	collectSwapFunc = func() (*mem.SwapMemoryStat, error) {
+		return nil, errors.New("swap probe unavailable")
+	}
+	status, err := collectMemoryWithOptions(false)
+	if err != nil {
+		t.Skipf("virtual memory probe unavailable in this environment: %v", err)
+	}
+	if status.SwapAvailable == nil || *status.SwapAvailable {
+		t.Fatalf("failed swap probe: marker = %v, want false", status.SwapAvailable)
+	}
+	if status.SwapUsed != 0 || status.SwapTotal != 0 {
+		t.Fatalf("failed swap probe: bytes = %d/%d, want zeros", status.SwapUsed, status.SwapTotal)
+	}
+
+	// A successful probe marks availability true and keeps the real bytes.
+	collectSwapFunc = func() (*mem.SwapMemoryStat, error) {
+		return &mem.SwapMemoryStat{Total: 2 << 30, Used: 512 << 20}, nil
+	}
+	status, err = collectMemoryWithOptions(false)
+	if err != nil {
+		t.Fatalf("collectMemoryWithOptions error = %v", err)
+	}
+	if status.SwapAvailable == nil || !*status.SwapAvailable {
+		t.Fatalf("successful swap probe: marker = %v, want true", status.SwapAvailable)
+	}
+	if status.SwapUsed != 512<<20 || status.SwapTotal != 2<<30 {
+		t.Fatalf("swap bytes = %d/%d, want %d/%d", status.SwapUsed, status.SwapTotal, 512<<20, 2<<30)
+	}
+}
+
+func TestMemorySwapAvailabilityJSONRoundTrip(t *testing.T) {
+	available := true
+	payload, err := json.Marshal(MemoryStatus{
+		SwapUsed:      1 << 30,
+		SwapTotal:     2 << 30,
+		SwapAvailable: &available,
+	})
+	if err != nil {
+		t.Fatalf("marshal error = %v", err)
+	}
+	if !strings.Contains(string(payload), `"swap_available":true`) {
+		t.Fatalf("available marker missing from payload: %s", payload)
+	}
+
+	// An unclassified sample omits the marker; older consumers and older
+	// schemas must decode it as nil (unknown), never as true.
+	legacy := `{"used":0,"total":0,"available":0,"used_percent":0,"swap_used":0,"swap_total":0,"cached":0,"pressure":""}`
+	var decoded MemoryStatus
+	if err := json.Unmarshal([]byte(legacy), &decoded); err != nil {
+		t.Fatalf("legacy decode error = %v", err)
+	}
+	if decoded.SwapAvailable != nil {
+		t.Fatalf("legacy schema marker = %v, want nil", decoded.SwapAvailable)
+	}
+
+	omitted, err := json.Marshal(MemoryStatus{SwapUsed: 0, SwapTotal: 0})
+	if err != nil {
+		t.Fatalf("marshal error = %v", err)
+	}
+	if strings.Contains(string(omitted), "swap_available") {
+		t.Fatalf("nil marker must be omitted: %s", omitted)
 	}
 }

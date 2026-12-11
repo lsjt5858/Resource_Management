@@ -16,11 +16,31 @@ struct AppStoreUpdatePage: View {
     let preview: Bool
     let scenario: SoftwarePreviewScenario
 
+    /// 仅离屏预览使用：标注当前样例已处于「已忽略」状态；不读写偏好存储。
+    private let previewIgnored: Bool
+    /// 集成可注入专用偏好封装；非预览时在 onAppear 惰性创建。预览保持为 nil。
+    private let injectedPreferences: AppStoreUpdateIgnorePreferences?
+
     @State private var local: LocalMASApp?
     @State private var outcome: AppStoreUpdateOutcome = .notSelected
     @State private var busy = false
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
+    @State private var preferences: AppStoreUpdateIgnorePreferences?
+    @State private var ignoredSet = AppStoreUpdateIgnoreSet()
+    @State private var saveMessage: String?
+
+    init(
+        preview: Bool,
+        scenario: SoftwarePreviewScenario,
+        previewIgnored: Bool = false,
+        preferences: AppStoreUpdateIgnorePreferences? = nil
+    ) {
+        self.preview = preview
+        self.scenario = scenario
+        self.previewIgnored = previewIgnored
+        self.injectedPreferences = preferences
+    }
 
     /// 离屏预览样例按场景给出；非预览一律从「未选择」开始。
     internal var sample: AppStoreUpdateOutcome {
@@ -42,6 +62,15 @@ struct AppStoreUpdatePage: View {
 
     private var shown: AppStoreUpdateOutcome { preview ? sample : outcome }
 
+    /// 当前命中的忽略规则。预览只按注入的 `previewIgnored` 标注；非预览对照本地规则集。
+    internal var ignoredRule: AppStoreUpdateIgnoreRule? {
+        if preview {
+            guard previewIgnored, case .updateAvailable = sample else { return nil }
+            return Self.sampleIgnoreRule
+        }
+        return ignoredSet.matchedRule(for: outcome)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
@@ -52,6 +81,12 @@ struct AppStoreUpdatePage: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .onAppear {
+            guard !preview else { return }
+            let store = injectedPreferences ?? AppStoreUpdateIgnorePreferences()
+            preferences = store
+            ignoredSet = store.rules
+        }
         .onDisappear { stop() }
     }
 
@@ -127,11 +162,27 @@ struct AppStoreUpdatePage: View {
                 .foregroundStyle(.secondary)
         case .updateAvailable(let app, let remote, let requirement):
             localSummary(app, remote: remote, requirement: requirement)
-            Label("发现更高版本", systemImage: "arrow.up.circle")
-                .foregroundStyle(.orange)
-            Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let ignored = ignoredRule {
+                Label("此版本更新提醒已忽略", systemImage: "eye.slash.circle")
+                    .foregroundStyle(.secondary)
+                Text("仅忽略 \(ignored.remoteVersion)；商店出现其他版本时，提醒不会被旧规则吞掉。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("撤销当前忽略", action: revokeIgnore)
+            } else {
+                Label("发现更高版本", systemImage: "arrow.up.circle")
+                    .foregroundStyle(.orange)
+                Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("忽略此版本", action: ignoreCurrent)
+                    .disabled(preview)
+            }
+            if let saveMessage {
+                Label(saveMessage, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+            }
         case .unavailable(let reason):
             VStack(alignment: .leading, spacing: 8) {
                 Label(reason.title, systemImage: "exclamationmark.circle")
@@ -178,7 +229,7 @@ struct AppStoreUpdatePage: View {
     }
 
     private var limitationNote: some View {
-        Text("仅核对中国区 Mac 软件记录；响应中的网页链接一律忽略，不跨站、不使用 HTTP。收据存在不等于条目在架或可安装；最低系统满足不等于可安装，不校验芯片架构、授权或收据；没有收据时仍只对照同 ID 的中国区商店版本，不判定本机安装渠道或可升级性。")
+        Text("仅核对中国区 Mac 软件记录；响应中的网页链接一律忽略，不跨站、不使用 HTTP。收据存在不等于条目在架或可安装；最低系统满足不等于可安装，不校验芯片架构、授权或收据；没有收据时仍只对照同 ID 的中国区商店版本，不判定本机安装渠道或可升级性。忽略只针对当前精确版本，不是自动查询、更新或通知，也不压制其他版本的提醒。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -222,6 +273,9 @@ struct AppStoreUpdatePage: View {
         stop()
         let ticket = generation
         busy = true
+        saveMessage = nil
+        // 发起重查即清掉旧结果，避免 busy/取消期间页面残留上一次结论被误操作。
+        outcome = .selectedLocally(local)
         job = Task {
             let result = await AppStoreUpdateChecker.check(
                 local: local, transport: AppStoreLookupHTTPClient())
@@ -229,6 +283,42 @@ struct AppStoreUpdatePage: View {
             busy = false
             job = nil
             outcome = result
+        }
+    }
+
+    /// 仅在「已确认有更高版本」且当前所选 App 一致、非 busy 时写规则；
+    /// 选择、失败、取消、重查中或过时结果都不走这里。
+    private func ignoreCurrent() {
+        guard !preview, !busy, let current = local,
+              case .updateAvailable(let app, let remote, _) = outcome,
+              app.bundleID == current.bundleID else { return }
+        guard let rule = AppStoreUpdateIgnoreRule(
+            bundleID: app.bundleID,
+            channel: .macAppStoreCN,
+            remoteVersion: remote.version
+        ) else { return }
+        do {
+            try preferences?.add(rule)
+            ignoredSet = preferences?.rules ?? ignoredSet
+            saveMessage = nil
+        } catch {
+            // 持久化失败：不落本地规则，明示原因，仍保留原提醒。
+            saveMessage = error.localizedDescription
+        }
+    }
+
+    /// 撤销当前命中的那一条精确规则；不影响其他 Bundle ID 或版本。
+    private func revokeIgnore() {
+        guard !preview, !busy, let current = local,
+              let rule = ignoredRule,
+              rule.bundleID == current.bundleID else { return }
+        do {
+            try preferences?.remove(rule)
+            ignoredSet = preferences?.rules ?? AppStoreUpdateIgnoreSet()
+            saveMessage = nil
+        } catch {
+            // 持久化失败：保持现有规则不变，明示原因。
+            saveMessage = error.localizedDescription
         }
     }
 
@@ -249,6 +339,15 @@ extension AppStoreUpdatePage {
             bundleID: "dev.example.preview.editor",
             marketingVersion: "1.8.2",
             masReceiptPresent: true
+        )
+    }
+
+    /// 离屏预览用的样例忽略规则，与 `.result` 样例远端版本精确对应；不写入任何偏好。
+    internal static var sampleIgnoreRule: AppStoreUpdateIgnoreRule? {
+        AppStoreUpdateIgnoreRule(
+            bundleID: sampleLocal.bundleID,
+            channel: .macAppStoreCN,
+            remoteVersion: "2.4.0"
         )
     }
 

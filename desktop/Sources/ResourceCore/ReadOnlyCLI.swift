@@ -2,7 +2,27 @@ import Foundation
 
 public struct Snapshot: Decodable, Sendable {
     public struct CPU: Decodable, Sendable { public let usage: Double?; public let logical_cpu: Int?; public let per_core: [Double]? }
-    public struct Memory: Decodable, Sendable { public let total, used, available: UInt64?; public let used_percent: Double? }
+    public struct Memory: Decodable, Sendable {
+        public let total, used, available: UInt64?
+        public let used_percent: Double?
+        public let swap_used, swap_total: UInt64?
+        public let swap_available: Bool?
+        public let pressure: String?
+
+        private enum CodingKeys: String, CodingKey { case total, used, available, used_percent, swap_used, swap_total, swap_available, pressure }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            total = try values.decodeIfPresent(UInt64.self, forKey: .total)
+            used = try values.decodeIfPresent(UInt64.self, forKey: .used)
+            available = try values.decodeIfPresent(UInt64.self, forKey: .available)
+            used_percent = try values.decodeIfPresent(Double.self, forKey: .used_percent)
+            swap_used = try? values.decodeIfPresent(UInt64.self, forKey: .swap_used)
+            swap_total = try? values.decodeIfPresent(UInt64.self, forKey: .swap_total)
+            swap_available = try? values.decodeIfPresent(Bool.self, forKey: .swap_available)
+            pressure = try? values.decodeIfPresent(String.self, forKey: .pressure)
+        }
+    }
     public struct Disk: Decodable, Sendable { public let mount, device: String; public let used, total: UInt64; public let used_percent: Double? }
     public let cpu: CPU?
     public let memory: Memory?
@@ -17,6 +37,20 @@ public struct DiskReport: Decodable, Sendable {
         public let name, path, scan_status: String
         public let size: Int64
         public let is_dir: Bool
+        public let modified_at: String?
+
+        private enum CodingKeys: String, CodingKey { case name, path, scan_status, size, is_dir, modified_at }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            name = try fields.decode(String.self, forKey: .name)
+            path = try fields.decode(String.self, forKey: .path)
+            scan_status = try fields.decode(String.self, forKey: .scan_status)
+            size = try fields.decode(Int64.self, forKey: .size)
+            is_dir = try fields.decode(Bool.self, forKey: .is_dir)
+            // Optional metadata must not hide an otherwise valid directory row.
+            modified_at = try? fields.decodeIfPresent(String.self, forKey: .modified_at)
+        }
     }
     // The Go CLI intentionally uses a smaller schema for this list.
     public struct LargeFile: Decodable, Sendable, Identifiable {

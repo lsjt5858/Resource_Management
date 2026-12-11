@@ -85,13 +85,24 @@ import Testing
                 try await render(view, page.rawValue + "-" + scenario.rawValue, title)
             }
         }
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .updates, preview: true,
+                                   softwareScenario: .result, previewUpdateIgnored: true), "updatesIgnored", "软件更新 · 已忽略当前版本")
+        let memoryCases = [
+            ("statusMemoryZero", "状态 · 已核验零交换", #"{"memory":{"used_percent":34,"swap_available":true,"swap_used":0,"swap_total":0,"pressure":"normal"}}"#),
+            ("statusMemoryUnknown", "状态 · 压力及交换未知", #"{"memory":{"used_percent":34,"swap_used":0,"swap_total":0}}"#),
+        ]
+        for (id, title, json) in memoryCases {
+            let sample = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                       previewSnapshot: sample), id, title)
+        }
         let fakeDisk = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":24576,"total_files":2,"entries":[{"name":"构建产物","path":"/示例项目/构建产物","scan_status":"complete","size":24576,"is_dir":true}],"large_files":[{"name":"示例资源.bin","path":"/示例项目/构建产物/示例资源.bin","size":16384}]}"#.utf8))
         for (id, title, large) in [("diskDirectory", "分析 · 目录结果", false), ("diskFiles", "分析 · 最大文件", true)] {
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
                                        previewDisk: fakeDisk, previewLargeFiles: large), id, title)
         }
-        let completeDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":2155008,"entries":[{"name":"缓存","path":"/示例项目/缓存","scan_status":"complete","size":2097152,"is_dir":true},{"name":"说明.MD","path":"/示例项目/说明.MD","scan_status":"complete","size":4096,"is_dir":false},{"name":"样例.json","path":"/示例项目/样例.json","scan_status":"complete","size":53760,"is_dir":false},{"name":"占位","path":"/示例项目/占位","scan_status":"complete","size":0,"is_dir":false}]}"#.utf8))
-        let partialDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"partial","total_size":126976,"entries":[{"name":"日志.log","path":"/示例项目/日志.log","scan_status":"complete","size":4096,"is_dir":false},{"name":"缓存","path":"/示例项目/缓存","scan_status":"partial","size":122880,"is_dir":true},{"name":"受限目录","path":"/示例项目/受限目录","scan_status":"unavailable","size":0,"is_dir":true},{"name":"未知.dat","path":"/示例项目/未知.dat","scan_status":"unknown","size":-1,"is_dir":false}]}"#.utf8))
+        let completeDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":2155008,"entries":[{"name":"缓存","path":"/示例项目/缓存","scan_status":"complete","size":2097152,"is_dir":true,"modified_at":"2020-05-06T12:00:00Z"},{"name":"说明.MD","path":"/示例项目/说明.MD","scan_status":"complete","size":4096,"is_dir":false,"modified_at":"2021-06-07T12:00:00Z"},{"name":"样例.json","path":"/示例项目/样例.json","scan_status":"complete","size":53760,"is_dir":false},{"name":"占位","path":"/示例项目/占位","scan_status":"complete","size":0,"is_dir":false}]}"#.utf8))
+        let partialDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"partial","total_size":126976,"entries":[{"name":"日志.log","path":"/示例项目/日志.log","scan_status":"complete","size":4096,"is_dir":false,"modified_at":"2021-06-07T12:00:00Z"},{"name":"缓存","path":"/示例项目/缓存","scan_status":"partial","size":122880,"is_dir":true,"modified_at":"INVALID"},{"name":"受限目录","path":"/示例项目/受限目录","scan_status":"unavailable","size":0,"is_dir":true},{"name":"未知.dat","path":"/示例项目/未知.dat","scan_status":"unknown","size":-1,"is_dir":false}]}"#.utf8))
         for (id, title, report) in [("diskDistribution", "分析 · 占用分布", completeDistribution), ("diskDistributionPartial", "分析 · 部分占用分布", partialDistribution)] {
             let view = Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
                                  previewDisk: report, previewShowDistribution: true)
@@ -116,7 +127,7 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 15)
+        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 18)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
     }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -120,18 +121,29 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 			t.Fatalf("entry %s type %v, want %v", b.Name(), b.Type(), s.Type())
 		}
 		fullPath := filepath.Join(root, b.Name())
-		if b.IsDir() || b.Type()&os.ModeSymlink != 0 {
+		if b.IsDir() {
+			// 直接目录同样从既有 bulk 元数据取 mtime，不额外 stat；与 stdlib 对齐。
+			info, err := s.dirEntry.Info()
+			if err != nil {
+				t.Fatalf("stdlib info %s: %v", s.Name(), err)
+			}
+			if !b.bulkModTime().Equal(info.ModTime()) {
+				t.Fatalf("dir %s bulk mod time %v, want stdlib %v", b.Name(), b.bulkModTime(), info.ModTime())
+			}
+			continue
+		}
+		if b.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		if !b.bulkOK {
 			t.Fatalf("regular file %s should carry bulk attributes", b.Name())
 		}
 
-		bSize, bAttr, bAccess, err := b.countableSize(fullPath, &bulkSeen)
+		bSize, bAttr, bAccess, bMod, err := b.countableSize(fullPath, &bulkSeen)
 		if err != nil {
 			t.Fatalf("bulk countableSize %s: %v", b.Name(), err)
 		}
-		sSize, sAttr, sAccess, err := s.countableSize(fullPath, &stdSeen)
+		sSize, sAttr, sAccess, sMod, err := s.countableSize(fullPath, &stdSeen)
 		if err != nil {
 			t.Fatalf("std countableSize %s: %v", s.Name(), err)
 		}
@@ -140,6 +152,9 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 		}
 		if !bAccess.Equal(sAccess) {
 			t.Fatalf("entry %s access time %v, want %v", b.Name(), bAccess, sAccess)
+		}
+		if !bMod.Equal(sMod) {
+			t.Fatalf("entry %s mod time %v, want %v", b.Name(), bMod, sMod)
 		}
 		bulkTotal += bSize
 		stdTotal += sSize
@@ -234,22 +249,64 @@ func TestDecodeBulkScanEntryRequiresMountStatusAndAccTimeFlag(t *testing.T) {
 	if !ok {
 		t.Fatal("expected regular file record to decode")
 	}
-	if !fileEntry.bulkOK || fileEntry.hasAccTime {
-		t.Fatalf("got bulkOK=%v hasAccTime=%v, want true, false", fileEntry.bulkOK, fileEntry.hasAccTime)
+	if !fileEntry.bulkOK || fileEntry.hasAccTime || fileEntry.hasModTime {
+		t.Fatalf("got bulkOK=%v hasAccTime=%v hasModTime=%v, want true, false, false", fileEntry.bulkOK, fileEntry.hasAccTime, fileEntry.hasModTime)
 	}
-	_, atime, err := fileEntry.actualSize("/tmp/a.db")
+	_, atime, mtime, err := fileEntry.actualSize("/tmp/a.db")
 	if err != nil {
 		t.Fatalf("actualSize: %v", err)
 	}
 	if !atime.IsZero() {
 		t.Fatalf("actualSize access time = %v, want zero time", atime)
 	}
-	_, _, ctime, err := fileEntry.countableSize("/tmp/a.db", nil)
+	if !mtime.IsZero() {
+		t.Fatalf("actualSize mod time = %v, want zero time", mtime)
+	}
+	_, _, ctime, mtime2, err := fileEntry.countableSize("/tmp/a.db", nil)
 	if err != nil {
 		t.Fatalf("countableSize: %v", err)
 	}
 	if !ctime.IsZero() {
 		t.Fatalf("countableSize access time = %v, want zero time", ctime)
+	}
+	if !mtime2.IsZero() {
+		t.Fatalf("countableSize mod time = %v, want zero time", mtime2)
+	}
+}
+
+func TestDecodeBulkScanEntryReadsModTimeWhenRequested(t *testing.T) {
+	rec := make([]byte, 96)
+	binary.LittleEndian.PutUint32(rec[0:4], uint32(len(rec)))
+	binary.LittleEndian.PutUint32(rec[4:8], attrCmnName|attrCmnDevID|attrCmnObjType|attrCmnModTime|attrCmnFileID)
+	binary.LittleEndian.PutUint32(rec[12:16], attrFileLinkCount|attrFileTotalSize|attrFileAllocSize)
+
+	// name attrreference: data offset 60 from 24 -> byte 84, "m.db\0"
+	binary.LittleEndian.PutUint32(rec[24:28], 60)
+	binary.LittleEndian.PutUint32(rec[28:32], 5)
+	binary.LittleEndian.PutUint32(rec[32:36], 1) // dev
+	binary.LittleEndian.PutUint32(rec[36:40], vtypeReg)
+	modSec := int64(1_709_000_000)
+	binary.LittleEndian.PutUint64(rec[40:48], uint64(modSec))
+	binary.LittleEndian.PutUint64(rec[48:56], 0)  // nsec
+	binary.LittleEndian.PutUint64(rec[56:64], 42) // ino
+	binary.LittleEndian.PutUint32(rec[64:68], 1)  // nlink
+	binary.LittleEndian.PutUint64(rec[68:76], 4096)
+	binary.LittleEndian.PutUint64(rec[76:84], 4096)
+	copy(rec[84:], "m.db\x00")
+
+	entry, ok := decodeBulkScanEntry("/tmp", rec)
+	if !ok {
+		t.Fatal("expected regular file record to decode")
+	}
+	if !entry.hasModTime {
+		t.Fatal("expected modtime attribute to be retained")
+	}
+	want := time.Unix(modSec, 0)
+	if got := entry.bulkModTime(); !got.Equal(want) {
+		t.Fatalf("bulk mod time %v, want %v", got, want)
+	}
+	if !entry.bulkAccessTime().IsZero() {
+		t.Fatal("access time must stay zero when ATTR_CMN_ACCESSTIME was not requested")
 	}
 }
 

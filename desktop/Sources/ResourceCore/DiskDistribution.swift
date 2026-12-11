@@ -13,6 +13,19 @@ public struct DiskDistribution: Sendable {
         case unknown
     }
 
+    /// 修改时间状态。modified_at 是条目修改时间，不等于最近使用时间；
+    /// partial / unavailable / unknown 条目一律视为未采集，不猜测。
+    public enum MtimeStatus: Sendable {
+        /// 可解析且不晚于参考时间的修改时间。
+        case measured(Date)
+        /// 可解析但晚于参考时间（异常时间戳）。
+        case abnormal(Date)
+        /// 字段存在但不是可解析的 RFC3339。
+        case unparseable(String)
+        /// 字段缺失，或条目状态不支持携带修改时间。
+        case missing
+    }
+
     public struct ClassifiedEntry: Sendable, Identifiable {
         public var id: String { path }
         public let name: String
@@ -23,6 +36,9 @@ public struct DiskDistribution: Sendable {
         public let size: Int64?
         /// 文件按文件名推断的扩展名；目录与无扩展名文件为 nil。
         public let inferredExtension: String?
+        /// CLI 原始 modified_at 字符串；未携带时为 nil。
+        public let modifiedAtRaw: String?
+        public let mtimeStatus: MtimeStatus
     }
 
     public struct SizeBucket: Sendable, Identifiable {
@@ -40,12 +56,19 @@ public struct DiskDistribution: Sendable {
         public var measuredBytes: UInt64?
     }
 
+    public struct MtimeBucket: Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public var count: Int
+    }
+
     public private(set) var complete: [ClassifiedEntry]
     public private(set) var partial: [ClassifiedEntry]
     public private(set) var unavailable: [ClassifiedEntry]
     public private(set) var unknown: [ClassifiedEntry]
     public private(set) var sizeBuckets: [SizeBucket]
     public private(set) var extensionGroups: [ExtensionGroup]
+    public private(set) var mtimeBuckets: [MtimeBucket]
 
     /// 完整条目实测字节合计；不含 partial 下界，不含未知条目。
     public private(set) var measuredBytes: UInt64
@@ -56,10 +79,10 @@ public struct DiskDistribution: Sendable {
         complete.count + partial.count + unavailable.count + unknown.count
     }
 
-    /// 当前条目模型不携带可核验修改时间，分布视图需明示“未采集”。
-    public let mtimeCollected = false
+    /// 本次结果是否有任一条目携带 modified_at；全部缺失时分布视图需明示未采集。
+    public private(set) var mtimeCollected: Bool
 
-    public init(entries: [DiskReport.Entry]) {
+    public init(entries: [DiskReport.Entry], referenceDate: Date = Date()) {
         var complete: [ClassifiedEntry] = []
         var partial: [ClassifiedEntry] = []
         var unavailable: [ClassifiedEntry] = []
@@ -71,18 +94,25 @@ public struct DiskDistribution: Sendable {
         var extensionCount: [String: Int] = [:]
         var extensionBytes: [String: UInt64] = [:]
         var extensionMeasured: Set<String> = []
+        var mtimeBuckets = Self.emptyMtimeBuckets()
+        var mtimeCollected = false
 
         for entry in entries {
             let (measurement, size) = Self.classify(entry)
             let inferred = entry.is_dir ? nil : Self.inferredExtension(entry.name)
+            let mtimeStatus = Self.classifyMtime(entry.modified_at, measurement: measurement, reference: referenceDate)
+            if entry.modified_at != nil { mtimeCollected = true }
             let row = ClassifiedEntry(
                 name: entry.name,
                 path: entry.path,
                 isDirectory: entry.is_dir,
                 measurement: measurement,
                 size: size,
-                inferredExtension: inferred
+                inferredExtension: inferred,
+                modifiedAtRaw: entry.modified_at,
+                mtimeStatus: mtimeStatus
             )
+            mtimeBuckets[Self.mtimeBucketIndex(mtimeStatus, reference: referenceDate)].count += 1
             switch measurement {
             case .complete:
                 complete.append(row)
@@ -118,8 +148,10 @@ public struct DiskDistribution: Sendable {
         self.unavailable = unavailable
         self.unknown = unknown
         self.sizeBuckets = buckets
+        self.mtimeBuckets = mtimeBuckets
         self.measuredBytes = measured
         self.partialLowerBoundBytes = lowerBounds
+        self.mtimeCollected = mtimeCollected
         self.extensionGroups = extensionOrder.map { key in
             ExtensionGroup(
                 extensionHint: key,
@@ -163,6 +195,59 @@ public struct DiskDistribution: Sendable {
             return (.unknown, nil)
         }
     }
+
+    // MARK: - Modification time
+
+    private static func classifyMtime(_ raw: String?, measurement: Measurement, reference: Date) -> MtimeStatus {
+        guard measurement == .complete else { return .missing }
+        guard let raw, !raw.isEmpty else { return .missing }
+        guard let date = Self.parseRFC3339(raw) else { return .unparseable(raw) }
+        // 容差 60 秒，避免时钟抖动把刚修改的条目判成未来时间。
+        if date > reference.addingTimeInterval(60) { return .abnormal(date) }
+        return .measured(date)
+    }
+
+    private static func parseRFC3339(_ raw: String) -> Date? {
+        let internet = ISO8601DateFormatter()
+        internet.formatOptions = [.withInternetDateTime]
+        if let date = internet.date(from: raw) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: raw)
+    }
+
+    private static func emptyMtimeBuckets() -> [MtimeBucket] {
+        [
+            MtimeBucket(id: "recent", label: "最近 7 天", count: 0),
+            MtimeBucket(id: "month", label: "8 – 30 天", count: 0),
+            MtimeBucket(id: "quarter", label: "31 – 90 天", count: 0),
+            MtimeBucket(id: "older", label: "更早（>90 天）", count: 0),
+            MtimeBucket(id: "abnormal", label: "时间异常", count: 0),
+            MtimeBucket(id: "unparseable", label: "无法解析", count: 0),
+            MtimeBucket(id: "missing", label: "未提供", count: 0)
+        ]
+    }
+
+    private static func mtimeBucketIndex(_ status: MtimeStatus, reference: Date) -> Int {
+        switch status {
+        case .measured(let date):
+            let days = reference.timeIntervalSince(date) / 86_400
+            if days <= 7 { return 0 }
+            if days <= 30 { return 1 }
+            if days <= 90 { return 2 }
+            return 3
+        case .abnormal: return 4
+        case .unparseable: return 5
+        case .missing: return 6
+        }
+    }
+
+    public var mtimeMeasuredCount: Int {
+        mtimeBuckets.prefix(4).reduce(0) { $0 + $1.count }
+    }
+
+    public var mtimeUnparseableCount: Int { mtimeBuckets[5].count }
+    public var mtimeMissingCount: Int { mtimeBuckets[6].count }
 
     private static let noExtension = "无扩展名"
 

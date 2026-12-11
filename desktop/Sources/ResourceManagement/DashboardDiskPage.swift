@@ -215,25 +215,34 @@ struct DashboardDiskPage: View {
 
     private func distribution(_ report: DiskReport) -> some View {
         let distribution = DiskDistribution(entries: report.entries ?? [])
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("仅按本次结果的直接条目分组；未递归子目录、未扩大扫描，也未读取宿主日期。目录占用为 CLI 汇总，不统计其内部文件；文件类型按扩展名推断；修改时间未采集。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("仅按本次结果的直接条目分组；未递归子目录、未扩大扫描。目录占用为 CLI 汇总，不统计其内部文件；文件类型按扩展名推断。修改时间不等于最近使用时间；未携带 modified_at 的条目归为未提供。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 16) {
-                distributionStat(title: "完整条目", value: "\(distribution.complete.count)", detail: Self.measuredDescription(distribution.complete.isEmpty ? nil : distribution.measuredBytes))
-                distributionStat(title: "部分测得（下界）", value: "\(distribution.partial.count)", detail: distribution.partialLowerBoundBytes > 0 ? "至少 \(Self.measuredDescription(distribution.partialLowerBoundBytes))" : "未能测量")
-                distributionStat(title: "不可用", value: "\(distribution.unavailable.count)", detail: "未测得占用")
-                distributionStat(title: "状态未知", value: "\(distribution.unknown.count)", detail: "不计作 0")
+                HStack(spacing: 16) {
+                    distributionStat(title: "完整条目", value: "\(distribution.complete.count)", detail: Self.measuredDescription(distribution.complete.isEmpty ? nil : distribution.measuredBytes))
+                    distributionStat(title: "部分测得（下界）", value: "\(distribution.partial.count)", detail: distribution.partialLowerBoundBytes > 0 ? "至少 \(Self.measuredDescription(distribution.partialLowerBoundBytes))" : "未能测量")
+                    distributionStat(title: "不可用", value: "\(distribution.unavailable.count)", detail: "未测得占用")
+                    distributionStat(title: "状态未知", value: "\(distribution.unknown.count)", detail: "不计作 0")
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    bucketTable(distribution)
+                    extensionTable(distribution)
+                }
+
+                if report.scan_status != "complete" {
+                    Text("目录结果不完整；以下只覆盖本次返回的条目。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                mtimeTable(distribution)
+
+                measurementExceptions(distribution)
             }
-
-            HStack(alignment: .top, spacing: 16) {
-                bucketTable(distribution)
-                extensionTable(distribution)
-            }
-
-            measurementExceptions(distribution)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -254,7 +263,7 @@ struct DashboardDiskPage: View {
                 TableColumn("条目") { Text("\($0.count)").monospacedDigit() }.width(60)
                 TableColumn("实测占用") { Text(Self.measuredDescription($0.count == 0 ? nil : $0.bytes)).monospacedDigit() }.width(120)
             }
-            .frame(maxHeight: .infinity)
+            .frame(height: 235)
         }
     }
 
@@ -274,8 +283,22 @@ struct DashboardDiskPage: View {
                     TableColumn("文件数") { Text("\($0.count)").monospacedDigit() }.width(70)
                     TableColumn("实测占用") { Text($0.measuredBytes.map { DashboardFormat.bytes($0) } ?? "未能测量").monospacedDigit() }.width(120)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(height: 205)
             }
+        }
+    }
+
+    private func mtimeTable(_ distribution: DiskDistribution) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("修改时间分布（修改时间，非最近使用）").font(.callout)
+            if !distribution.mtimeCollected {
+                Text("本次结果未携带可核验的修改时间。").font(.caption).foregroundStyle(.secondary)
+            }
+            Table(distribution.mtimeBuckets) {
+                TableColumn("分组") { Text($0.label) }
+                TableColumn("条目") { Text("\($0.count)").monospacedDigit() }.width(70)
+            }
+            .frame(height: 215)
         }
     }
 
@@ -291,8 +314,9 @@ struct DashboardDiskPage: View {
                     TableColumn("类型") { Text($0.isDirectory ? "目录" : "文件") }.width(60)
                     TableColumn("状态") { Text(Self.statusLabel($0.measurement)) }.width(110)
                     TableColumn("占用") { Text(Self.sizeDescription($0)).monospacedDigit() }.width(140)
+                    TableColumn("修改时间") { Text(Self.mtimeDescription($0)).monospacedDigit() }.width(120)
                 }
-                .frame(maxHeight: 180)
+                .frame(height: 150)
             }
         }
     }
@@ -316,6 +340,19 @@ struct DashboardDiskPage: View {
     private static func sizeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {
         guard let size = entry.size, size >= 0 else { return "未能测量" }
         return entry.measurement == .partial ? "至少 \(DashboardFormat.bytes(UInt64(clamping: size)))" : DashboardFormat.bytes(UInt64(clamping: size))
+    }
+
+    private static func mtimeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {
+        switch entry.mtimeStatus {
+        case .measured(let date):
+            return date.formatted(date: .abbreviated, time: .omitted)
+        case .abnormal(let date):
+            return "异常 " + date.formatted(date: .abbreviated, time: .omitted)
+        case .unparseable:
+            return "无法解析"
+        case .missing:
+            return "未提供"
+        }
     }
 
     private func revealButton(_ path: String, report: DiskReport) -> some View {

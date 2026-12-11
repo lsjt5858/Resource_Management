@@ -193,6 +193,52 @@ func TestJSONEntriesFromDirEntriesIncludesMetadata(t *testing.T) {
 	}
 }
 
+func TestJSONEntriesCarryModifiedAtSeparatelyFromAccessTime(t *testing.T) {
+	mod := time.Date(2024, 3, 4, 5, 6, 7, 0, time.UTC)
+	access := mod.Add(-time.Hour)
+
+	entries := jsonEntriesFromDirEntries([]dirEntry{
+		{
+			Name:       "old.bin",
+			Path:       "/tmp/old.bin",
+			Size:       42,
+			IsDir:      false,
+			LastAccess: access,
+			ModTime:    mod,
+		},
+		{
+			Name:  "node_modules",
+			Path:  "/tmp/project/node_modules",
+			Size:  128,
+			IsDir: true,
+		},
+	}, false, nil)
+
+	if entries[0].ModifiedAt == "" {
+		t.Fatal("expected modified_at to be populated")
+	}
+	parsed, err := time.Parse(time.RFC3339, entries[0].ModifiedAt)
+	if err != nil {
+		t.Fatalf("modified_at %q is not RFC3339: %v", entries[0].ModifiedAt, err)
+	}
+	if !parsed.Equal(mod) {
+		t.Fatalf("modtime %v, want %v", parsed, mod)
+	}
+	if entries[0].LastAccess == entries[0].ModifiedAt {
+		t.Fatal("modified_at must stay distinct from last_access (access time)")
+	}
+
+	// A zero ModTime (aggregate directory row, partial/unavailable, or metadata
+	// without a mtime) omits the field instead of emitting the Unix epoch.
+	raw, err := json.Marshal(entries[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "modified_at") {
+		t.Fatalf("zero ModTime must omit modified_at, raw=%s", raw)
+	}
+}
+
 func TestJSONEntriesFromDirEntriesMarksOverviewInsights(t *testing.T) {
 	entry := dirEntry{
 		Name:  "Old Downloads (90d+)",

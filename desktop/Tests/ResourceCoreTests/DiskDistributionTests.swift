@@ -9,10 +9,10 @@ private func decodeEntries(_ json: String) throws -> [DiskReport.Entry] {
     try JSONDecoder().decode([DiskReport.Entry].self, from: Data(json.utf8))
 }
 
-private func entryJSON(_ name: String, _ path: String, _ status: String, _ size: Int64, _ isDir: Bool) -> String {
-    """
-    {"name":"\(name)","path":"\(path)","scan_status":"\(status)","size":\(size),"is_dir":\(isDir)}
-    """
+private func entryJSON(_ name: String, _ path: String, _ status: String, _ size: Int64, _ isDir: Bool, mtime: String? = nil) -> String {
+    var body = "\"name\":\"\(name)\",\"path\":\"\(path)\",\"scan_status\":\"\(status)\",\"size\":\(size),\"is_dir\":\(isDir)"
+    if let mtime { body += ",\"modified_at\":\"\(mtime)\"" }
+    return "{\(body)}"
 }
 
 @Suite struct DiskDistributionTests {
@@ -134,7 +134,7 @@ private func entryJSON(_ name: String, _ path: String, _ status: String, _ size:
         #expect(distribution.partialLowerBoundBytes == 0)
         #expect(distribution.sizeBuckets.allSatisfy { $0.count == 0 })
         #expect(distribution.extensionGroups.isEmpty)
-        // 当前条目模型没有可核验修改时间字段。
+        // 空结果未携带任何修改时间。
         #expect(distribution.mtimeCollected == false)
     }
 
@@ -150,7 +150,7 @@ private func entryJSON(_ name: String, _ path: String, _ status: String, _ size:
         let distribution = try DiskDistribution(entries: decodeEntries(json))
         let labels = distribution.sizeBuckets.map(\.label)
         #expect(labels == ["0 B", "1 B – 1 KiB", "1 – 10 KiB", "10 – 100 KiB", "100 KiB – 1 MiB", "1 – 10 MiB", "10 – 100 MiB", "≥ 100 MiB"])
-        for (i, edge) in edges.enumerated() {
+        for edge in edges {
             #expect(distribution.sizeBuckets[edge.1].count >= 1, "size \(edge.0) 应落在桶 \(edge.1)")
         }
         // 每个边界值只落入一个桶，互不重叠。
@@ -164,5 +164,65 @@ private func entryJSON(_ name: String, _ path: String, _ status: String, _ size:
         #expect(distribution.unknown.isEmpty)
         #expect(distribution.sizeBuckets.first?.count == 1)
         #expect(distribution.sizeBuckets.first?.bytes == 0)
+    }
+
+    // MARK: - 修改时间（modified_at）
+
+    @Test func mtimeBucketsSeparateAgeAbnormalUnparseableAndMissing() throws {
+        let reference = Date(timeIntervalSince1970: 1_765_000_000)
+        let formatter = ISO8601DateFormatter()
+        func iso(_ offsetDays: Double) -> String {
+            formatter.string(from: reference.addingTimeInterval(offsetDays * 86_400))
+        }
+
+        let json = "[" + [
+            entryJSON("recent", "/x/recent", "complete", 100, false, mtime: iso(-3)),
+            entryJSON("month", "/x/month", "complete", 100, false, mtime: iso(-20)),
+            entryJSON("quarter", "/x/quarter", "complete", 100, false, mtime: iso(-60)),
+            entryJSON("older", "/x/older", "complete", 100, false, mtime: iso(-120)),
+            entryJSON("future", "/x/future", "complete", 100, false, mtime: iso(1)),
+            entryJSON("garbled", "/x/garbled", "complete", 100, false, mtime: "not-a-date"),
+            entryJSON("no-mtime", "/x/no-mtime", "complete", 100, false),
+            entryJSON("partial-with-mtime", "/x/partial-with-mtime", "partial", 2048, false, mtime: iso(-10))
+        ].joined(separator: ",") + "]"
+
+        let distribution = try DiskDistribution(entries: decodeEntries(json), referenceDate: reference)
+
+        #expect(distribution.mtimeCollected == true)
+        // 桶序：最近7天 / 8–30天 / 31–90天 / >90天 / 异常 / 无法解析 / 未提供
+        #expect(distribution.mtimeBuckets.map(\.count) == [1, 1, 1, 1, 1, 1, 2])
+        #expect(distribution.mtimeMeasuredCount == 4)
+        #expect(distribution.mtimeUnparseableCount == 1)
+        #expect(distribution.mtimeMissingCount == 2)
+
+        let byPath = Dictionary(uniqueKeysWithValues: distribution.complete.map { ($0.path, $0) })
+        guard case .measured = byPath["/x/recent"]?.mtimeStatus else { return #expect(Bool(false), "recent 应为 measured") }
+        guard case .abnormal = byPath["/x/future"]?.mtimeStatus else { return #expect(Bool(false), "future 应为 abnormal") }
+        guard case .unparseable = byPath["/x/garbled"]?.mtimeStatus else { return #expect(Bool(false), "garbled 应为 unparseable") }
+        guard case .missing = byPath["/x/no-mtime"]?.mtimeStatus else { return #expect(Bool(false), "no-mtime 应为 missing") }
+
+        // partial 即使带了字符串也不纳入修改时间分组，保留部分读取语义。
+        #expect(distribution.partial.allSatisfy {
+            if case .missing = $0.mtimeStatus { return true }
+            return false
+        })
+    }
+
+    @Test func mtimeCollectedIsFalseWhenNoEntryCarriesAField() throws {
+        let json = "[" + entryJSON("plain", "/x/plain", "complete", 100, false) + "]"
+        let distribution = try DiskDistribution(entries: decodeEntries(json))
+        #expect(distribution.mtimeCollected == false)
+        #expect(distribution.mtimeMissingCount == 1)
+    }
+
+    @Test func mtimeOfWrongTypeDecodesToNilAndStaysMissing() throws {
+        // 与共享解码约定一致：字段错型按 nil，不崩溃、不归类为无法解析。
+        let json = """
+        [{"name":"weird","path":"/x/weird","scan_status":"complete","size":100,"is_dir":false,"modified_at":12345}]
+        """
+        let distribution = try DiskDistribution(entries: decodeEntries(json))
+        #expect(distribution.complete.first?.modifiedAtRaw == nil)
+        guard case .missing = distribution.complete.first?.mtimeStatus else { return #expect(Bool(false)) }
+        #expect(distribution.mtimeCollected == false)
     }
 }
