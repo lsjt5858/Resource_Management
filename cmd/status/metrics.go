@@ -107,6 +107,8 @@ type HardwareInfo struct {
 type DiskIOStatus struct {
 	ReadRate  float64 `json:"read_rate"`  // MB/s
 	WriteRate float64 `json:"write_rate"` // MB/s
+
+	sample diskIOSample // Internal evidence; the JSON fields keep their legacy semantics.
 }
 
 type ProcessInfo struct {
@@ -267,6 +269,7 @@ type Collector struct {
 	cachedGPUUsage      float64
 	prevDiskIO          disk.IOCountersStat
 	lastDiskAt          time.Time
+	diskIOSampler       diskIOSampler
 
 	watchMu           sync.Mutex
 	processWatch      ProcessWatchConfig

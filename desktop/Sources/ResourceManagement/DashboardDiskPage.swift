@@ -331,11 +331,14 @@ struct DashboardDiskPage: View {
         // 词法父目录必须就是报告根，后代路径（如 /root/a/b）不允许下钻。
         guard parent == rootPath else { return nil }
 
-        let isDirectChild = (report.entries ?? []).contains { $0.is_dir && $0.path == path }
-        guard isDirectChild else { return nil }
+        guard let entry = report.entries?.first(where: { $0.is_dir && $0.path == path }) else { return nil }
 
         guard let resolved = report.revealURL(for: path),
               resolved.deletingLastPathComponent().standardizedFileURL.path == root.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+        // CLI marks symlinks by appending " →" to the actual name. An ordinary
+        // reported directory must not silently redirect to another sibling.
+        let name = candidate.lastPathComponent
+        guard entry.name == name + " →" || resolved.lastPathComponent.utf8.elementsEqual(name.utf8) else { return nil }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return nil }

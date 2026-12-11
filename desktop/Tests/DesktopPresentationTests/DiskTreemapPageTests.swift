@@ -106,6 +106,32 @@ private func fixtureReport() -> DiskReport {
         #expect(DashboardDiskPage.safeDirectChildURL(path: alias.path, report: report) == nil)
     }
 
+    @MainActor @Test func directoryReplacedBySiblingLinkRequiresReportThatMeasuredTheLink() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let child = root.appendingPathComponent("目录 →")
+        let sibling = root.appendingPathComponent("同层目录")
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: sibling, withIntermediateDirectories: false)
+
+        func report(name: String) throws -> DiskReport {
+            let rows = [["name": name, "path": child.path, "scan_status": "complete", "size": 1, "is_dir": true] as [String: Any]]
+            let data = try JSONSerialization.data(withJSONObject: ["path": root.path, "scan_status": "complete", "total_size": 1, "entries": rows])
+            return try JSONDecoder().decode(DiskReport.self, from: data)
+        }
+
+        let before = try report(name: child.lastPathComponent)
+        #expect(DashboardDiskPage.safeDirectChildURL(path: child.path, report: before)?.path == child.resolvingSymlinksInPath().path)
+
+        try fm.moveItem(at: child, to: root.appendingPathComponent("moved"))
+        try fm.createSymbolicLink(at: child, withDestinationURL: sibling)
+        let after = try report(name: child.lastPathComponent + " →")
+
+        #expect(DashboardDiskPage.safeDirectChildURL(path: child.path, report: before) == nil)
+        #expect(DashboardDiskPage.safeDirectChildURL(path: child.path, report: after)?.path == sibling.resolvingSymlinksInPath().path)
+    }
+
     @MainActor @Test func previewRenderDoesNotInvokePickCallback() async throws {
         let app = NSApplication.shared
         if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }

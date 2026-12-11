@@ -609,8 +609,20 @@ func uint64AbsDiff(a, b uint64) uint64 {
 
 func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	counters, err := disk.IOCounters()
+	// Full collection samples CPU before asking for disk counters. Timestamp
+	// the actual read for the trusted interval, independently of the snapshot.
+	return c.recordDiskIO(now, time.Now(), counters, err)
+}
+
+func (c *Collector) recordDiskIO(now, sampledAt time.Time, counters map[string]disk.IOCountersStat, err error) DiskIOStatus {
+	var result DiskIOStatus
+	if runtime.GOOS == "darwin" {
+		result.sample = c.diskIOSampler.observe(sampledAt, counters, err)
+	}
+
+	// Keep the published rates, clock, and baseline rules for existing callers.
 	if err != nil || len(counters) == 0 {
-		return DiskIOStatus{}
+		return result
 	}
 
 	var total disk.IOCountersStat
@@ -622,7 +634,7 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	if c.lastDiskAt.IsZero() {
 		c.prevDiskIO = total
 		c.lastDiskAt = now
-		return DiskIOStatus{}
+		return result
 	}
 
 	elapsed := now.Sub(c.lastDiskAt).Seconds()
@@ -643,7 +655,107 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 		writeRate = 0
 	}
 
-	return DiskIOStatus{ReadRate: readRate, WriteRate: writeRate}
+	result.ReadRate, result.WriteRate = readRate, writeRate
+	return result
+}
+
+type diskIOSampleState uint8
+
+const (
+	diskIOWarmup diskIOSampleState = iota + 1
+	diskIOReady
+	diskIOMissing
+	diskIOFailed
+	diskIODevicesChanged
+	diskIOCountersReset
+	diskIOInvalidInterval
+)
+
+const diskIOSourceGopsutil = "gopsutil"
+
+type diskIOSample struct {
+	state     diskIOSampleState
+	source    string
+	sampledAt time.Time
+	interval  time.Duration
+	readRate  float64
+	writeRate float64
+}
+
+type diskIOSampler struct {
+	previous map[string]disk.IOCountersStat
+	lastAt   time.Time
+}
+
+func (s *diskIOSampler) observe(at time.Time, counters map[string]disk.IOCountersStat, err error) diskIOSample {
+	result := diskIOSample{source: diskIOSourceGopsutil, sampledAt: at}
+	if err != nil {
+		*s = diskIOSampler{}
+		result.state = diskIOFailed
+		return result
+	}
+	if !hasDarwinDiskIOCounters(counters) {
+		*s = diskIOSampler{}
+		result.state = diskIOMissing
+		return result
+	}
+
+	previous, lastAt := s.previous, s.lastAt
+	// IOCounters owns a new map per read. A complete but incompatible
+	// observation becomes the next baseline; no deltas cross the change.
+	s.previous, s.lastAt = counters, at
+	if previous == nil {
+		result.state = diskIOWarmup
+		return result
+	}
+
+	elapsed := at.Sub(lastAt)
+	if elapsed <= 0 {
+		*s = diskIOSampler{}
+		result.state = diskIOInvalidInterval
+		return result
+	}
+	if len(previous) != len(counters) {
+		result.state = diskIODevicesChanged
+		return result
+	}
+
+	var read, write float64
+	var reset bool
+	for name, before := range previous {
+		after, ok := counters[name]
+		if !ok {
+			result.state = diskIODevicesChanged
+			return result
+		}
+		if after.ReadBytes < before.ReadBytes || after.WriteBytes < before.WriteBytes {
+			reset = true
+			continue
+		}
+		read += float64(after.ReadBytes - before.ReadBytes)
+		write += float64(after.WriteBytes - before.WriteBytes)
+	}
+	if reset {
+		result.state = diskIOCountersReset
+		return result
+	}
+
+	result.state, result.interval = diskIOReady, elapsed
+	result.readRate = read / (1 << 20) / elapsed.Seconds()
+	result.writeRate = write / (1 << 20) / elapsed.Seconds()
+	return result
+}
+
+func hasDarwinDiskIOCounters(counters map[string]disk.IOCountersStat) bool {
+	for name, v := range counters {
+		// Darwin gopsutil returns zero for missing byte keys. A cumulative
+		// zero cannot prove availability; a zero delta from two known
+		// cumulative readings can still prove an idle interval.
+		if name == "" || v.ReadBytes == 0 || v.WriteBytes == 0 {
+			return false
+		}
+	}
+	return len(counters) != 0
 }
 
 func counterDelta(current, previous uint64) uint64 {
