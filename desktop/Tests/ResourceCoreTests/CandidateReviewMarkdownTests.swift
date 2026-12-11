@@ -133,7 +133,8 @@ import Testing
                       reason: String = "fixture", markers: [String] = ["fixture"],
                       limitations: Set<CandidateScan.Limitation> = []) -> CandidateScan.Item {
         CandidateScan.Item(url: URL(fileURLWithPath: "/fixture/" + name), category: category,
-                           reason: reason, matchedMarkers: markers, measuredBytes: bytes, limitations: limitations)
+                           reason: reason, matchedMarkers: markers, measuredBytes: bytes, limitations: limitations,
+                           evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
     }
 
     private func pathLines(in markdown: String) -> [String] {

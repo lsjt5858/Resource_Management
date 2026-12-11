@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 public struct Snapshot: Decodable, Sendable {
@@ -123,65 +122,11 @@ public struct ReadOnlyCLI: Sendable {
         let cmd = request.invocation
         let file = root.appendingPathComponent(cmd.file)
         guard FileManager.default.isExecutableFile(atPath: file.path) else { throw CLIError.missing(cmd.file) }
-        let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent("resource-management-\(UUID())", isDirectory: true)
-        try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: scratch) }
-        let home = scratch.appendingPathComponent("home", isDirectory: true)
-        try fm.createDirectory(at: home, withIntermediateDirectories: false)
-        let out = scratch.appendingPathComponent("stdout")
-        let err = scratch.appendingPathComponent("stderr")
-        try Data().write(to: out); try Data().write(to: err)
-        let stdout = try FileHandle(forWritingTo: out); defer { try? stdout.close() }
-        let stderr = try FileHandle(forWritingTo: err); defer { try? stderr.close() }
-        // Spawn an isolated process group: timeout/cancellation must include scan workers.
-        var actions: posix_spawn_file_actions_t?; var attrs: posix_spawnattr_t?
-        let rcA = posix_spawn_file_actions_init(&actions)
-        guard rcA == 0 else { throw CLIError.failed(rcA) }
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        let rcB = posix_spawnattr_init(&attrs)
-        guard rcB == 0 else { throw CLIError.failed(rcB) }
-        defer { posix_spawnattr_destroy(&attrs) }
-        for rc in [posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
-                   posix_spawn_file_actions_adddup2(&actions, stdout.fileDescriptor, STDOUT_FILENO),
-                   posix_spawn_file_actions_adddup2(&actions, stderr.fileDescriptor, STDERR_FILENO),
-                   posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP)),
-                   posix_spawnattr_setpgroup(&attrs, 0)] where rc != 0 { throw CLIError.failed(rc) }
-        let arguments = [file.path] + cmd.arguments
-        let environment = ["HOME=\(home.path)", "TMPDIR=\(scratch.path)/", "LC_ALL=C", "TERM=dumb",
-                           "MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1",
-                           "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"]
-        var argv = arguments.map { strdup($0) } + [nil]; defer { for p in argv { free(p) } }
-        var envp = environment.map { strdup($0) } + [nil]; defer { for p in envp { free(p) } }
-        var pid: pid_t = 0
-        let code = posix_spawn(&pid, file.path, &actions, &attrs, &argv, &envp)
-        guard code == 0 else { throw CLIError.failed(code) }
-        var reaped = false
-        var status: Int32 = 0
-        defer {
-            if !reaped {
-                _ = kill(-pid, SIGKILL)
-                while waitpid(pid, &status, 0) == -1 && errno == EINTR { }
-            }
-        }
-        let cap: UInt64 = 32 * 1024 * 1024
-        func bytes(_ path: URL) throws -> UInt64 {
-            (try fm.attributesOfItem(atPath: path.path)[.size] as? NSNumber)?.uint64Value ?? 0
-        }
-        let deadline = ProcessInfo.processInfo.systemUptime + cmd.seconds
-        while true {
-            try Task.checkCancellation()
-            let result = waitpid(pid, &status, WNOHANG)
-            if result == pid { reaped = true; break }
-            if result < 0 && errno != EINTR { throw CLIError.failed(errno) }
-            if try bytes(out) > cap || bytes(err) > cap { throw CLIError.tooLarge }
-            if ProcessInfo.processInfo.systemUptime >= deadline { throw CLIError.timeout }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let sig = status & 0x7f
-        let exit = sig == 0 ? (status >> 8) & 0xff : 128 + sig
-        guard exit == 0 else { throw CLIError.failed(exit) }
-        if try bytes(out) > cap || bytes(err) > cap { throw CLIError.tooLarge }
-        return try Data(contentsOf: out)
+        let result = try await BoundedReadCommand.run(
+            file, arguments: cmd.arguments, timeout: cmd.seconds,
+            environment: ["MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1"]
+        )
+        guard result.status == 0 else { throw CLIError.failed(result.status) }
+        return result.stdout
     }
 }

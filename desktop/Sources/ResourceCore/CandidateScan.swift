@@ -22,6 +22,7 @@ public enum CandidateScan {
         public let matchedMarkers: [String]
         public let measuredBytes: Int64
         public let limitations: Set<Limitation>
+        public internal(set) var evidence: CandidateEvidence = .unknown(.incompleteMeasurement)
         public var complete: Bool { limitations.isEmpty }
     }
 
@@ -69,6 +70,7 @@ public enum CandidateScan {
               rootValues.isUbiquitousItem != true, rootValues.volumeIsLocal == true,
               let volumeRoot = rootValues.volume?.resolvingSymlinksInPath().standardizedFileURL,
               resolved.path != volumeRoot.path,
+              let rootIdentity = CandidateDirectoryIdentity(resolved),
               let volume = rootValues.volumeIdentifier as? NSObject else { throw ScanError.unsupportedDirectory }
 
         let fm = FileManager.default
@@ -76,6 +78,7 @@ public enum CandidateScan {
         var visited = 0
         var partial = false
         var items: [Item] = []
+        var identities: [String: CandidateDirectoryIdentity] = [:]
         func budget() throws -> Bool {
             try Task.checkCancellation()
             if visited >= 20_000 || ProcessInfo.processInfo.systemUptime >= deadline { partial = true; return false }
@@ -99,7 +102,8 @@ public enum CandidateScan {
             guard let v = try? candidate.resourceValues(forKeys: keys), v.isDirectory == true else { continue }
             guard v.isSymbolicLink != true, v.isPackage != true, v.isUbiquitousItem != true,
                   (v.volumeIdentifier as? NSObject) == volume,
-                  candidate.resolvingSymlinksInPath().path == candidate.path else { partial = true; continue }
+                  candidate.resolvingSymlinksInPath().path == candidate.path,
+                  let identity = CandidateDirectoryIdentity(candidate) else { partial = true; continue }
             var limitations: Set<Limitation> = []
             var bytes: Int64 = 0
             if let walker = fm.enumerator(at: candidate, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in limitations.insert(.unreadable); return true }) {
@@ -121,7 +125,31 @@ public enum CandidateScan {
             } else { limitations.insert(.unreadable) }
             if !limitations.isEmpty { partial = true }
             items.append(Item(url: candidate, category: rule.category, reason: rule.reason, matchedMarkers: markers, measuredBytes: bytes, limitations: limitations))
+            if limitations.isEmpty { identities[candidate.path] = identity }
         }
+
+        func unchanged(_ item: Item) -> Bool {
+            guard let identity = identities[item.id] else { return false }
+            return CandidateDirectoryIdentity(resolved) == rootIdentity && CandidateDirectoryIdentity(item.url) == identity
+        }
+        let git = try await CandidateEvidenceProbe.gitTracking(
+            at: resolved, candidates: items.filter(unchanged).map(\.url), deadline: deadline
+        )
+        for index in items.indices where items[index].complete {
+            try Task.checkCancellation()
+            let item = items[index]
+            guard unchanged(item), let tracking = git[item.id] else {
+                items[index].evidence = .unknown(.changed)
+                continue
+            }
+            let handles = try await CandidateEvidenceProbe.openHandles(at: item.url, deadline: deadline)
+            items[index].evidence = CandidateEvidence(openHandles: handles, gitTracking: tracking)
+        }
+        // A replacement must not inherit another directory's measurement or evidence.
+        for index in items.indices where items[index].complete && !unchanged(items[index]) {
+            items[index].evidence = .unknown(.changed)
+        }
+        try Task.checkCancellation()
         return Report(items: items, complete: !partial)
     }
 }

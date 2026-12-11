@@ -31,15 +31,17 @@ public struct CandidateReview: Sendable {
     }
 
     public func risk(for item: CandidateScan.Item) -> Risk {
-        if !item.complete { return .protected }
+        if !item.complete || item.evidence.requiresRetention { return .protected }
         if item.category == .testCache && report.complete { return .recommended }
         return .manual
     }
 
     public func retentionNote(for item: CandidateScan.Item) -> String {
         switch risk(for: item) {
-        case .protected: return "范围或占用未能完整核实；本次只展示，不加入待审查清单。"
-        case .recommended: return "已识别为测试或检查缓存，扫描未发现需跳过的内容。未检查运行中的进程或版本控制；这不是删除建议。"
+        case .protected:
+            if !item.complete { return "范围或占用未能完整核实；本次只展示，不加入待审查清单。" }
+            return item.evidence.retentionReasons.joined(separator: "；") + "。可在条件变化后刷新；本次不加入待审查清单。"
+        case .recommended: return "已识别为测试或检查缓存，可以优先核对识别依据和本次证据。"
         case .manual:
             if !report.complete { return "本次报告不完整，不能自动推荐；可手动加入审查清单，不代表可以删除。" }
             return item.category == .dependencies ? "依赖可能仍在使用，重新安装可能需要网络或私有源。" : "构建目录可能仍在使用，重建依赖项目当前配置。"

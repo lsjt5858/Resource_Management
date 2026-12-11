@@ -233,6 +233,7 @@ import Testing
     private func item(_ name: String, _ category: CandidateScan.Category,
                       limitations: Set<CandidateScan.Limitation> = []) -> CandidateScan.Item {
         CandidateScan.Item(url: URL(fileURLWithPath: "/fixture/" + name), category: category,
-                           reason: "fixture", matchedMarkers: ["fixture"], measuredBytes: 4096, limitations: limitations)
+                           reason: "fixture", matchedMarkers: ["fixture"], measuredBytes: 4096, limitations: limitations,
+                           evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
     }
 }

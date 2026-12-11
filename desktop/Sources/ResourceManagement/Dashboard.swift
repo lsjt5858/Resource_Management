@@ -235,7 +235,7 @@ private struct Dashboard: View {
 
     private var cleanPage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("只预览你选中的项目根目录，不扫描全盘。按项目标记识别依赖、构建产物和测试缓存；不判断可安全删除，也不会删除文件。")
+            Text("只预览你选中的项目根目录。按项目标记识别候选项，并检查可见进程的打开项和 Git 索引；这些结果不能用来判断能否安全删除。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 if let candidateRoot { Text(candidateRoot.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }

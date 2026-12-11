@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ResourceCore
@@ -64,6 +65,18 @@ private func script(_ body: String, at url: URL) throws {
     #expect(FileManager.default.fileExists(atPath: start.path))
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
+}
+
+@Test func readCommandDoesNotInheritUnrelatedDescriptors() async throws {
+    let fd = fcntl(STDIN_FILENO, F_DUPFD, 50)
+    try #require(fd >= 50)
+    defer { close(fd) }
+    let result = try await BoundedReadCommand.run(
+        URL(fileURLWithPath: "/bin/sh"),
+        arguments: ["-c", #"test ! -e "/dev/fd/$1""#, "descriptor-fixture", String(fd)],
+        timeout: 2
+    )
+    #expect(result.status == 0)
 }
 
 @Test func liveBackendsWhenRequested() async throws {

@@ -5,7 +5,8 @@ import Testing
 private func item(_ name: String, _ category: CandidateScan.Category, _ bytes: Int64 = 4096,
                   limitations: Set<CandidateScan.Limitation> = []) -> CandidateScan.Item {
     CandidateScan.Item(url: URL(fileURLWithPath: "/fixture/" + name), category: category,
-                       reason: "fixture", matchedMarkers: ["fixture"], measuredBytes: bytes, limitations: limitations)
+                       reason: "fixture", matchedMarkers: ["fixture"], measuredBytes: bytes, limitations: limitations,
+                       evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
 }
 
 @Test func reviewPresetsAndSingleSelectionRespectIncompleteItems() {

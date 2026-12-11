@@ -52,7 +52,7 @@ struct CandidateReviewView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button("推荐审查") { session.review.apply(.recommended) }
-                    .help("只选择本次完整扫描中识别到的测试或检查缓存")
+                    .help("只选择本次完整扫描中未触发保留条件的测试或检查缓存")
                 Button("全选可审查项") { session.review.apply(.all) }
                 Button("取消全选") { session.review.apply(.none) }
                     .disabled(review.selected.isEmpty)
@@ -82,7 +82,7 @@ struct CandidateReviewView: View {
                     }
                 }
             }.listStyle(.inset)
-            Text("首次扫描或重新扫描后不默认勾选；未检查运行中的进程或版本控制。占用估算不是可释放空间。")
+            Text("占用只检查本次可见的当前用户进程；Git 跟踪以本次索引为准。刷新后需重新勾选，估算占用不代表可释放空间。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -107,10 +107,15 @@ struct CandidateReviewView: View {
                 Text("识别依据：\(detail.reason)")
                 Text("检测到：\(detail.matchedMarkers.joined(separator: "、"))")
                 Text("测量：\(size(detail))")
+                Text("进程占用：\(detail.evidence.openHandles.description)")
+                Text("Git 跟踪：\(detail.evidence.gitTracking.description)")
                 ForEach(CandidateScan.Limitation.allCases.filter { detail.limitations.contains($0) }, id: \.self) { limit in
                     Label(limit.rawValue, systemImage: "exclamationmark.circle")
                 }
-                Text(review.retentionNote(for: detail)).foregroundStyle(.secondary)
+                Text(detail.complete && review.risk(for: detail) == .protected
+                     ? "本次不加入待审查清单。条件变化后可刷新。"
+                     : review.retentionNote(for: detail))
+                    .foregroundStyle(.secondary)
                 HStack { Spacer(); Button("关闭") { details = nil }.keyboardShortcut(.defaultAction) }
             }.padding(24).frame(minWidth: 430, idealWidth: 530)
         }
@@ -147,6 +152,7 @@ struct CandidateReviewView: View {
                 Text(item.url.path).font(.caption).lineLimit(2).textSelection(.enabled)
                 Text(risk.rawValue).font(.caption)
                     .foregroundStyle(risk == .protected ? Color.orange : Color.secondary)
+                    .help(review.retentionNote(for: item))
             }
             Spacer()
             Text(size(item)).monospacedDigit()
@@ -181,6 +187,8 @@ private struct CandidateReviewSummaryView: View {
                     Text(item.url.lastPathComponent).font(.headline)
                     Text(item.url.path).textSelection(.enabled)
                     Text("\(review.risk(for: item).rawValue) · \(size(item))").font(.caption).foregroundStyle(.secondary)
+                    Text("\(item.evidence.openHandles.description)；\(item.evidence.gitTracking.description)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack {

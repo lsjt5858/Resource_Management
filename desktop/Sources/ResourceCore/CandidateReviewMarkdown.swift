@@ -13,6 +13,8 @@ public extension CandidateReview {
                 估算占用：\(item.measuredBytes) 字节
                 识别规则：\(Self.markdownField(item.reason))
                 命中的项目标记：[\(markers)]
+                进程占用：\(Self.markdownField(item.evidence.openHandles.description))
+                Git 跟踪：\(Self.markdownField(item.evidence.gitTracking.description))
                 """
         }
         guard !entries.isEmpty else { return nil }
