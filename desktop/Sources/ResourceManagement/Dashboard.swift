@@ -31,6 +31,18 @@ private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelega
     }
 }
 
+struct DiskReportPresentation {
+    var report: DiskReport? {
+        didSet { invalidateTreemapActions() }
+    }
+    private(set) var treemapRevision = UUID()
+
+    init(report: DiskReport? = nil) { self.report = report }
+
+    // Refresh and cancellation may leave the same report visible.
+    mutating func invalidateTreemapActions() { treemapRevision = UUID() }
+}
+
 /// Main window owned by the dashboard side. Navigation routes are declared in
 /// `ResourceCore.DesktopPage`; auxiliary surfaces are hosted through
 /// `AuxiliaryPage` provided by the counterpart module.
@@ -56,7 +68,7 @@ struct Dashboard: View {
 
     // Preserved read-only read state.
     @State private var snapshot: Snapshot?
-    @State private var report: DiskReport?
+    @State private var diskPresentation = DiskReportPresentation()
     @State private var apps: [InstalledApp]?
     @State private var directory: URL?
     @State private var showingPicker = false
@@ -111,7 +123,7 @@ struct Dashboard: View {
         if preview {
             _snapshot = State(initialValue: (previewSnapshot ?? PreviewSample.snapshot()))
             _apps = State(initialValue: PreviewSample.applications(includeUnknownCapacity: previewSizeFilter != nil))
-            _report = State(initialValue: previewDisk)
+            _diskPresentation = State(initialValue: DiskReportPresentation(report: previewDisk))
         }
     }
 
@@ -319,7 +331,7 @@ struct Dashboard: View {
         DashboardDiskPage(
             preview: preview,
             busy: busy,
-            report: report,
+            report: diskPresentation.report,
             directory: directory,
             onChooseDirectory: { showingPicker = true },
             onRefresh: refresh,
@@ -328,7 +340,8 @@ struct Dashboard: View {
             onReveal: reveal,
             showLargeFiles: $showLargeFiles,
             previewShowDistribution: previewShowDistribution,
-            previewShowTreemap: previewShowTreemap
+            previewShowTreemap: previewShowTreemap,
+            currentTreemapRevision: { visible == .disk ? diskPresentation.treemapRevision : nil }
         )
     }
 
@@ -375,11 +388,14 @@ struct Dashboard: View {
     }
 
     private func pick(_ url: URL) {
-        report = nil; directory = url; refresh()
+        diskPresentation.report = nil; directory = url; refresh()
     }
 
     private func stop() {
         generation = UUID()
+        if diskPresentation.report != nil {
+            diskPresentation.invalidateTreemapActions()
+        }
         job?.cancel()
         job = nil
         candidateScanRevision = nil
@@ -437,7 +453,7 @@ struct Dashboard: View {
                     if generation == ticket { snapshot = result }
                 case .disk:
                     guard let url else { return }; let result = try await cli.analyze(url)
-                    if generation == ticket { report = result }
+                    if generation == ticket { diskPresentation.report = result }
                 case .apps:
                     let result = try await cli.applications()
                     if generation == ticket {

@@ -15,6 +15,8 @@ struct DashboardDiskPage: View {
     let onStop: () -> Void
     let onPick: (URL) -> Void
     let onReveal: (String, DiskReport) -> Void
+    private let renderedTreemapRevision: UUID?
+    private let currentTreemapRevision: (() -> UUID?)?
 
     @Binding var showLargeFiles: Bool
 
@@ -63,7 +65,8 @@ struct DashboardDiskPage: View {
          onReveal: @escaping (String, DiskReport) -> Void,
          showLargeFiles: Binding<Bool>,
          previewShowDistribution: Bool = false,
-         previewShowTreemap: Bool = false) {
+         previewShowTreemap: Bool = false,
+         currentTreemapRevision: (() -> UUID?)? = nil) {
         self.preview = preview
         self.busy = busy
         self.report = report
@@ -73,6 +76,8 @@ struct DashboardDiskPage: View {
         self.onStop = onStop
         self.onPick = onPick
         self.onReveal = onReveal
+        self.renderedTreemapRevision = currentTreemapRevision?()
+        self.currentTreemapRevision = currentTreemapRevision
         self._showLargeFiles = showLargeFiles
         self.previewShowDistribution = previewShowDistribution
         self.previewShowTreemap = previewShowTreemap
@@ -345,8 +350,9 @@ struct DashboardDiskPage: View {
         return resolved
     }
 
-    private func treemapPick(_ tile: DiskTreemap.Tile, report: DiskReport) {
-        guard let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
+    func treemapPick(_ tile: DiskTreemap.Tile, report: DiskReport) {
+        guard let renderedTreemapRevision, renderedTreemapRevision == currentTreemapRevision?(),
+              let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
         onPick(url)
     }
 

@@ -608,18 +608,16 @@ func uint64AbsDiff(a, b uint64) uint64 {
 }
 
 func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
+	// gopsutil aggregates by BSD name and can coerce missing counters to
+	// zero. Keep that separate from the checked registry observation.
 	counters, err := disk.IOCounters()
-	// Full collection samples CPU before asking for disk counters. Timestamp
-	// the actual read for the trusted interval, independently of the snapshot.
-	return c.recordDiskIO(now, time.Now(), counters, err)
+	result := c.recordDiskIO(now, counters, err)
+	result.sample = c.collectDiskIOSample()
+	return result
 }
 
-func (c *Collector) recordDiskIO(now, sampledAt time.Time, counters map[string]disk.IOCountersStat, err error) DiskIOStatus {
+func (c *Collector) recordDiskIO(now time.Time, counters map[string]disk.IOCountersStat, err error) DiskIOStatus {
 	var result DiskIOStatus
-	if runtime.GOOS == "darwin" {
-		result.sample = c.diskIOSampler.observe(sampledAt, counters, err)
-	}
-
 	// Keep the published rates, clock, and baseline rules for existing callers.
 	if err != nil || len(counters) == 0 {
 		return result
@@ -671,7 +669,9 @@ const (
 	diskIOInvalidInterval
 )
 
-const diskIOSourceGopsutil = "gopsutil"
+const diskIOSourceIOKit = "iokit"
+
+var errDarwinDiskIOStatsMissing = errors.New("missing IOKit disk statistics")
 
 type diskIOSample struct {
 	state     diskIOSampleState
@@ -682,26 +682,30 @@ type diskIOSample struct {
 	writeRate float64
 }
 
+// A counter pair is recorded only after both properties have been validated.
+type diskIOCounter struct {
+	readBytes  uint64
+	writeBytes uint64
+}
+
 type diskIOSampler struct {
-	previous map[string]disk.IOCountersStat
+	previous map[uint64]diskIOCounter // Registry IDs of the statistics owners.
 	lastAt   time.Time
 }
 
-func (s *diskIOSampler) observe(at time.Time, counters map[string]disk.IOCountersStat, err error) diskIOSample {
-	result := diskIOSample{source: diskIOSourceGopsutil, sampledAt: at}
-	if err != nil {
-		*s = diskIOSampler{}
-		result.state = diskIOFailed
-		return result
-	}
-	if !hasDarwinDiskIOCounters(counters) {
+func (s *diskIOSampler) observe(at time.Time, counters map[uint64]diskIOCounter, err error) diskIOSample {
+	result := diskIOSample{source: diskIOSourceIOKit, sampledAt: at}
+	if err != nil || len(counters) == 0 {
 		*s = diskIOSampler{}
 		result.state = diskIOMissing
+		if err != nil && !errors.Is(err, errDarwinDiskIOStatsMissing) {
+			result.state = diskIOFailed
+		}
 		return result
 	}
 
 	previous, lastAt := s.previous, s.lastAt
-	// IOCounters owns a new map per read. A complete but incompatible
+	// The source returns a new map per read. A complete but incompatible
 	// observation becomes the next baseline; no deltas cross the change.
 	s.previous, s.lastAt = counters, at
 	if previous == nil {
@@ -722,18 +726,18 @@ func (s *diskIOSampler) observe(at time.Time, counters map[string]disk.IOCounter
 
 	var read, write float64
 	var reset bool
-	for name, before := range previous {
-		after, ok := counters[name]
+	for id, before := range previous {
+		after, ok := counters[id]
 		if !ok {
 			result.state = diskIODevicesChanged
 			return result
 		}
-		if after.ReadBytes < before.ReadBytes || after.WriteBytes < before.WriteBytes {
+		if after.readBytes < before.readBytes || after.writeBytes < before.writeBytes {
 			reset = true
 			continue
 		}
-		read += float64(after.ReadBytes - before.ReadBytes)
-		write += float64(after.WriteBytes - before.WriteBytes)
+		read += float64(after.readBytes - before.readBytes)
+		write += float64(after.writeBytes - before.writeBytes)
 	}
 	if reset {
 		result.state = diskIOCountersReset
@@ -744,18 +748,6 @@ func (s *diskIOSampler) observe(at time.Time, counters map[string]disk.IOCounter
 	result.readRate = read / (1 << 20) / elapsed.Seconds()
 	result.writeRate = write / (1 << 20) / elapsed.Seconds()
 	return result
-}
-
-func hasDarwinDiskIOCounters(counters map[string]disk.IOCountersStat) bool {
-	for name, v := range counters {
-		// Darwin gopsutil returns zero for missing byte keys. A cumulative
-		// zero cannot prove availability; a zero delta from two known
-		// cumulative readings can still prove an idle interval.
-		if name == "" || v.ReadBytes == 0 || v.WriteBytes == 0 {
-			return false
-		}
-	}
-	return len(counters) != 0
 }
 
 func counterDelta(current, previous uint64) uint64 {

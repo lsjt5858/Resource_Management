@@ -72,9 +72,26 @@ enum BoundedReadCommand {
         }
         while true {
             try Task.checkCancellation()
-            let result = waitpid(pid, &status, WNOHANG)
-            if result == pid { reaped = true; break }
-            if result < 0 && errno != EINTR { throw CLIError.failed(errno) }
+            var event = siginfo_t()
+            let result = waitid(P_PID, id_t(pid), &event, WEXITED | WNOHANG | WNOWAIT)
+            if result < 0 {
+                let error = errno
+                if error == ECHILD { reaped = true }
+                if error != EINTR { throw CLIError.failed(error) }
+            } else if event.si_pid == pid {
+                // A successful leader can still leave workers in its group.
+                // Keep its PID reserved until the last group signal is sent.
+                _ = kill(-pid, SIGKILL)
+                var waited: pid_t
+                repeat { waited = waitpid(pid, &status, 0) } while waited == -1 && errno == EINTR
+                if waited != pid {
+                    let error = errno
+                    if error == ECHILD { reaped = true }
+                    throw CLIError.failed(error)
+                }
+                reaped = true
+                break
+            }
             try checkOutputSize()
             let remaining = deadline - clock.systemUptime
             guard remaining > 0 else { throw CLIError.timeout }

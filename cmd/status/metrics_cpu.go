@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +18,23 @@ const (
 	cpuSampleInterval = 100 * time.Millisecond
 )
 
+// cpuUsageSource describes the evidence for Usage, independent of topology
+// and whether PerCore is estimated.
+type cpuUsageSource uint8
+
+const (
+	cpuUsageUnavailable cpuUsageSource = iota
+	cpuUsageNative
+	cpuUsagePS
+)
+
+type cpuProbes struct {
+	counts  func(bool) (int, error)
+	percent func(time.Duration, bool) ([]float64, error)
+	times   func(bool) ([]cpu.TimesStat, error)
+	loadAvg func() (*load.AvgStat, error)
+}
+
 func collectCPU() (CPUStatus, error) {
 	return collectCPUWithOptions(true)
 }
@@ -26,12 +44,22 @@ func collectCPUFast() (CPUStatus, error) {
 }
 
 func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
-	counts, countsErr := cpu.Counts(false)
+	return collectCPUFromProbes(includeSlowFallbacks, cpuProbes{
+		counts: cpu.Counts, percent: cpu.Percent, times: cpu.Times, loadAvg: load.Avg,
+	})
+}
+
+func collectCPUFromProbes(includeSlowFallbacks bool, probes cpuProbes) (CPUStatus, error) {
+	counts, countsErr := probes.counts(false)
 	if countsErr != nil || counts == 0 {
 		counts = runtime.NumCPU()
 	}
 
-	logical, logicalErr := cpu.Counts(true)
+	logical, logicalErr := probes.counts(true)
+	expectedCores := 0
+	if logicalErr == nil && logical > 0 {
+		expectedCores = logical
+	}
 	if logicalErr != nil || logical == 0 {
 		logical = runtime.NumCPU()
 	}
@@ -42,6 +70,7 @@ func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
 	var percents []float64
 	var err error
 	var totalPercent float64
+	var nativeUsable bool
 	sampled := false
 	if includeSlowFallbacks {
 		// Explicit two-snapshot sampling on the full refresh path. On Apple
@@ -51,13 +80,15 @@ func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
 		// each core's denominator at the wall-clock window, which counts the
 		// missing parked time as idle; on Intel the ticks already cover the
 		// window and the result is unchanged.
-		warmUpCPU()
-		percents, totalPercent, err = sampleCPUPercents(cpuSampleInterval)
+		_, _ = probes.percent(0, true) // Warm the cached interval used by the fast path.
+		percents, totalPercent, nativeUsable, err = sampleCPUPercents(cpuSampleInterval, probes.times)
 		sampled = err == nil && len(percents) > 0
 	}
 	if !sampled {
-		percents, err = cpu.Percent(0, true)
+		percents, err = probes.percent(0, true)
+		nativeUsable = err == nil
 	}
+	usageSource := cpuUsageUnavailable
 	perCoreEstimated := false
 	if !sampled && (err != nil || len(percents) == 0) {
 		if !includeSlowFallbacks {
@@ -66,7 +97,7 @@ func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
 			percents = make([]float64, logical)
 			perCoreEstimated = true
 		} else {
-			fallbackUsage, fallbackPerCore, fallbackErr := fallbackCPUUtilization(logical)
+			fallbackUsage, fallbackPerCore, fallbackUsable, fallbackErr := fallbackCPUUtilization(logical)
 			if fallbackErr != nil {
 				if err != nil {
 					return CPUStatus{}, err
@@ -76,15 +107,23 @@ func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
 			totalPercent = fallbackUsage
 			percents = fallbackPerCore
 			perCoreEstimated = true
+			if fallbackUsable {
+				usageSource = cpuUsagePS
+			}
 		}
-	} else if !sampled {
-		for _, v := range percents {
-			totalPercent += v
+	} else {
+		if !sampled {
+			for _, v := range percents {
+				totalPercent += v
+			}
+			totalPercent /= float64(len(percents))
 		}
-		totalPercent /= float64(len(percents))
+		if nativeUsable && validNativeCPUUsage(percents, totalPercent, expectedCores) {
+			usageSource = cpuUsageNative
+		}
 	}
 
-	loadStats, loadErr := load.Avg()
+	loadStats, loadErr := probes.loadAvg()
 	var loadAvg load.AvgStat
 	if loadStats != nil {
 		loadAvg = *loadStats
@@ -112,7 +151,20 @@ func collectCPUWithOptions(includeSlowFallbacks bool) (CPUStatus, error) {
 		LogicalCPU:       logical,
 		PCoreCount:       pCores,
 		ECoreCount:       eCores,
+		usageSource:      usageSource,
 	}, nil
+}
+
+func validNativeCPUUsage(percents []float64, total float64, expectedCores int) bool {
+	if expectedCores > 0 && len(percents) != expectedCores {
+		return false
+	}
+	for _, p := range percents {
+		if !(p >= 0 && p <= 100) {
+			return false
+		}
+	}
+	return total >= 0 && total <= 100
 }
 
 func isZeroLoad(avg load.AvgStat) bool {
@@ -237,7 +289,7 @@ func fallbackLoadAvgFromUptime() (load.AvgStat, error) {
 	}, nil
 }
 
-func fallbackCPUUtilization(logical int) (float64, []float64, error) {
+func fallbackCPUUtilization(logical int) (float64, []float64, bool, error) {
 	if logical <= 0 {
 		logical = runtime.NumCPU()
 	}
@@ -250,12 +302,13 @@ func fallbackCPUUtilization(logical int) (float64, []float64, error) {
 
 	out, err := runCmd(ctx, "ps", "-Aceo", "pcpu")
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	total := 0.0
 	lineIndex := 0
+	hasReading, usable := false, true
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -268,13 +321,21 @@ func fallbackCPUUtilization(logical int) (float64, []float64, error) {
 
 		val, parseErr := strconv.ParseFloat(line, 64)
 		if parseErr != nil {
+			usable = false
 			continue
 		}
 		total += val
+		hasReading = true
+		if !(val >= 0) || math.IsInf(val, 0) {
+			usable = false
+		}
 	}
 	if scanErr := scanner.Err(); scanErr != nil {
-		return 0, nil, scanErr
+		return 0, nil, false, scanErr
 	}
+	// Establish evidence before the legacy clamp can turn an invalid total
+	// into a plausible value. A finite process total may exceed 100% per CPU.
+	usable = usable && hasReading && !math.IsInf(total, 0)
 
 	maxTotal := float64(logical * 100)
 	if total < 0 {
@@ -288,27 +349,39 @@ func fallbackCPUUtilization(logical int) (float64, []float64, error) {
 	for i := range perCore {
 		perCore[i] = avg
 	}
-	return avg, perCore, nil
-}
-
-func warmUpCPU() {
-	cpu.Percent(0, true) //nolint:errcheck
+	return avg, perCore, usable, nil
 }
 
 // sampleCPUPercents measures per-core and total CPU usage over one wall-clock
-// window using two cpu.Times snapshots.
-func sampleCPUPercents(interval time.Duration) ([]float64, float64, error) {
-	before, err := cpu.Times(true)
+// window using two cpu.Times snapshots. The evidence rejects counter resets
+// even when the existing calculation clamps them to plausible percentages.
+func sampleCPUPercents(interval time.Duration, readTimes func(bool) ([]cpu.TimesStat, error)) ([]float64, float64, bool, error) {
+	before, err := readTimes(true)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	start := time.Now()
 	time.Sleep(interval)
-	after, err := cpu.Times(true)
+	after, err := readTimes(true)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	return perCoreUsageFromTimes(before, after, time.Since(start).Seconds())
+	percents, total, err := perCoreUsageFromTimes(before, after, time.Since(start).Seconds())
+	if err != nil {
+		return nil, 0, false, err
+	}
+	for i := range before {
+		if before[i].CPU != after[i].CPU ||
+			!validCPUCounterDelta(cpuBusyTime(before[i]), cpuBusyTime(after[i])) ||
+			!validCPUCounterDelta(before[i].Idle, after[i].Idle) {
+			return percents, total, false, nil
+		}
+	}
+	return percents, total, true, nil
+}
+
+func validCPUCounterDelta(before, after float64) bool {
+	return before >= 0 && after >= before && !math.IsInf(after, 1)
 }
 
 // perCoreUsageFromTimes converts two per-core cpu.Times snapshots into per-core

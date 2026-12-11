@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/ebitengine/purego"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 )
@@ -18,23 +21,59 @@ func diskIOFixture(name string, read, write uint64) map[string]disk.IOCountersSt
 	}
 }
 
+func diskIORegistryFixture(id, read, write uint64) map[uint64]diskIOCounter {
+	return map[uint64]diskIOCounter{id: {readBytes: read << 20, writeBytes: write << 20}}
+}
+
+func TestDiskIOSampleAcceptsPresentZero(t *testing.T) {
+	var sampler diskIOSampler
+	start := time.Unix(100, 0)
+	zero := diskIORegistryFixture(10, 0, 0)
+	if s := sampler.observe(start, zero, nil); s.state != diskIOWarmup {
+		t.Fatalf("present zero = state %v, want warmup", s.state)
+	}
+	next := start.Add(time.Second)
+	if s := sampler.observe(next, zero, nil); s.state != diskIOReady || s.readRate != 0 || s.writeRate != 0 {
+		t.Fatal("two present zero observations must establish an idle interval")
+	}
+}
+
+func TestDiskIOSampleReusedBSDNameIsNewDevice(t *testing.T) {
+	var c Collector
+	start := time.Unix(100, 0)
+	c.recordDiskIO(start, diskIOFixture("disk0", 1, 1), nil)
+	c.diskIOSampler.observe(start, diskIORegistryFixture(10, 1, 1), nil)
+	next := start.Add(time.Second)
+	legacy := c.recordDiskIO(next, diskIOFixture("disk0", 4, 5), nil)
+	replacement := diskIORegistryFixture(11, 4, 5)
+	if s := c.diskIOSampler.observe(next, replacement, nil); s.state != diskIODevicesChanged || s.interval != 0 || s.readRate != 0 || s.writeRate != 0 {
+		t.Fatalf("reused name = %+v, want devices changed without a rate", s)
+	}
+	if legacy.ReadRate != 3 || legacy.WriteRate != 4 {
+		t.Fatalf("legacy rates = %v/%v, want the original aggregate delta", legacy.ReadRate, legacy.WriteRate)
+	}
+	if s := c.diskIOSampler.observe(next.Add(time.Second), diskIORegistryFixture(11, 6, 8), nil); s.state != diskIOReady || s.readRate != 2 || s.writeRate != 3 {
+		t.Fatalf("replacement growth = %+v, want the delta from the new baseline", s)
+	}
+}
+
 func TestDiskIOSampleUsesCounterTimeAndDistinguishesIdle(t *testing.T) {
 	var c Collector
 	start := time.Unix(100, 0)
-	initial := diskIOFixture("disk0", 30, 20)
-	first := c.recordDiskIO(start, start, initial, nil)
-	if first.sample.state != diskIOWarmup || first.sample.source != diskIOSourceGopsutil {
-		t.Fatalf("first sample = %+v, want warmup from gopsutil", first.sample)
+	initial := diskIORegistryFixture(10, 30, 20)
+	c.recordDiskIO(start, diskIOFixture("disk0", 30, 20), nil)
+	if s := c.diskIOSampler.observe(start, initial, nil); s.state != diskIOWarmup || s.source != diskIOSourceIOKit {
+		t.Fatalf("first sample = %+v, want warmup from IOKit", s)
 	}
 	idleAt := start.Add(250 * time.Millisecond)
-	idle := c.recordDiskIO(start.Add(time.Second), idleAt, initial, nil)
-	if s := idle.sample; s.state != diskIOReady || !s.sampledAt.Equal(idleAt) || s.interval != 250*time.Millisecond || s.readRate != 0 || s.writeRate != 0 {
+	c.recordDiskIO(start.Add(time.Second), diskIOFixture("disk0", 30, 20), nil)
+	if s := c.diskIOSampler.observe(idleAt, initial, nil); s.state != diskIOReady || !s.sampledAt.Equal(idleAt) || s.interval != 250*time.Millisecond || s.readRate != 0 || s.writeRate != 0 {
 		t.Fatalf("idle sample = %+v, want verified zero rates over 250ms", s)
 	}
-	active := c.recordDiskIO(start.Add(2*time.Second), idleAt.Add(500*time.Millisecond), diskIOFixture("disk0", 32, 23), nil)
-	if s := active.sample; s.state != diskIOReady || s.interval != 500*time.Millisecond || s.readRate != 4 || s.writeRate != 6 {
+	if s := c.diskIOSampler.observe(idleAt.Add(500*time.Millisecond), diskIORegistryFixture(10, 32, 23), nil); s.state != diskIOReady || s.interval != 500*time.Millisecond || s.readRate != 4 || s.writeRate != 6 {
 		t.Fatalf("active sample = %+v, want 4/6 MiB/s over 500ms", s)
 	}
+	active := c.recordDiskIO(start.Add(2*time.Second), diskIOFixture("disk0", 32, 23), nil)
 	if active.ReadRate != 2 || active.WriteRate != 3 {
 		t.Fatalf("legacy rates = %v/%v, want 2/3 MiB/s over its original clock", active.ReadRate, active.WriteRate)
 	}
@@ -42,39 +81,32 @@ func TestDiskIOSampleUsesCounterTimeAndDistinguishesIdle(t *testing.T) {
 
 func TestDiskIOSampleRebasesAfterDiscontinuity(t *testing.T) {
 	start := time.Unix(100, 0)
-	baseline := diskIOFixture("disk0", 30, 20)
-	baseline["disk1"] = disk.IOCountersStat{Name: "disk1", ReadBytes: 30 << 20, WriteBytes: 10 << 20}
-	added := diskIOFixture("disk0", 31, 21)
-	added["disk1"] = baseline["disk1"]
-	added["disk2"] = disk.IOCountersStat{Name: "disk2", ReadBytes: 500 << 20, WriteBytes: 200 << 20}
-	replaced := diskIOFixture("disk0", 31, 21)
-	replaced["disk2"] = added["disk2"]
-	reset := diskIOFixture("disk0", 3, 2)
-	reset["disk1"] = disk.IOCountersStat{Name: "disk1", ReadBytes: 90 << 20, WriteBytes: 50 << 20}
+	baseline := diskIORegistryFixture(10, 30, 20)
+	baseline[11] = diskIOCounter{readBytes: 30 << 20, writeBytes: 10 << 20}
+	added := diskIORegistryFixture(10, 31, 21)
+	added[11] = baseline[11]
+	added[12] = diskIOCounter{readBytes: 500 << 20, writeBytes: 200 << 20}
+	reset := diskIORegistryFixture(10, 0, 20)
+	reset[11] = diskIOCounter{readBytes: 90 << 20, writeBytes: 50 << 20}
 
 	for _, tt := range []struct {
 		name     string
-		counters map[string]disk.IOCountersStat
+		counters map[uint64]diskIOCounter
 		state    diskIOSampleState
 	}{
 		{"added", added, diskIODevicesChanged},
-		{"removed", diskIOFixture("disk0", 31, 21), diskIODevicesChanged},
-		{"replaced", replaced, diskIODevicesChanged},
-		{"reset masked by another device", reset, diskIOCountersReset},
+		{"removed", diskIORegistryFixture(10, 31, 21), diskIODevicesChanged},
+		{"reset to zero masked by another device", reset, diskIOCountersReset},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var c Collector
-			c.recordDiskIO(start, start, baseline, nil)
+			var sampler diskIOSampler
+			sampler.observe(start, baseline, nil)
 			second := start.Add(time.Second)
-			change := c.recordDiskIO(second, second, tt.counters, nil)
-			if s := change.sample; s.state != tt.state || s.interval != 0 || s.readRate != 0 || s.writeRate != 0 {
+			if s := sampler.observe(second, tt.counters, nil); s.state != tt.state || s.interval != 0 || s.readRate != 0 || s.writeRate != 0 {
 				t.Fatalf("discontinuity = %+v, want state %v without a rate", s, tt.state)
 			}
-			if tt.state == diskIOCountersReset && (change.ReadRate != 33 || change.WriteRate != 22) {
-				t.Fatalf("legacy aggregate changed: got %v/%v, want 33/22", change.ReadRate, change.WriteRate)
-			}
 			third := second.Add(time.Second)
-			if s := c.recordDiskIO(third, third, tt.counters, nil).sample; s.state != diskIOReady || s.readRate != 0 || s.writeRate != 0 {
+			if s := sampler.observe(third, tt.counters, nil); s.state != diskIOReady || s.readRate != 0 || s.writeRate != 0 {
 				t.Fatalf("sample after rebase = %+v, want verified zero rates", s)
 			}
 		})
@@ -83,40 +115,32 @@ func TestDiskIOSampleRebasesAfterDiscontinuity(t *testing.T) {
 
 func TestDiskIOSampleRequiresTwoUsableObservationsAfterGap(t *testing.T) {
 	start := time.Unix(100, 0)
-	initial := diskIOFixture("disk0", 12, 8)
+	initial := diskIORegistryFixture(10, 12, 8)
 	for _, tt := range []struct {
 		name     string
-		counters map[string]disk.IOCountersStat
+		counters map[uint64]diskIOCounter
 		err      error
 		at       time.Time
 		state    diskIOSampleState
 	}{
 		{"empty map", nil, nil, start.Add(time.Second), diskIOMissing},
+		{"missing property", nil, errDarwinDiskIOStatsMissing, start.Add(time.Second), diskIOMissing},
 		{"error even with counters", initial, errors.New("probe failed"), start.Add(time.Second), diskIOFailed},
-		{"zero cumulative counter lacks evidence", diskIOFixture("disk0", 12, 0), nil, start.Add(time.Second), diskIOMissing},
-		{"empty device identity", diskIOFixture("", 12, 8), nil, start.Add(time.Second), diskIOMissing},
 		{"same observation time", initial, nil, start, diskIOInvalidInterval},
 		{"backwards observation time", initial, nil, start.Add(-time.Second), diskIOInvalidInterval},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var c Collector
-			c.recordDiskIO(start, start, initial, nil)
-			gap := c.recordDiskIO(start.Add(time.Second), tt.at, tt.counters, tt.err)
-			if s := gap.sample; s.state != tt.state || s.interval != 0 {
+			var sampler diskIOSampler
+			sampler.observe(start, initial, nil)
+			if s := sampler.observe(tt.at, tt.counters, tt.err); s.state != tt.state || s.interval != 0 {
 				t.Fatalf("gap sample = %+v, want state %v without an interval", s, tt.state)
 			}
 			recoveryAt := start.Add(2 * time.Second)
-			recovery := c.recordDiskIO(recoveryAt, recoveryAt, diskIOFixture("disk0", 18, 12), nil)
-			if recovery.sample.state != diskIOWarmup {
-				t.Fatalf("first sample after gap = %+v, want new baseline", recovery.sample)
-			}
-			if tt.err != nil || len(tt.counters) == 0 {
-				if gap.ReadRate != 0 || gap.WriteRate != 0 || recovery.ReadRate != 3 || recovery.WriteRate != 2 {
-					t.Fatal("legacy rates must still bridge a failed or empty observation")
-				}
+			if s := sampler.observe(recoveryAt, diskIORegistryFixture(10, 18, 12), nil); s.state != diskIOWarmup {
+				t.Fatalf("first sample after gap = %+v, want new baseline", s)
 			}
 			next := recoveryAt.Add(2 * time.Second)
-			if s := c.recordDiskIO(next, next, diskIOFixture("disk0", 22, 18), nil).sample; s.state != diskIOReady || s.readRate != 2 || s.writeRate != 3 {
+			if s := sampler.observe(next, diskIORegistryFixture(10, 22, 18), nil); s.state != diskIOReady || s.readRate != 2 || s.writeRate != 3 {
 				t.Fatalf("second sample after gap = %+v, want 2/3 MiB/s", s)
 			}
 		})
@@ -127,8 +151,13 @@ func TestDiskIOSampleSurvivesSnapshotWithoutChangingJSON(t *testing.T) {
 	c := Collector{rxHistoryBuf: NewRingBuffer(1), txHistoryBuf: NewRingBuffer(1)}
 	start := time.Unix(100, 0)
 	now := start.Add(2 * time.Second)
-	c.recordDiskIO(start, start, diskIOFixture("disk0", 12, 8), nil)
-	io := c.recordDiskIO(now, start.Add(time.Second), diskIOFixture("disk0", 18, 12), nil)
+	c.recordDiskIO(start, diskIOFixture("disk0", 12, 8), nil)
+	if gap := c.recordDiskIO(start.Add(time.Second), nil, errors.New("legacy probe failed")); gap.ReadRate != 0 || gap.WriteRate != 0 {
+		t.Fatal("legacy rates must be zero on a probe failure")
+	}
+	c.diskIOSampler.observe(start, diskIORegistryFixture(10, 12, 8), nil)
+	io := c.recordDiskIO(now, diskIOFixture("disk0", 18, 12), nil)
+	io.sample = c.diskIOSampler.observe(start.Add(time.Second), diskIORegistryFixture(10, 18, 12), nil)
 	snapshot := c.snapshotFromMetrics(now, &host.InfoStat{}, collectedMetrics{
 		cpuStats: CPUStatus{LogicalCPU: 1}, diskIO: io,
 	})
@@ -155,6 +184,92 @@ func TestDiskIOSampleSurvivesSnapshotWithoutChangingJSON(t *testing.T) {
 		}
 		if len(wire.DiskIO) != 2 || wire.DiskIO["read_rate"] != 3 || wire.DiskIO["write_rate"] != 2 {
 			t.Fatalf("public disk_io = %v, want legacy fields only", wire.DiskIO)
+		}
+	}
+}
+
+func TestDiskIOSampleDecodesNativeCounterProperties(t *testing.T) {
+	api, err := loadDarwinDiskIOAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := purego.Dlopen(darwinDiskIOCoreFoundation, purego.RTLD_LAZY|purego.RTLD_LOCAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = purego.Dlclose(lib) })
+
+	var createNumber func(uintptr, int, unsafe.Pointer) uintptr
+	var createDictionary func(uintptr, int, uintptr, uintptr) uintptr
+	var setValue func(uintptr, uintptr, uintptr)
+	purego.RegisterLibFunc(&createNumber, lib, "CFNumberCreate")
+	purego.RegisterLibFunc(&createDictionary, lib, "CFDictionaryCreateMutable")
+	purego.RegisterLibFunc(&setValue, lib, "CFDictionarySetValue")
+
+	own := func(t *testing.T, ref uintptr) uintptr {
+		t.Helper()
+		if ref == 0 {
+			t.Fatal("could not create CoreFoundation fixture")
+		}
+		t.Cleanup(func() { api.cfRelease(ref) })
+		return ref
+	}
+	zero, positive, negative := int64(0), int64(1<<50), int64(-1)
+	fraction := 1.5
+	zeroRef := own(t, createNumber(0, darwinDiskIOSInt64, unsafe.Pointer(&zero)))
+	positiveRef := own(t, createNumber(0, darwinDiskIOSInt64, unsafe.Pointer(&positive)))
+	negativeRef := own(t, createNumber(0, darwinDiskIOSInt64, unsafe.Pointer(&negative)))
+	fractionRef := own(t, createNumber(0, 6 /* kCFNumberFloat64Type */, unsafe.Pointer(&fraction)))
+
+	if _, err := api.decodeCounters(api.readKey); err == nil || errors.Is(err, errDarwinDiskIOStatsMissing) {
+		t.Fatal("non-dictionary statistics must be rejected as malformed")
+	}
+	for _, tt := range []struct {
+		name        string
+		read, write uintptr
+		state       diskIOSampleState
+		want        diskIOCounter
+	}{
+		{name: "both zero", read: zeroRef, write: zeroRef, state: diskIOWarmup},
+		{name: "zero next to a large counter", read: positiveRef, write: zeroRef, state: diskIOWarmup, want: diskIOCounter{readBytes: uint64(positive)}},
+		{name: "absent read", write: zeroRef, state: diskIOMissing},
+		{name: "absent write", read: zeroRef, state: diskIOMissing},
+		{name: "not a number", read: api.readKey, write: zeroRef, state: diskIOFailed},
+		{name: "negative", read: zeroRef, write: negativeRef, state: diskIOFailed},
+		{name: "fractional", read: fractionRef, write: zeroRef, state: diskIOFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Nil callbacks use pointer equality; the decoder uses these exact CFString keys.
+			stats := own(t, createDictionary(0, 0, 0, 0))
+			if tt.read != 0 {
+				setValue(stats, api.readKey, tt.read)
+			}
+			if tt.write != 0 {
+				setValue(stats, api.writeKey, tt.write)
+			}
+			got, err := api.decodeCounters(stats)
+			var counters map[uint64]diskIOCounter
+			if err == nil {
+				counters = map[uint64]diskIOCounter{10: got}
+			}
+			var sampler diskIOSampler
+			if s := sampler.observe(time.Unix(100, 0), counters, err); s.state != tt.state || got != tt.want {
+				t.Fatalf("counter decoding = %+v, state %v, error %v; want %+v, state %v", got, s.state, err, tt.want, tt.state)
+			}
+		})
+	}
+}
+
+func TestDiskIOSampleNativeSmoke(t *testing.T) {
+	if os.Getenv("MOLE_TEST_LIVE_DISK_IO") != "1" {
+		t.Skip("set MOLE_TEST_LIVE_DISK_IO=1 to sample the local macOS storage drivers")
+	}
+	var c Collector
+	for _, want := range []diskIOSampleState{diskIOWarmup, diskIOReady} {
+		got := c.collectDiskIO(time.Now()).sample
+		if got.source != diskIOSourceIOKit || got.state != want {
+			_, err := readDarwinDiskIOCounters()
+			t.Fatalf("native disk I/O state = %v, want %v (diagnostic read: %v)", got.state, want, err)
 		}
 	}
 }

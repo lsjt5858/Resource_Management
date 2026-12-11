@@ -139,6 +139,7 @@ type CPUStatus struct {
 	LogicalCPU       int       `json:"logical_cpu"`
 	PCoreCount       int       `json:"p_core_count"` // Performance cores (Apple Silicon)
 	ECoreCount       int       `json:"e_core_count"` // Efficiency cores (Apple Silicon)
+	usageSource      cpuUsageSource
 }
 
 type GPUStatus struct {

@@ -89,6 +89,40 @@ private func script(_ body: String, at url: URL) throws {
     #expect(result.status == 0)
 }
 
+@Test func readCommandStopsItsGroupWhenTheLeaderExits() async throws {
+    let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
+    let ready = root.appendingPathComponent("worker-ready")
+    let released = root.appendingPathComponent("release-worker")
+    let escaped = root.appendingPathComponent("worker-escaped")
+    let result = try await BoundedReadCommand.run(
+        URL(fileURLWithPath: "/bin/sh"),
+        arguments: ["-c", """
+        (
+            printf ready > "$1"
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                if [ -f "$2" ]; then
+                    printf escaped > "$3"
+                    break
+                fi
+                /bin/sleep 0.05
+            done
+        ) &
+        while [ ! -f "$1" ]; do /bin/sleep 0.01; done
+        printf complete
+        """, "read-group-fixture", ready.path, released.path, escaped.path],
+        timeout: 2
+    )
+    try #require(FileManager.default.fileExists(atPath: ready.path))
+    #expect(result.status == 0 && result.stdout == Data("complete".utf8))
+    // The worker has already started and can act only after the call returned.
+    try Data().write(to: released)
+    for _ in 0..<20 {
+        if FileManager.default.fileExists(atPath: escaped.path) { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!FileManager.default.fileExists(atPath: escaped.path))
+}
+
 @Test func liveBackendsWhenRequested() async throws {
     guard let root = ProcessInfo.processInfo.environment["RESOURCE_LIVE_CHECKOUT"] else { return }
     let cli = ReadOnlyCLI(root: URL(fileURLWithPath: root))
