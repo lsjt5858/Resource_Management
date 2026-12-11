@@ -104,6 +104,19 @@ import Testing
         try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
                                    previewSnapshot: scoreSample, previewHealthExpanded: true),
                          "statusHealthExplanation", "状态 · 健康评分依据", size: CGSize(width: 1000, height: 900))
+        // The status cards use the production views, with intentionally synthetic payloads.
+        let statusCases = [
+            ("statusCPUEstimated", "状态 · 分核估算与逻辑核心分组", #"{"cpu":{"usage":47,"logical_cpu":8,"per_core":[47,47,47,47,47,47,47,47],"per_core_estimated":true,"p_core_count":4,"e_core_count":4}}"#),
+            ("statusAccessories", "状态 · 配件整机与各分量电量", #"{"bluetooth":[{"name":"示例耳机","connected":true,"battery":"68%, Main 61%, Left 0%, Right 72%, Case 40%"},{"name":"示例键盘","connected":false,"battery":""}]}"#),
+            ("statusAccessoriesEmpty", "状态 · 配件清单为空", #"{"bluetooth":[{"name":"No devices","connected":false,"battery":""}]}"#),
+            ("statusProcessStale", "状态 · CPU 进程榜与旧样本", #"{"process_collected_at":"2026-12-10T12:00:00Z","process_stale":true,"top_processes":[{"name":"Sample Renderer","pid":240,"ppid":1,"cpu":115,"memory":1.5,"memory_bytes":536870912},{"name":"Sample Worker","pid":302,"ppid":1,"cpu":9.5}]}"#),
+            ("statusProcessEmpty", "状态 · CPU 进程空榜", #"{"process_stale":false,"top_processes":[]}"#)
+        ]
+        for (id, title, json) in statusCases {
+            let sample = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                       previewSnapshot: sample), id, title, size: CGSize(width: 1000, height: 960))
+        }
         let fakeDisk = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":24576,"total_files":2,"entries":[{"name":"构建产物","path":"/示例项目/构建产物","scan_status":"complete","size":24576,"is_dir":true}],"large_files":[{"name":"示例资源.bin","path":"/示例项目/构建产物/示例资源.bin","size":16384}]}"#.utf8))
         for (id, title, large) in [("diskDirectory", "分析 · 目录结果", false), ("diskFiles", "分析 · 最大文件", true)] {
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
@@ -139,7 +152,8 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(Set(pages.map(\.id)).count == DesktopPage.allCases.count + 22)
+        try #require(pages.count == DesktopPage.allCases.count + 22 + statusCases.count)
+        try #require(Set(pages.map(\.id)).count == pages.count)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
     }

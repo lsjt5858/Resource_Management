@@ -1,7 +1,53 @@
 import Foundation
 
 public struct Snapshot: Decodable, Sendable {
-    public struct CPU: Decodable, Sendable { public let usage: Double?; public let logical_cpu: Int?; public let per_core: [Double]? }
+    public struct CPU: Decodable, Sendable {
+        public let usage: Double?
+        public let logical_cpu: Int?
+        public let per_core: [Double]?
+        // True marks a fallback array. False does not certify the sample; nil means no marker.
+        public let per_core_estimated: Bool?
+        // Go's physical count can fall back to the runtime CPU count.
+        public let core_count: Int?
+        // Go's P/E keys count logical CPUs in perflevel0 and perflevel1.
+        // They are a pair of totals and say nothing about the order of per_core.
+        public let p_core_count, e_core_count: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case usage, logical_cpu, per_core, per_core_estimated, core_count, p_core_count, e_core_count
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            usage = try values.decodeIfPresent(Double.self, forKey: .usage)
+            logical_cpu = try values.decodeIfPresent(Int.self, forKey: .logical_cpu)
+            per_core = try values.decodeIfPresent([Double].self, forKey: .per_core)
+            per_core_estimated = try? values.decodeIfPresent(Bool.self, forKey: .per_core_estimated)
+
+            func positiveCount(_ key: CodingKeys) -> Int? {
+                guard let count = try? values.decode(Int.self, forKey: key), count > 0 else { return nil }
+                return count
+            }
+            let physical = positiveCount(.core_count)
+            let contradictsLogical = if let physical, let logical = logical_cpu, logical > 0 {
+                physical > logical
+            } else {
+                false
+            }
+            core_count = contradictsLogical ? nil : physical
+
+            // Compare by subtraction to avoid overflow on invalid input.
+            if !contradictsLogical, let logical = logical_cpu,
+               let p = positiveCount(.p_core_count), let e = positiveCount(.e_core_count),
+               p < logical, e == logical - p {
+                p_core_count = p
+                e_core_count = e
+            } else {
+                p_core_count = nil
+                e_core_count = nil
+            }
+        }
+    }
     public struct Memory: Decodable, Sendable {
         public let total, used, available: UInt64?
         public let used_percent: Double?
@@ -36,8 +82,9 @@ public struct Snapshot: Decodable, Sendable {
     public let health_explanation: HealthExplanation?
     public let collected_at: String?
     public let processRanking: ProcessRanking
+    public let bluetooth: [BluetoothAccessory]?
 
-    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at }
+    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,6 +96,8 @@ public struct Snapshot: Decodable, Sendable {
         health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)
         collected_at = try values.decodeIfPresent(String.self, forKey: .collected_at)
         processRanking = try ProcessRanking(from: decoder)
+        bluetooth = (try? values.nestedUnkeyedContainer(forKey: .bluetooth))
+            .flatMap(BluetoothAccessory.decodeList)
     }
 
     public var healthBreakdown: HealthBreakdown {

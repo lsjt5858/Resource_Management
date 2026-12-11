@@ -1,0 +1,168 @@
+import AppKit
+import SwiftUI
+import Testing
+import Vision
+@testable import ResourceCore
+@testable import ResourceManagement
+
+@MainActor @Suite struct StatusDashboardProcessRankingTests {
+    @Test func statusRouteShowsTheRankingAndPreservesMissingMetrics() async throws {
+        let fixture = try snapshot(#"""
+            {"collected_at":"outer-snapshot-marker","process_collected_at":"2020-01-02T03:04:56Z",
+             "process_stale":true,"top_processes":[
+                {"pid":51,"ppid":1,"name":"Fixture Worker","cpu":101.5,"memory_bytes":4096},
+                {"pid":510,"name":"argv-only-fixture","command":"secret-fixture","cpu":0,"memory_bytes":0},
+                {"pid":42,"ppid":1,"name":"Fixture Helper"},
+                {"pid":11,"ppid":1,"name":"Fixture Indexer","cpu":0},
+                {"pid":22,"ppid":1,"name":"Fixture Writer","cpu":0},
+                {"pid":33,"ppid":1,"name":"Fixture Outside Limit","cpu":0}]}
+            """#)
+        let defaults = try #require(UserDefaults(suiteName: "ResourceManagement.F051.\(UUID())"))
+        let dashboard = Dashboard(exclusionPreferences: CandidateExclusionPreferences(defaults: defaults),
+                                  initialPage: .status, preview: true, previewSnapshot: fixture)
+        let host = try await Offscreen(dashboard, width: 820)
+        let text = try host.renderedText()
+        try #require(text.contains("状态仪表盘"))
+        try #require(text.contains("CPU进程榜"), "The status route must render the ranking card.")
+        #expect(text.contains("缓存已陈旧"))
+        #expect(text.split(separator: "\n").contains {
+            $0.contains("进程采样时间") && $0.contains("2020") && $0.contains(":56")
+        })
+        #expect(text.contains("FixtureWorker") && text.contains("101.5%"))
+        #expect(text.contains("名称未采集") && text.contains("PID510"))
+        #expect(text.contains("CPU0.0%"))
+        // Vision can read the narrow zero glyph in "0 B" as a capital O.
+        #expect(text.contains("驻留内存0B") || text.contains("驻留内存OB"), "\(text)")
+        #expect(text.contains("CPU未采集") && text.contains("驻留内存未采集"))
+        let worker = try #require(text.range(of: "FixtureWorker"))
+        let helper = try #require(text.range(of: "FixtureHelper"))
+        #expect(worker.lowerBound < helper.lowerBound)
+        #expect(!text.contains("FixtureOutsideLimit") && !text.contains("argv-only-fixture") && !text.contains("secret-fixture"))
+    }
+
+    @Test(arguments: [
+        (#"{"collected_at":"2020-01-02T03:04:56Z"}"#, "未取得进程榜", false),
+        (#"{"top_processes":null,"process_stale":true}"#, "未取得进程榜", true),
+        (#"{"top_processes":[],"process_stale":false}"#, "进程榜为空", false),
+        (#"{"top_processes":[],"process_stale":true}"#, "进程榜为空", true)
+    ])
+    func statusPageDistinguishesUnavailableAndEmptySamples(json: String, message: String, stale: Bool) async throws {
+        let host = try await Offscreen(page(try snapshot(json)), width: 360)
+        let text = try host.renderedText()
+        #expect(text.contains(message))
+        #expect(text.contains("缓存已陈旧") == stale)
+        #expect(text.split(separator: "\n").contains { $0.contains("进程采样时间") && $0.contains("未采集") })
+        #expect(!text.contains("没有匹配的进程"))
+    }
+
+    @Test func nativeSearchEditsTheNarrowStatusPageWithoutRefreshing() async throws {
+        let fixture = try snapshot(#"""
+            {"top_processes":[
+                {"pid":51,"ppid":1,"name":"Fixture Worker with a very long name for narrow layout","cpu":102.5},
+                {"pid":510,"ppid":1,"name":"Fixture Helper","cpu":5},
+                {"pid":52,"ppid":1,"name":"Fixture WORKER Two","cpu":2},
+                {"pid":11,"ppid":1,"name":"Fixture Indexer","cpu":1},
+                {"pid":22,"ppid":1,"name":"Fixture Writer","cpu":0},
+                {"pid":33,"ppid":1,"name":"Fixture Outside Limit","cpu":0}]}
+            """#)
+        let host = try await Offscreen(page(fixture), width: 360)
+        let search = try #require(host.textField, "The ranking needs a native keyboard-editable search field.")
+        #expect(search.acceptsFirstResponder)
+        let fieldFrame = search.convert(search.bounds, to: host.view)
+        #expect(fieldFrame.minX >= 0 && fieldFrame.maxX <= host.view.bounds.maxX)
+        try #require(host.window.makeFirstResponder(search))
+        let editor = try #require(search.currentEditor() as? NSTextView)
+
+        func type(_ value: String) async throws {
+            editor.selectAll(nil)
+            if value.isEmpty { editor.deleteBackward(nil) }
+            else { editor.insertText(value, replacementRange: editor.selectedRange()) }
+            try await host.update()
+        }
+
+        try await type(" 51 ")
+        var text = try host.renderedText()
+        #expect(text.contains("PID51") && text.contains("CPU102.5%") && text.contains("驻留内存未采集"))
+        #expect(!text.contains("PID510") && !text.contains("PID52"))
+        try await type("wOrKeR")
+        text = try host.renderedText()
+        #expect(text.contains("PID51") && text.contains("PID52"))
+        #expect(!text.contains("PID510"))
+        try await type("Outside Limit")
+        text = try host.renderedText()
+        #expect(text.contains("没有匹配的进程"))
+        #expect(!text.contains("进程榜为空") && !text.contains("未取得进程榜"))
+        try await type("")
+        text = try host.renderedText()
+        #expect(text.contains("PID510"))
+        #expect(!text.contains("没有匹配的进程"))
+        #expect(!NSApp.isActive && !host.window.isVisible)
+    }
+
+    private func snapshot(_ json: String) throws -> Snapshot {
+        try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    private func page(_ snapshot: Snapshot) -> StatusDashboardPage {
+        StatusDashboardPage(preview: true, busy: false, snapshot: snapshot,
+                            onRefresh: { Issue.record("Filtering must not refresh the status snapshot.") },
+                            onStop: { Issue.record("Filtering must not stop a status read.") })
+    }
+
+    @MainActor private final class Offscreen {
+        let view: NSView
+        let window: NSWindow
+
+        init<Content: View>(_ content: Content, width: CGFloat) async throws {
+            let app = NSApplication.shared
+            if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
+            try #require(app.activationPolicy() == .prohibited && !app.isActive)
+            let size = CGSize(width: width, height: 1100)
+            let view = NSHostingView(rootView: content
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
+                .environment(\.colorScheme, .dark)
+                .frame(width: size.width, height: size.height)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let frame = CGRect(origin: .zero, size: size)
+            window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = view
+            view.frame = frame
+            self.view = view
+            try await update()
+        }
+
+        func update() async throws {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(75))
+            window.displayIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            try #require(!window.isVisible && !NSApp.isActive)
+        }
+
+        var textField: NSTextField? {
+            func find(in view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                return view.subviews.lazy.compactMap { find(in: $0) }.first
+            }
+            return find(in: view)
+        }
+
+        // An unordered window has no SwiftUI accessibility tree. Inspect the
+        // native pixels in memory without enabling system accessibility or activation.
+        func renderedText() throws -> String {
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let image = try #require(rep.cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? [])
+                .sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+                .compactMap { $0.topCandidates(1).first?.string.filter { !$0.isWhitespace } }
+                .joined(separator: "\n")
+        }
+    }
+}

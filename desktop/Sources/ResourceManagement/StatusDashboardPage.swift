@@ -1,9 +1,8 @@
 import ResourceCore
 import SwiftUI
 
-/// Status dashboard (reference 06). Only fields present in `Snapshot` are
-/// rendered; GPU, battery, network rate, fan and per-process rows have no real
-/// field, so those cards read 未采集 instead of a fabricated zero or curve.
+/// Status dashboard (reference 06). Only supported snapshot evidence is rendered;
+/// GPU, host battery, live network rates and fan telemetry stay separate placeholders.
 struct StatusDashboardPage: View {
     let preview: Bool
     let busy: Bool
@@ -43,6 +42,9 @@ struct StatusDashboardPage: View {
                     }
                 }
                 processCard
+                StatusCard(title: "蓝牙配件电量", trailing: "待对图") {
+                    BluetoothAccessoryContent(accessories: snapshot?.bluetooth)
+                }
             }
             .padding(24)
         }
@@ -83,6 +85,7 @@ struct StatusDashboardPage: View {
             if let perCore = snapshot?.cpu?.per_core, !perCore.isEmpty {
                 coreBars(perCore)
             }
+            CpuCoreEvidenceContent(cpu: snapshot?.cpu)
         }
     }
 
@@ -135,11 +138,9 @@ struct StatusDashboardPage: View {
     }
 
     private var processCard: some View {
-        StatusCard(title: "进程", trailing: "未采集") {
-            Text("快照不含按进程的内存、CPU、能耗与 PID 字段；本页不编造进程排行。")
-                .font(.callout).foregroundStyle(.secondary)
+        StatusCard(title: "CPU 进程榜（最多 5 项）", trailing: "待对图") {
+            ProcessRankingContent(ranking: snapshot?.processRanking)
         }
-        .gridCellColumns(4)
     }
 }
 

@@ -97,9 +97,20 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An access timestamp may change between the bulk snapshot and the later
+	// per-entry stat. Set both observations explicitly on a single fixture.
+	firstAccess := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	secondAccess := firstAccess.Add(time.Minute)
+	modified := firstAccess.Add(-time.Hour)
+	if err := os.Chtimes(empty, firstAccess, modified); err != nil {
+		t.Fatal(err)
+	}
 	bulkEntries, err := readScanDir(root)
 	if err != nil {
 		t.Fatalf("readScanDir: %v", err)
+	}
+	if err := os.Chtimes(empty, secondAccess, modified); err != nil {
+		t.Fatal(err)
 	}
 	stdEntries, err := readScanDirStdlib(root)
 	if err != nil {
@@ -111,6 +122,7 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 
 	var bulkSeen, stdSeen sync.Map
 	var bulkTotal, stdTotal int64
+	checkedTimes := false
 	for i := range bulkEntries {
 		b := &bulkEntries[i]
 		s := &stdEntries[i]
@@ -150,8 +162,14 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 		if bSize != sSize || bAttr != sAttr {
 			t.Fatalf("entry %s bulk=(%d,%v) want std=(%d,%v)", b.Name(), bSize, bAttr, sSize, sAttr)
 		}
-		if !bAccess.Equal(sAccess) {
-			t.Fatalf("entry %s access time %v, want %v", b.Name(), bAccess, sAccess)
+		if fullPath == empty {
+			checkedTimes = true
+			if !bAccess.Equal(firstAccess) || !sAccess.Equal(secondAccess) {
+				t.Fatalf("bulk and stdlib access times = %v, %v; want %v, %v", bAccess, sAccess, firstAccess, secondAccess)
+			}
+			if !bMod.Equal(modified) {
+				t.Fatalf("bulk mod time = %v; want %v", bMod, modified)
+			}
 		}
 		if !bMod.Equal(sMod) {
 			t.Fatalf("entry %s mod time %v, want %v", b.Name(), bMod, sMod)
@@ -160,6 +178,9 @@ func TestReadScanDirMatchesStdlibAndCloneAccounting(t *testing.T) {
 		stdTotal += sSize
 	}
 
+	if !checkedTimes {
+		t.Fatal("timestamp fixture was not checked")
+	}
 	if bulkTotal != stdTotal {
 		t.Fatalf("bulk total %d, want %d", bulkTotal, stdTotal)
 	}
