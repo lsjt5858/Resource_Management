@@ -159,6 +159,62 @@ import Testing
         #expect(duplicate.unavailableReason == .invalidResponse)
     }
 
+    @Test func reviewerRejectsLiveStyleIOSCatalogRecordAsNonMac() throws {
+        // 去敏自 2026-12-11 一次受控 opt-in 实测（HTTP 200，12507 字节）：中国区
+        // Lookup 对公开 ID com.apple.iMovie 返回的是 kind=software 的 iOS/iPadOS
+        // 目录条目；响应里的 trackViewUrl 等链接字段一律不收录、不解析。平台区分
+        // 佐证：Apple 开发者论坛 thread/838845（Mac App = mac-software，
+        // iOS 目录 = software）。
+        let liveShape = Data("""
+        {
+          "resultCount": 1,
+          "results": [{
+            "bundleId": "com.apple.iMovie",
+            "kind": "software",
+            "version": "3.0.6",
+            "trackName": "iMovie 剪辑",
+            "sellerName": "Apple Distribution International"
+          }]
+        }
+        """.utf8)
+        let local = LocalMASApp(
+            bundlePath: "/示例/iMovie.app", bundleID: "com.apple.iMovie",
+            marketingVersion: "0.0.1", masReceiptPresent: false)
+        let outcome = AppStoreLookupReviewer.evaluate(data: liveShape, selected: local)
+        #expect(outcome.unavailableReason == .nonMacSoftware)
+    }
+
+    @Test func reviewerAcceptsLiveStyleMacSoftwareRecordAsUpdateAvailable() throws {
+        // 去敏自 2026-12-11 受控 opt-in 实测（HTTP 200，6026 字节）：中国区 Lookup
+        // 对 com.apple.FinalCut 返回 kind=mac-software 的 Mac 条目，远端 13.0 高于
+        // 占位本机 0.0.1。响应里的 trackViewUrl 等链接字段不收录、不解析。
+        let liveShape = Data("""
+        {
+          "resultCount": 1,
+          "results": [{
+            "bundleId": "com.apple.FinalCut",
+            "kind": "mac-software",
+            "version": "13.0",
+            "trackName": "Final Cut Pro",
+            "sellerName": "Apple Distribution International"
+          }]
+        }
+        """.utf8)
+        let local = LocalMASApp(
+            bundlePath: "/示例/com.apple.FinalCut.app", bundleID: "com.apple.FinalCut",
+            marketingVersion: "0.0.1", masReceiptPresent: false)
+        let outcome = AppStoreLookupReviewer.evaluate(data: liveShape, selected: local)
+        guard case .updateAvailable(let matchedLocal, let remote) = outcome else {
+            Issue.record("应为有更新，实际：\(outcome)")
+            return
+        }
+        #expect(matchedLocal == local)
+        #expect(remote.bundleID == "com.apple.FinalCut")
+        #expect(remote.version == "13.0")
+        #expect(remote.name == "Final Cut Pro")
+        #expect(remote.seller == "Apple Distribution International")
+    }
+
     @Test func requestBuilderKeepsOfficialHttpsGetBoundary() throws {
         let request = try AppStoreLookupHTTPClient.makeRequest(
             bundleID: "dev.example.preview.editor", country: "cn")
@@ -206,12 +262,93 @@ import Testing
         #expect(failed.unavailableReason == .networkFailure)
     }
 
+    // MARK: - 受控联网取证（默认不跑；仅当 RESOURCE_LIVE_LOOKUP=1 时发一次请求）
+    //
+    // 只允许两个写死的公开样例 ID，不读取、不上送本机任何应用清单：
+    // - com.apple.iMovie：Apple Platform Deployment《Bundle IDs for iPhone
+    //   and iPad Apple apps》列出的 iOS/iPadOS 目录条目。
+    // - com.apple.FinalCut：旧版/永久授权 Final Cut Pro 的 Mac 包 ID（App Item
+    //   ID 424389933，原生 macOS； reproduced crash report 标识与 FCP Cafe
+    //   2026-01-29 公开报道旁证）。订阅版 Creator Studio 为 com.apple.FinalCutApp，
+    //   列入 Deployment 指南的 iPhone/iPad 表。Apple 官方《Get the bundle ID for
+    //   a Mac app》只给读取 CFBundleIdentifier 的方法，不发布固定 Mac ID 列表；
+    //   是否在架、平台类型以官方 Lookup 响应为最终裁决。
+
+    private static let liveAllowedBundleIDs = ["com.apple.iMovie", "com.apple.FinalCut"]
+
+    @Test func liveLookupFixedPublicSampleOnlyWhenOptedIn() async throws {
+        guard ProcessInfo.processInfo.environment["RESOURCE_LIVE_LOOKUP"] == "1" else { return }
+        let requestedID = ProcessInfo.processInfo.environment["RESOURCE_LIVE_BUNDLE_ID"]
+            ?? "com.apple.FinalCut"
+        guard Self.liveAllowedBundleIDs.contains(requestedID) else {
+            Issue.record("未在允许清单内的样例 ID：\(requestedID)")
+            return
+        }
+        let sampleID = requestedID
+        let client = AppStoreLookupHTTPClient(timeout: 5, responseCap: 64 * 1024)
+        let request = try AppStoreLookupHTTPClient.makeRequest(bundleID: sampleID, country: "cn")
+        print("[live] GET \(request.url?.absoluteString ?? "")")
+
+        let data: Data
+        let status: Int
+        do {
+            let fetched = try await client.fetch(bundleID: sampleID, country: "cn")
+            data = fetched.data
+            status = fetched.response.statusCode
+        } catch {
+            print("[live] transport error=\(error)")
+            throw error
+        }
+        print("[live] HTTP \(status), bytes=\(data.count)")
+
+        let snapshot = try? JSONDecoder().decode(LiveResponse.self, from: data)
+        let record = snapshot?.results?.first
+        print("[live] resultCount=\(snapshot?.resultCount ?? -1), kind=\(record?.kind ?? "nil"), " +
+              "version=\(record?.version ?? "nil"), bundleId=\(record?.bundleId ?? "nil"), " +
+              "name=\(record?.trackName ?? "nil"), seller=\(record?.sellerName ?? "nil")")
+
+        let local = LocalMASApp(
+            bundlePath: "/示例/\(sampleID).app", bundleID: sampleID,
+            marketingVersion: "0.0.1", masReceiptPresent: false)
+        let outcome = AppStoreLookupReviewer.evaluate(data: data, selected: local)
+        print("[live] outcome=\(outcome)")
+
+        #expect(status == 200)
+        if let record {
+            // 同 ID 核对：返回条目必须与所选 Bundle ID 一致。
+            #expect(record.bundleId == sampleID)
+            switch record.kind {
+            case "mac-software":
+                // 正向 Mac 分支：必须落入可比较的已最新/有更新结论，不得误判不可用。
+                #expect(outcome.isUpdateAvailable || outcome.isUpToDate)
+            default:
+                #expect(outcome.unavailableReason == .nonMacSoftware)
+            }
+        } else {
+            // 无匹配：如实归入 noMatch，不猜平台或版本。
+            #expect(outcome.unavailableReason == .noMatch)
+        }
+    }
+
     @Test func requestSummaryShowsFixedDestinationFieldsAndRegion() {
         let request = AppStoreLookupRequest(bundleID: "dev.example.preview.editor", country: "cn")
         #expect(request.destination == "https://itunes.apple.com/lookup")
         #expect(request.sentFields.map(\.name) == ["bundleId", "country", "entity"])
         #expect(request.sentFields.first { $0.name == "country" }?.value == "cn")
         #expect(request.sentFields.first { $0.name == "entity" }?.value == "macSoftware")
+    }
+
+    private struct LiveRecord: Decodable {
+        let bundleId: String?
+        let kind: String?
+        let version: String?
+        let trackName: String?
+        let sellerName: String?
+    }
+
+    private struct LiveResponse: Decodable {
+        let resultCount: Int?
+        let results: [LiveRecord]?
     }
 
     // MARK: - 桩与 fixture

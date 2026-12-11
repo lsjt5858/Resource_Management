@@ -169,6 +169,11 @@ public final class AppStoreLookupHTTPClient: NSObject, AppStoreLookupTransport, 
     }
 
     public func lookup(bundleID: String, country: String) async throws -> Data {
+        try await fetch(bundleID: bundleID, country: country).data
+    }
+
+    /// 内部取证入口：返回响应数据与 HTTP 状态码。生产 `lookup` 只保留数据。
+    func fetch(bundleID: String, country: String) async throws -> (data: Data, response: HTTPURLResponse) {
         var request = try Self.makeRequest(bundleID: bundleID, country: country)
         request.timeoutInterval = timeout
 
@@ -186,7 +191,7 @@ public final class AppStoreLookupHTTPClient: NSObject, AppStoreLookupTransport, 
                 data.append(byte)
                 guard data.count <= responseCap else { throw AppStoreLookupError.tooLarge }
             }
-            return data
+            return (data, http)
         } catch let error as AppStoreLookupError {
             throw error
         } catch let error as URLError {

@@ -1,5 +1,6 @@
 import ResourceCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// F028 · 启动项与后台服务清单（只读静态盘点）。
 ///
@@ -19,10 +20,13 @@ struct StartupInventoryPage: View {
     @State private var issue: String?
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
+    @State private var panelPresented = false
+    @StateObject private var scanModel: BundleScanModel
 
-    init(preview: Bool, scenario: SoftwarePreviewScenario = .initial) {
+    init(preview: Bool, scenario: SoftwarePreviewScenario = .initial, scanModel: BundleScanModel? = nil) {
         self.preview = preview
         self.scenario = scenario
+        self._scanModel = StateObject(wrappedValue: scanModel ?? BundleScanModel())
     }
 
     /// 预览样例按场景给出；`.initial` 与未读取的生产状态一样保持空。
@@ -36,7 +40,17 @@ struct StartupInventoryPage: View {
         }
     }
 
+    /// 包内证据样例：仅 `.result` 场景合成一条，不读取宿主 App。
+    internal var sampleBundle: BundleInventory? {
+        guard preview else { return nil }
+        switch scenario {
+        case .result: return Self.sampleBundleResult
+        default: return nil
+        }
+    }
+
     private var shown: StartupInventory? { inventory ?? sample }
+    private var shownBundle: BundleInventory? { scanModel.bundle ?? sampleBundle }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -48,11 +62,24 @@ struct StartupInventoryPage: View {
             } else {
                 idleBody
             }
+            bundleArea
             limitationNote
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .onDisappear { stop() }
+        .fileImporter(
+            isPresented: $panelPresented,
+            allowedContentTypes: [.applicationBundle],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { selectBundle(url) }
+            case .failure(let error):
+                scanModel.issue = error.localizedDescription
+            }
+        }
+        .onDisappear { stop(); scanModel.cancel() }
     }
 
     private var header: some View {
@@ -160,8 +187,70 @@ struct StartupInventoryPage: View {
         }
     }
 
+    private var bundleArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack {
+                Text("App 内嵌配置（包内文件证据）").font(.subheadline)
+                if let bundleID = shownBundle?.appBundleID {
+                    Text(bundleID).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let report = shownBundle {
+                    Text("\(report.helpers.count) 项").font(.caption)
+                }
+                if !preview {
+                    Button(scanModel.busy ? "取消读取包内证据" : "选择 App 查看包内证据…", action: toggleBundle)
+                }
+            }
+            if let shownBundle {
+                bundleBody(shownBundle)
+            } else if scanModel.busy {
+                Text("正在只读扫描所选 App 的包内配置…").font(.caption).foregroundStyle(.secondary)
+            } else if let bundleIssue = scanModel.issue {
+                Label(bundleIssue, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .font(.callout)
+            } else {
+                bundleEmptyNote
+            }
+        }
+    }
+
+    private func bundleBody(_ report: BundleInventory) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if report.helpers.isEmpty {
+                if report.complete {
+                    Text("所选包内未发现文档化位置的 helper 配置。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("包内读取不完整；这不是空清单，限制见下方说明。")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                Table(report.helpers) {
+                    TableColumn("类别") { Text($0.kind.title) }
+                    TableColumn("Label") { Text($0.label ?? "—").lineLimit(1) }
+                    TableColumn("包内证据") { Text($0.relativePath).lineLimit(1).font(.caption) }
+                    TableColumn("配置状态") { Text($0.state.title) }
+                    TableColumn("登记状态") { Text($0.registration.title).foregroundStyle(.secondary) }
+                    TableColumn("运行状态") { Text($0.running.title).foregroundStyle(.secondary) }
+                }
+            }
+            if !report.complete {
+                Text("包内读取不完整：\(report.issues.joined(separator: "；"))")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var bundleEmptyNote: some View {
+        Text("未选择 App 时没有包内证据；第三方是否已在系统登记，公开只读入口无法核验（挂起）。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
     private var limitationNote: some View {
-        Text("本清单只证明 plist 配置存在；条目是否在运行未核验。页面不提供启停、禁用或移除入口。")
+        Text("本清单只证明配置文件存在：条目是否已在系统登记、是否在运行均未核验。页面不提供启停、禁用、移除或提权入口，也不读取私人登录项数据库。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -197,6 +286,66 @@ struct StartupInventoryPage: View {
         generation = UUID()
         job?.cancel()
         job = nil
+        busy = false
+    }
+
+    private func toggleBundle() {
+        if scanModel.busy {
+            scanModel.cancel()
+        } else {
+            panelPresented = true
+        }
+    }
+
+    /// 生产态选定 App 后后台只读扫描；换 App 或取消都会让旧任务结果无法回写。
+    @discardableResult
+    internal func selectBundle(_ url: URL) -> Task<Void, Never> {
+        guard !preview else { return Task {} }
+        return scanModel.select(url)
+    }
+
+    /// 测试钩子：读取当前已回写的包内结果与忙碌状态。
+    internal var bundleResult: BundleInventory? { scanModel.bundle }
+    internal var isBundleBusy: Bool { scanModel.busy }
+    internal func cancelBundle() { scanModel.cancel() }
+}
+
+/// 包内证据扫描的可观察编排：后台调用 core 只读扫描器，用代次保证
+/// 换 App / 取消后旧任务结果不回写。
+@MainActor
+internal final class BundleScanModel: ObservableObject {
+    @Published private(set) var bundle: BundleInventory?
+    @Published private(set) var busy = false
+    @Published var issue: String?
+    private var generation = UUID()
+
+    @discardableResult
+    func select(_ url: URL) -> Task<Void, Never> {
+        let ticket = UUID()
+        generation = ticket
+        bundle = nil
+        issue = nil
+        busy = true
+        let accessed = url.startAccessingSecurityScopedResource()
+        let task = Task { @MainActor in
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let report = try await StartupBundleInventory.scan(appURL: url)
+                guard generation == ticket else { return }
+                bundle = report
+            } catch is CancellationError {
+                // 取消不留下半成品结果。
+            } catch {
+                guard generation == ticket else { return }
+                issue = error.localizedDescription
+            }
+            if generation == ticket { busy = false }
+        }
+        return task
+    }
+
+    func cancel() {
+        generation = UUID()
         busy = false
     }
 }
@@ -289,5 +438,39 @@ extension StartupInventoryPage {
             StartupSourceReport(domain: .localDaemon, rootPath: sampleRoot(.localDaemon), outcome: .directoryMissing, itemCount: 0)
         ]
         return StartupInventory(items: items, sources: sources, complete: false, readAt: sampleReadAt)
+    }
+
+    /// 包内证据合成样例：路径均为隔离示例，不指向本机真实 App。
+    internal static var sampleBundleResult: BundleInventory {
+        let bundleRoot = URL(fileURLWithPath: "/示例本机/Applications/PreviewEditor.app", isDirectory: true)
+        func helper(
+            kind: EmbeddedHelperKind, label: String?, file: String, rel: String,
+            state: StartupItemState
+        ) -> EmbeddedHelper {
+            EmbeddedHelper(
+                id: bundleRoot.path + "/" + rel,
+                kind: kind, label: label, fileName: file,
+                relativePath: rel, evidencePath: bundleRoot.path + "/" + rel,
+                state: state, registration: .unverified, running: .unverified
+            )
+        }
+        let helpers = [
+            helper(
+                kind: .launchAgent, label: "dev.example.preview.editor.agent",
+                file: "dev.example.preview.editor.agent.plist",
+                rel: "Contents/Library/LaunchAgents/dev.example.preview.editor.agent.plist",
+                state: .configPresent
+            ),
+            helper(
+                kind: .loginItem, label: "dev.example.preview.helper",
+                file: "PreviewHelper.app",
+                rel: "Contents/Library/LoginItems/PreviewHelper.app",
+                state: .configPresent
+            )
+        ]
+        return BundleInventory(
+            appBundleURL: bundleRoot, appBundleID: "dev.example.preview.editor",
+            helpers: helpers, complete: true, issues: []
+        )
     }
 }
