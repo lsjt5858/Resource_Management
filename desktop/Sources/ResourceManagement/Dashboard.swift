@@ -33,14 +33,14 @@ private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelega
 
 struct DiskReportPresentation {
     var report: DiskReport? {
-        didSet { invalidateTreemapActions() }
+        didSet { invalidateReportActions() }
     }
-    private(set) var treemapRevision = UUID()
+    private(set) var reportRevision = UUID()
 
     init(report: DiskReport? = nil) { self.report = report }
 
     // Refresh and cancellation may leave the same report visible.
-    mutating func invalidateTreemapActions() { treemapRevision = UUID() }
+    mutating func invalidateReportActions() { reportRevision = UUID() }
 }
 
 /// Main window owned by the dashboard side. Navigation routes are declared in
@@ -341,7 +341,7 @@ struct Dashboard: View {
             showLargeFiles: $showLargeFiles,
             previewShowDistribution: previewShowDistribution,
             previewShowTreemap: previewShowTreemap,
-            currentTreemapRevision: { visible == .disk ? diskPresentation.treemapRevision : nil }
+            currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
         )
     }
 
@@ -394,7 +394,7 @@ struct Dashboard: View {
     private func stop() {
         generation = UUID()
         if diskPresentation.report != nil {
-            diskPresentation.invalidateTreemapActions()
+            diskPresentation.invalidateReportActions()
         }
         job?.cancel()
         job = nil

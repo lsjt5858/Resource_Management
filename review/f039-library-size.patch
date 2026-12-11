@@ -1,0 +1,142 @@
+diff --git a/cmd/analyze/scanner.go b/cmd/analyze/scanner.go
+--- a/cmd/analyze/scanner.go
++++ b/cmd/analyze/scanner.go
+@@ -277,7 +277,13 @@
+ }
+ 
+ func scanPathConcurrentAllEntries(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value) (scanResult, error) {
+-	return scanPathConcurrentWithOptions(ctx, root, filesScanned, dirsScanned, bytesScanned, currentPath, true, 0)
++	policy := scanCacheReuse
++	if home := os.Getenv("HOME"); home != "" && root == filepath.Clean(home) {
++		// A Library overview snapshot has its own deduplication scope.
++		// A directory report must account for Library and its siblings together.
++		policy = scanCacheReuseDirectoryOnly
++	}
++	return scanPathConcurrentWithLimiter(ctx, root, filesScanned, dirsScanned, bytesScanned, currentPath, true, 0, nil, policy, newScanPublication(ctx, nil))
+ }
+ 
+ func scanPathConcurrentWithOptions(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value, useSpotlight bool, entryLimit int) (scanResult, error) {
+@@ -289,6 +295,7 @@
+ const (
+ 	scanCacheReuse scanCachePolicy = iota
+ 	scanCacheBypass
++	scanCacheReuseDirectoryOnly
+ )
+ 
+ func scanPathConcurrentWithLimiter(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value, useSpotlight bool, entryLimit int, limiter *scanLimiter, cachePolicy scanCachePolicy, publication *scanPublication) (scanResult, error) {
+@@ -710,7 +717,7 @@
+ 	if ctx.Err() != nil {
+ 		return scanResult{}
+ 	}
+-	if cachePolicy == scanCacheReuse {
++	if cachePolicy != scanCacheBypass {
+ 		if cached, ok := loadCachedSubdirResult(ctx, root, largeFileChan); ok {
+ 			if ctx.Err() != nil {
+ 				return scanResult{}
+diff --git a/cmd/analyze/json_measurement_scope_test.go b/cmd/analyze/json_measurement_scope_test.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/analyze/json_measurement_scope_test.go
+@@ -0,0 +1,102 @@
++//go:build darwin
++
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"golang.org/x/sys/unix"
++)
++
++func TestDirectoryJSONDoesNotReuseIndependentLibraryMeasurement(t *testing.T) {
++	home := t.TempDir()
++	t.Setenv("HOME", home)
++	resetOverviewSnapshotForTest()
++	t.Cleanup(resetOverviewSnapshotForTest)
++
++	documents := filepath.Join(home, "Documents")
++	library := filepath.Join(home, "Library")
++	hardlinkSource := filepath.Join(documents, "hardlink.bin")
++	cloneSource := filepath.Join(documents, "clone.bin")
++	control := filepath.Join(library, "independent.bin")
++	writeFileWithSize(t, hardlinkSource, 128<<10)
++	writeFileWithSize(t, cloneSource, 256<<10)
++	writeFileWithSize(t, control, 16<<10)
++	if err := os.Link(hardlinkSource, filepath.Join(library, "hardlink.bin")); err != nil {
++		t.Fatal(err)
++	}
++	clone := filepath.Join(library, "clone.bin")
++	if err := unix.Clonefile(cloneSource, clone, 0); err != nil {
++		if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EXDEV) {
++			t.Skipf("fixture volume cannot clone files: %v", err)
++		}
++		t.Fatal(err)
++	}
++
++	// Check the native fixture, not the scanner under test.
++	var want int64
++	for _, path := range []string{hardlinkSource, cloneSource, control} {
++		var stat unix.Stat_t
++		if err := unix.Stat(path, &stat); err != nil {
++			t.Fatal(err)
++		}
++		if stat.Size <= 0 || stat.Blocks*512 != stat.Size {
++			t.Fatalf("fixture %s does not have the expected allocation: %d bytes, %d blocks", path, stat.Size, stat.Blocks)
++		}
++		want += stat.Size
++	}
++
++	checkReport := func(phase string) {
++		t.Helper()
++		var output bytes.Buffer
++		if err := writeJSONResults(&output, []string{home}, false); err != nil {
++			t.Fatal(err)
++		}
++		var report struct {
++			Status  string `json:"scan_status"`
++			Total   int64  `json:"total_size"`
++			Entries []struct {
++				Path   string `json:"path"`
++				Status string `json:"scan_status"`
++				Size   int64  `json:"size"`
++			} `json:"entries"`
++		}
++		if err := json.Unmarshal(output.Bytes(), &report); err != nil {
++			t.Fatalf("%s: invalid JSON: %v", phase, err)
++		}
++		sizes := make(map[string]int64)
++		var other int64
++		for _, entry := range report.Entries {
++			if entry.Path == documents || entry.Path == library {
++				if entry.Status != "complete" {
++					t.Fatalf("%s: row %s was %q", phase, entry.Path, entry.Status)
++				}
++				sizes[filepath.Base(entry.Path)] = entry.Size
++			} else {
++				// The overview store is itself inside this fixture HOME.
++				other += entry.Size
++			}
++		}
++		t.Logf("%s: %s %v, total=%d, other=%d", phase, report.Status, sizes, report.Total, other)
++		if report.Status != "complete" || len(sizes) != 2 || sizes["Documents"]+sizes["Library"] != want || report.Total != want+other {
++			t.Errorf("%s: want two complete rows with %d attributed bytes combined and total_size=%d; got %v, total_size=%d",
++				phase, want, want+other, sizes, report.Total)
++		}
++	}
++
++	checkReport("cold")
++	overviewSize, err := measureOverviewSize(context.Background(), library)
++	if err != nil {
++		t.Fatalf("measure Library overview: %v", err)
++	}
++	if size, status, err := loadUnfilteredOverviewMeasurement(library); err != nil || status != scanComplete || size != overviewSize || size < want {
++		t.Fatalf("Library overview snapshot was not available for reuse: snapshot=%d status=%s measured=%d error=%v", size, status, overviewSize, err)
++	}
++	checkReport("warm")
++}

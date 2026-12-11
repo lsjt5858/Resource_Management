@@ -15,8 +15,8 @@ struct DashboardDiskPage: View {
     let onStop: () -> Void
     let onPick: (URL) -> Void
     let onReveal: (String, DiskReport) -> Void
-    private let renderedTreemapRevision: UUID?
-    private let currentTreemapRevision: (() -> UUID?)?
+    private let renderedReportRevision: UUID?
+    private let currentReportRevision: (() -> UUID?)?
 
     @Binding var showLargeFiles: Bool
 
@@ -66,7 +66,7 @@ struct DashboardDiskPage: View {
          showLargeFiles: Binding<Bool>,
          previewShowDistribution: Bool = false,
          previewShowTreemap: Bool = false,
-         currentTreemapRevision: (() -> UUID?)? = nil) {
+         currentReportRevision: (() -> UUID?)? = nil) {
         self.preview = preview
         self.busy = busy
         self.report = report
@@ -76,8 +76,8 @@ struct DashboardDiskPage: View {
         self.onStop = onStop
         self.onPick = onPick
         self.onReveal = onReveal
-        self.renderedTreemapRevision = currentTreemapRevision?()
-        self.currentTreemapRevision = currentTreemapRevision
+        self.renderedReportRevision = currentReportRevision?()
+        self.currentReportRevision = currentReportRevision
         self._showLargeFiles = showLargeFiles
         self.previewShowDistribution = previewShowDistribution
         self.previewShowTreemap = previewShowTreemap
@@ -135,7 +135,7 @@ struct DashboardDiskPage: View {
                 if !preview,
                    let directory,
                    directory.deletingLastPathComponent().path != directory.path {
-                    Button("上一级") { onPick(directory.deletingLastPathComponent()) }
+                    Button("上一级", action: directoryAction(directory.deletingLastPathComponent()))
                 }
                 Text(DashboardFormat.scanDescription(report.scan_status, report.total_size))
                 if let files = report.total_files {
@@ -209,7 +209,7 @@ struct DashboardDiskPage: View {
                 Table(rows) {
                     TableColumn("名称") { entry in
                         if entry.is_dir {
-                            Button { onPick(URL(fileURLWithPath: entry.path)) } label: {
+                            Button(action: directoryAction(URL(fileURLWithPath: entry.path))) {
                                 Label(entry.name, systemImage: "folder")
                             }
                             .buttonStyle(.plain)
@@ -351,7 +351,7 @@ struct DashboardDiskPage: View {
     }
 
     func treemapPick(_ tile: DiskTreemap.Tile, report: DiskReport) {
-        guard let renderedTreemapRevision, renderedTreemapRevision == currentTreemapRevision?(),
+        guard canActOnReport,
               let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
         onPick(url)
     }
@@ -517,8 +517,21 @@ struct DashboardDiskPage: View {
         }
     }
 
+    func directoryAction(_ url: URL) -> () -> Void {
+        { if canActOnReport { onPick(url) } }
+    }
+
+    func revealAction(_ path: String, report: DiskReport) -> () -> Void {
+        { if canActOnReport { onReveal(path, report) } }
+    }
+
+    private var canActOnReport: Bool {
+        guard !preview, let renderedReportRevision else { return false }
+        return renderedReportRevision == currentReportRevision?()
+    }
+
     private func revealButton(_ path: String, report: DiskReport) -> some View {
-        Button("在访达显示") { onReveal(path, report) }
+        Button("在访达显示", action: revealAction(path, report: report))
             .buttonStyle(.link)
             .disabled(preview)
     }

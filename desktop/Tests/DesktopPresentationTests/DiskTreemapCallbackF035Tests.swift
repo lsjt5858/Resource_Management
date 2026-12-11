@@ -29,12 +29,12 @@ import Testing
             let fixture = try CallbackFixture(report: JSONDecoder().decode(DiskReport.self, from: data))
             let beforeRefresh = try fixture.makeAction()
 
-            fixture.presentation.invalidateTreemapActions() // Starting a refresh retains the displayed report.
+            fixture.presentation.invalidateReportActions() // Starting a refresh retains the displayed report.
             let duringRefresh = try fixture.makeAction()
             beforeRefresh()
             #expect(fixture.choices.isEmpty)
 
-            fixture.presentation.invalidateTreemapActions() // Cancelling that refresh also retains the report.
+            fixture.presentation.invalidateReportActions() // Cancelling that refresh also retains the report.
             duringRefresh()
             #expect(fixture.choices.isEmpty)
 
@@ -55,6 +55,28 @@ import Testing
             try fixture.makeAction()()
 
             #expect(fixture.choices.isEmpty)
+        }
+    }
+
+    @Test func supersededReportCannotOpenARowGoBackOrRevealInFinder() throws {
+        try withDirectory { root, child in
+            let data = try reportData(root: root, child: child)
+            let fixture = try CallbackFixture(report: JSONDecoder().decode(DiskReport.self, from: data))
+            let oldActions = try fixture.makeDirectoryActions(child: child, parent: root)
+            fixture.presentation.report = try JSONDecoder().decode(DiskReport.self, from: data)
+            let newActions = try fixture.makeDirectoryActions(child: child, parent: root)
+
+            oldActions.forEach { $0() }
+            #expect(fixture.choices.isEmpty)
+            #expect(fixture.revealed.isEmpty)
+            newActions.forEach { $0() }
+            #expect(fixture.choices == [child.path, root.path])
+            #expect(fixture.revealed == [child.path])
+
+            fixture.diskPageIsVisible = false
+            newActions.forEach { $0() }
+            #expect(fixture.choices == [child.path, root.path])
+            #expect(fixture.revealed == [child.path])
         }
     }
 
@@ -84,20 +106,31 @@ import Testing
         var presentation: DiskReportPresentation
         var diskPageIsVisible = true
         private(set) var choices: [String] = []
+        private(set) var revealed: [String] = []
 
         init(report: DiskReport) { presentation = DiskReportPresentation(report: report) }
 
         func makeAction() throws -> () -> Void {
             let renderedReport = try #require(presentation.report)
             let tile = try #require(DiskTreemap(entries: renderedReport.entries ?? []).tiles.first)
-            let page = DashboardDiskPage(
-                preview: false, busy: false, report: renderedReport, directory: nil,
-                onChooseDirectory: {}, onRefresh: {}, onStop: {},
-                onPick: { self.choices.append($0.path) }, onReveal: { _, _ in },
-                showLargeFiles: .constant(false),
-                currentTreemapRevision: { self.diskPageIsVisible ? self.presentation.treemapRevision : nil }
-            )
+            let page = makePage(report: renderedReport)
             return { page.treemapPick(tile, report: renderedReport) }
+        }
+
+        func makeDirectoryActions(child: URL, parent: URL) throws -> [() -> Void] {
+            let renderedReport = try #require(presentation.report)
+            let page = makePage(report: renderedReport)
+            return [page.directoryAction(child), page.directoryAction(parent), page.revealAction(child.path, report: renderedReport)]
+        }
+
+        private func makePage(report: DiskReport) -> DashboardDiskPage {
+            DashboardDiskPage(
+                preview: false, busy: false, report: report, directory: nil,
+                onChooseDirectory: {}, onRefresh: {}, onStop: {},
+                onPick: { self.choices.append($0.path) }, onReveal: { path, _ in self.revealed.append(path) },
+                showLargeFiles: .constant(false),
+                currentReportRevision: { self.diskPageIsVisible ? self.presentation.reportRevision : nil }
+            )
         }
     }
 }

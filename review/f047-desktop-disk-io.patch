@@ -1,0 +1,642 @@
+diff --git a/cmd/status/main.go b/cmd/status/main.go
+index 7f840ac..d189f43 100644
+--- a/cmd/status/main.go
++++ b/cmd/status/main.go
+@@ -448,6 +448,15 @@ func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
+ }
+ 
+ func main() {
++	if isDesktopDiskIORequest(os.Args[1:], os.Getenv("MOLE_DESKTOP_DISK_IO") == "1") {
++		// Allocate only the sampler state; do not initialize or run the full collector.
++		var collector Collector
++		if err := writeDesktopDiskIO(os.Stdout, collector.collectDiskIOSample, time.Sleep); err != nil {
++			fmt.Fprintln(os.Stderr, "status: cannot write desktop disk I/O record")
++			os.Exit(1)
++		}
++		return
++	}
+ 	if code, keepGoing := parseArgs(os.Args[1:], os.Stdout, os.Stderr); !keepGoing {
+ 		os.Exit(code)
+ 	}
+diff --git a/cmd/status/desktop_disk_io.go b/cmd/status/desktop_disk_io.go
+new file mode 100644
+index 0000000..91f5780
+--- /dev/null
++++ b/cmd/status/desktop_disk_io.go
+@@ -0,0 +1,33 @@
++package main
++
++import (
++	"encoding/json"
++	"io"
++	"time"
++)
++
++// The desktop invokes the bundled executable directly. Leave public argument
++// parsing, help, and the legacy JSON/NDJSON and TUI collectors alone.
++func isDesktopDiskIORequest(args []string, optedIn bool) bool {
++	return optedIn && len(args) == 1 && args[0] == "--desktop-disk-io"
++}
++
++func writeDesktopDiskIO(stdout io.Writer, sample func() diskIOSample, wait func(time.Duration)) error {
++	record := struct {
++		Source    string   `json:"source"`
++		Available bool     `json:"available"`
++		Read      *float64 `json:"read_bytes_per_second,omitempty"`
++		Write     *float64 `json:"write_bytes_per_second,omitempty"`
++	}{Source: diskIOSourceIOKit}
++
++	// A cold observation only establishes a baseline. Use the actual interval
++	// measured by the sampler rather than this nominal pause for the rates.
++	if sample().state == diskIOWarmup {
++		wait(time.Second)
++		if next := sample(); next.state == diskIOReady {
++			read, write := next.readRate*(1<<20), next.writeRate*(1<<20)
++			record.Available, record.Read, record.Write = true, &read, &write
++		}
++	}
++	return json.NewEncoder(stdout).Encode(record)
++}
+diff --git a/cmd/status/desktop_disk_io_test.go b/cmd/status/desktop_disk_io_test.go
+new file mode 100644
+index 0000000..64c6436
+--- /dev/null
++++ b/cmd/status/desktop_disk_io_test.go
+@@ -0,0 +1,91 @@
++package main
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"reflect"
++	"testing"
++	"time"
++)
++
++func TestDesktopDiskIORequestDoesNotChangePublicDispatch(t *testing.T) {
++	for _, tc := range []struct {
++		args    []string
++		enabled bool
++		want    bool
++	}{
++		{[]string{"--desktop-disk-io"}, true, true},
++		{[]string{"--desktop-disk-io"}, false, false},
++		{[]string{"--desktop-disk-io", "--json"}, true, false},
++		{[]string{"--json"}, true, false},
++		{[]string{"--watch"}, true, false},
++		{[]string{"--help"}, true, false},
++		{nil, true, false},
++	} {
++		if got := isDesktopDiskIORequest(tc.args, tc.enabled); got != tc.want {
++			t.Errorf("private dispatch for %v with opt-in %v = %v, want %v", tc.args, tc.enabled, got, tc.want)
++		}
++	}
++	resetFlags(t)
++	var stdout, stderr bytes.Buffer
++	if code, keepGoing := parseArgs([]string{"--desktop-disk-io"}, &stdout, &stderr); code != 1 || keepGoing {
++		t.Fatal("public parser accepted the private argument")
++	}
++}
++
++func TestDesktopDiskIORecordRequiresComparableSamples(t *testing.T) {
++	start := time.Unix(100, 0)
++	zero := map[uint64]diskIOCounter{1: {}, 2: {}}
++	changed := map[uint64]diskIOCounter{1: {readBytes: 120, writeBytes: 80}, 2: {readBytes: 80, writeBytes: 20}}
++	replacement := map[uint64]diskIOCounter{1: {}, 3: {}}
++	unavailable := map[string]any{"source": "iokit", "available": false}
++	ready := func(read, write float64) map[string]any {
++		return map[string]any{"source": "iokit", "available": true, "read_bytes_per_second": read, "write_bytes_per_second": write}
++	}
++	for _, tc := range []struct {
++		name          string
++		first, second map[uint64]diskIOCounter
++		secondError   error
++		wantSamples   int
++		want          map[string]any
++	}{
++		{"verified zero", zero, zero, nil, 2, ready(0, 0)},
++		{"sum deltas over the measured interval", zero, changed, nil, 2, ready(100, 50)},
++		{"no baseline", nil, zero, nil, 1, unavailable},
++		{"missing second observation", zero, nil, errDarwinDiskIOStatsMissing, 2, unavailable},
++		{"failed second observation", zero, nil, errors.New("probe failed"), 2, unavailable},
++		{"changed devices", zero, replacement, nil, 2, unavailable},
++		{"counters reset", changed, zero, nil, 2, unavailable},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			at := start
++			var out bytes.Buffer
++			var sampler diskIOSampler
++			samples, waits := 0, 0
++			err := writeDesktopDiskIO(&out, func() diskIOSample {
++				samples++
++				if samples == 1 {
++					return sampler.observe(at, tc.first, nil)
++				}
++				return sampler.observe(at, tc.second, tc.secondError)
++			}, func(delay time.Duration) {
++				waits++
++				if delay != time.Second || samples != 1 {
++					t.Fatalf("unexpected pause %v after %d samples", delay, samples)
++				}
++				at = start.Add(2 * time.Second)
++			})
++			if err != nil {
++				t.Fatal(err)
++			}
++			if samples != tc.wantSamples || waits != tc.wantSamples-1 {
++				t.Fatalf("sampled %d times and paused %d times", samples, waits)
++			}
++			var got map[string]any
++			if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, tc.want) {
++				t.Fatalf("record = %s, want %v (decode error: %v)", out.String(), tc.want, err)
++			}
++		})
++	}
++}
+diff --git a/desktop/Sources/ResourceCore/BoundedReadCommand.swift b/desktop/Sources/ResourceCore/BoundedReadCommand.swift
+index 819a3b0..f37a863 100644
+--- a/desktop/Sources/ResourceCore/BoundedReadCommand.swift
++++ b/desktop/Sources/ResourceCore/BoundedReadCommand.swift
+@@ -2,6 +2,8 @@ import Darwin
+ import Foundation
+ 
+ enum BoundedReadCommand {
++    static let defaultOutputCap: UInt64 = 32 * 1024 * 1024
++
+     struct Result {
+         let status: Int32
+         let stdout: Data
+@@ -10,7 +12,7 @@ enum BoundedReadCommand {
+ 
+     @concurrent static func run(
+         _ file: URL, arguments: [String], timeout: TimeInterval,
+-        scanDeadline: TimeInterval = .infinity, cap: UInt64 = 32 * 1024 * 1024,
++        scanDeadline: TimeInterval = .infinity, cap: UInt64 = defaultOutputCap,
+         environment: [String] = []
+     ) async throws -> Result {
+         try Task.checkCancellation()
+diff --git a/desktop/Sources/ResourceCore/ReadOnlyCLI.swift b/desktop/Sources/ResourceCore/ReadOnlyCLI.swift
+index 6f856a8..db9de50 100644
+--- a/desktop/Sources/ResourceCore/ReadOnlyCLI.swift
++++ b/desktop/Sources/ResourceCore/ReadOnlyCLI.swift
+@@ -114,6 +114,31 @@ public struct InstalledApp: Decodable, Sendable, Identifiable {
+     public let name, bundle_id, source, uninstall_name, path, size: String
+ }
+ 
++public struct DiskIORates: Equatable, Sendable {
++    public let readBytesPerSecond, writeBytesPerSecond: Double
++
++    init?(readBytesPerSecond: Double, writeBytesPerSecond: Double) {
++        guard readBytesPerSecond.isFinite, readBytesPerSecond >= 0,
++              writeBytesPerSecond.isFinite, writeBytesPerSecond >= 0 else { return nil }
++        self.readBytesPerSecond = readBytesPerSecond
++        self.writeBytesPerSecond = writeBytesPerSecond
++    }
++}
++
++private struct DiskIOEvidence: Decodable, Sendable {
++    let source: String?
++    let available: Bool?
++    let read_bytes_per_second, write_bytes_per_second: Double?
++
++    var rates: DiskIORates? {
++        // A legacy status snapshot (including its disk_io zeros) is not evidence.
++        guard source == "iokit", available == true,
++              let read_bytes_per_second, let write_bytes_per_second else { return nil }
++        return DiskIORates(readBytesPerSecond: read_bytes_per_second,
++                           writeBytesPerSecond: write_bytes_per_second)
++    }
++}
++
+ public enum ReadRequest: Sendable {
+     case status, directory(URL), applications
+ 
+@@ -169,26 +194,36 @@ public struct ReadOnlyCLI: Sendable {
+     public func analyze(_ url: URL) async throws -> DiskReport { try await decode(.directory(url)) }
+     public func applications() async throws -> [InstalledApp] { try await decode(.applications) }
+ 
++    public func diskIO() async throws -> DiskIORates? {
++        let evidence: DiskIOEvidence = try await decode(
++            ("bin/status-go", ["--desktop-disk-io"], 3),
++            cap: 4 * 1024, environment: ["MOLE_DESKTOP_DISK_IO=1"]
++        )
++        return evidence.rates
++    }
++
+     private func decode<T: Decodable & Sendable>(_ request: ReadRequest) async throws -> T {
+-        let data = try await run(request)
+-        do { return try JSONDecoder().decode(T.self, from: data) }
+-        catch { throw CLIError.invalidJSON }
++        let directory: URL? = if case .directory(let url) = request { url } else { nil }
++        return try await decode(request.invocation, directory: directory)
+     }
+ 
+-    @concurrent private func run(_ request: ReadRequest) async throws -> Data {
++    @concurrent private func decode<T: Decodable & Sendable>(
++        _ cmd: (file: String, arguments: [String], seconds: Double), directory: URL? = nil,
++        cap: UInt64 = BoundedReadCommand.defaultOutputCap, environment: [String] = []
++    ) async throws -> T {
+         try Task.checkCancellation()
+-        if case .directory(let url) = request {
++        if let url = directory {
+             var directory: ObjCBool = false
+             guard url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue else { throw CLIError.invalidDirectory }
+         }
+-        let cmd = request.invocation
+         let file = root.appendingPathComponent(cmd.file)
+         guard FileManager.default.isExecutableFile(atPath: file.path) else { throw CLIError.missing(cmd.file) }
+         let result = try await BoundedReadCommand.run(
+-            file, arguments: cmd.arguments, timeout: cmd.seconds,
+-            environment: ["MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1"]
++            file, arguments: cmd.arguments, timeout: cmd.seconds, cap: cap,
++            environment: ["MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1"] + environment
+         )
+         guard result.status == 0 else { throw CLIError.failed(result.status) }
+-        return result.stdout
++        do { return try JSONDecoder().decode(T.self, from: result.stdout) }
++        catch { throw CLIError.invalidJSON }
+     }
+ }
+diff --git a/desktop/Sources/ResourceManagement/Dashboard.swift b/desktop/Sources/ResourceManagement/Dashboard.swift
+index 5200b92..04acfdc 100644
+--- a/desktop/Sources/ResourceManagement/Dashboard.swift
++++ b/desktop/Sources/ResourceManagement/Dashboard.swift
+@@ -48,6 +48,7 @@ struct DiskReportPresentation {
+ /// `AuxiliaryPage` provided by the counterpart module.
+ struct Dashboard: View {
+     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
++    @Environment(\.scenePhase) private var scenePhase
+ 
+     /// Offscreen / test injection. `preview == true` never launches a real
+     /// machine read, file picker, host-data read or system prompt; any data
+@@ -68,6 +69,8 @@ struct Dashboard: View {
+ 
+     // Preserved read-only read state.
+     @State private var snapshot: Snapshot?
++    @StateObject private var diskIO = DiskIOPolling()
++    @State private var diskIOVisit: UUID? = UUID()
+     @State private var diskPresentation = DiskReportPresentation()
+     @State private var apps: [InstalledApp]?
+     @State private var directory: URL?
+@@ -129,6 +132,11 @@ struct Dashboard: View {
+ 
+     private var visible: DesktopPage { selection }
+ 
++    private var activeDiskIOVisit: UUID? {
++        guard !preview, visible == .status, scenePhase == .active else { return nil }
++        return diskIOVisit
++    }
++
+     var body: some View {
+         ZStack(alignment: .topLeading) {
+             DashboardTheme.background(visible).ignoresSafeArea()
+@@ -145,6 +153,16 @@ struct Dashboard: View {
+             guard !preview else { return }
+             if snapshot == nil, visible == .status { refresh() }
+         }
++        .task(id: activeDiskIOVisit) { [visit = activeDiskIOVisit] in
++            guard let visit, visit == activeDiskIOVisit else { return }
++            await diskIO.poll { try await ReadOnlyCLI.locate().diskIO() }
++        }
++        .onChange(of: scenePhase) { _, phase in
++            if phase != .active, visible == .status, diskIOVisit != nil {
++                diskIOVisit = UUID()
++                diskIO.invalidate()
++            }
++        }
+         .onChange(of: selection) { _, new in
+             stop(); issue = nil
+             guard !preview else { return }
+@@ -152,7 +170,7 @@ struct Dashboard: View {
+             if new == .status, snapshot == nil { refresh() }
+         }
+         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
+-        .onDisappear { candidates?.resetSelection(); stop() }
++        .onDisappear { candidates?.resetSelection(); stop(); diskIO.invalidate() }
+         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
+             switch result {
+             case .success(let url):
+@@ -168,7 +186,7 @@ struct Dashboard: View {
+         HStack(spacing: 12) {
+             if busy {
+                 ProgressView("正在后台读取…").controlSize(.small)
+-                Button("取消读取", action: stop)
++                Button("取消读取", action: cancelCurrentRead)
+             }
+             if let issue {
+                 Label(issue, systemImage: "exclamationmark.circle")
+@@ -351,8 +369,9 @@ struct Dashboard: View {
+             busy: busy,
+             snapshot: snapshot,
+             onRefresh: refresh,
+-            onStop: stop,
+-            previewHealthExpanded: previewHealthExpanded
++            onStop: cancelCurrentRead,
++            previewHealthExpanded: previewHealthExpanded,
++            diskIO: activeDiskIOVisit == nil ? .unverified : diskIO.state
+         )
+     }
+ 
+@@ -402,6 +421,14 @@ struct Dashboard: View {
+         busy = false
+     }
+ 
++    private func cancelCurrentRead() {
++        stop()
++        if visible == .status {
++            diskIOVisit = nil
++            diskIO.invalidate()
++        }
++    }
++
+     private func discardCandidates() {
+         candidates?.resetSelection()
+         candidates = nil
+@@ -412,6 +439,7 @@ struct Dashboard: View {
+         stop(); issue = nil
+         let page = visible, url = directory, project = candidateRoot, ticket = generation
+         guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
++        if page == .status, diskIOVisit == nil { diskIOVisit = UUID() }
+         let scanRules: CandidateExclusions?
+         if page == .clean {
+             discardCandidates()
+@@ -473,6 +501,10 @@ struct Dashboard: View {
+ 
+     private func navigate(_ page: DesktopPage) {
+         stop(); issue = nil
++        if visible == .status, page != .status {
++            diskIOVisit = UUID()
++            diskIO.invalidate()
++        }
+         if selection == .clean { candidates?.resetSelection() }
+         selection = page
+         menuOpen = false
+diff --git a/desktop/Sources/ResourceManagement/DiskIOPolling.swift b/desktop/Sources/ResourceManagement/DiskIOPolling.swift
+new file mode 100644
+index 0000000..bf8b3e9
+--- /dev/null
++++ b/desktop/Sources/ResourceManagement/DiskIOPolling.swift
+@@ -0,0 +1,58 @@
++import Combine
++import Foundation
++import ResourceCore
++
++enum DiskIODisplay: Equatable {
++    case sampling, unverified, measured(DiskIORates)
++
++    var rows: [String] {
++        switch self {
++        case .sampling: ["采样中"]
++        case .unverified: ["未核验"]
++        case .measured(let rates):
++            ["读取 \(Self.rateText(rates.readBytesPerSecond))", "写入 \(Self.rateText(rates.writeBytesPerSecond))"]
++        }
++    }
++
++    private static func rateText(_ bytesPerSecond: Double) -> String {
++        if bytesPerSecond == 0 { return "0 B/s" }
++        if bytesPerSecond < 1 { return "< 1 B/s" }
++        let (scale, unit): (Double, String) = switch bytesPerSecond {
++        case 1_000_000_000...: (1_000_000_000, "GB/s")
++        case 1_000_000...: (1_000_000, "MB/s")
++        case 1_000...: (1_000, "KB/s")
++        default: (1, "B/s")
++        }
++        return "\((bytesPerSecond / scale).formatted(.number.precision(.fractionLength(0...1)))) \(unit)"
++    }
++}
++
++/// The dashboard's SwiftUI task owns the loop; no sampling survives the page.
++@MainActor
++final class DiskIOPolling: ObservableObject {
++    @Published private(set) var state: DiskIODisplay = .sampling
++    private var generation: UUID?
++
++    func invalidate() {
++        generation = nil
++        state = .sampling
++    }
++
++    func poll(
++        read: @MainActor () async throws -> DiskIORates?,
++        wait: @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }
++    ) async {
++        guard !Task.isCancelled else { return }
++        let ticket = UUID()
++        generation = ticket
++        state = .sampling
++        while generation == ticket && !Task.isCancelled {
++            let rates = try? await read()
++            // Cancellation alone is asynchronous when navigation changes.
++            // Reject a late result even before SwiftUI retires the old task.
++            guard generation == ticket, !Task.isCancelled else { return }
++            state = rates.map(DiskIODisplay.measured) ?? .unverified
++            do { try await wait() } catch { return }
++        }
++    }
++}
+diff --git a/desktop/Sources/ResourceManagement/StatusDashboardPage.swift b/desktop/Sources/ResourceManagement/StatusDashboardPage.swift
+index 1cb942a..d23e5e4 100644
+--- a/desktop/Sources/ResourceManagement/StatusDashboardPage.swift
++++ b/desktop/Sources/ResourceManagement/StatusDashboardPage.swift
+@@ -1,9 +1,8 @@
+ import ResourceCore
+ import SwiftUI
+ 
+-/// Status dashboard (reference 06). Only fields present in `Snapshot` are
+-/// rendered; GPU, battery, network rate, fan and per-process rows have no real
+-/// field, so those cards read 未采集 instead of a fabricated zero or curve.
++/// Status dashboard (reference 06). Render snapshot values and independently
++/// verified disk I/O; cards without evidence show 未采集.
+ struct StatusDashboardPage: View {
+     let preview: Bool
+     let busy: Bool
+@@ -13,6 +12,7 @@ struct StatusDashboardPage: View {
+ 
+     @State private var showHealthExplanation = false
+     var previewHealthExpanded = false
++    var diskIO: DiskIODisplay = .unverified
+ 
+     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+@@ -131,6 +131,13 @@ struct StatusDashboardPage: View {
+             } else {
+                 Text("未采集卷数据").font(.callout).foregroundStyle(.secondary)
+             }
++            VStack(alignment: .leading, spacing: 3) {
++                Text("磁盘读写（合计）").fontWeight(.medium)
++                ForEach(diskIO.rows, id: \.self) { Text($0).monospacedDigit() }
++            }
++            .font(.caption)
++            .foregroundStyle(.secondary)
++            .accessibilityElement(children: .combine)
+         }
+     }
+ 
+diff --git a/desktop/Tests/DesktopPresentationTests/StatusDashboardDiskIOTests.swift b/desktop/Tests/DesktopPresentationTests/StatusDashboardDiskIOTests.swift
+new file mode 100644
+index 0000000..777d6b7
+--- /dev/null
++++ b/desktop/Tests/DesktopPresentationTests/StatusDashboardDiskIOTests.swift
+@@ -0,0 +1,108 @@
++import Foundation
++@testable import ResourceCore
++@testable import ResourceManagement
++import Testing
++
++@MainActor
++@Suite struct StatusDashboardDiskIOTests {
++    @Test func onlyExactZeroPrintsZero() throws {
++        let rates = try #require(DiskIORates(readBytesPerSecond: 0, writeBytesPerSecond: 0.25))
++        let rows = DiskIODisplay.measured(rates).rows
++        #expect(rows == ["读取 0 B/s", "写入 < 1 B/s"])
++        #expect(DiskIODisplay.sampling.rows == ["采样中"])
++        #expect(DiskIODisplay.unverified.rows == ["未核验"])
++    }
++
++    @Test func initialAndReentrySamplesDoNotPublishPreviousVisit() async throws {
++        let polling = DiskIOPolling()
++        let previous = Probe()
++        let next = Probe()
++        let rates = try #require(DiskIORates(readBytesPerSecond: 0, writeBytesPerSecond: 0))
++        #expect(polling.state == .sampling)
++        let first = Task { await polling.poll(read: previous.read, wait: endLoop) }
++        await previous.started()
++        #expect(polling.state == .sampling)
++
++        // Invalidate before SwiftUI removes the old task. Even a probe that
++        // finishes despite leaving cannot publish into the new visit.
++        polling.invalidate()
++        let reentered = Task { await polling.poll(read: next.read, wait: endLoop) }
++        await next.started()
++        previous.finish(rates)
++        await first.value
++        #expect(polling.state == .sampling)
++        next.finish(rates)
++        await reentered.value
++        #expect(polling.state == .measured(rates))
++
++        polling.invalidate()
++        #expect(polling.state == .sampling)
++    }
++
++    @Test func cancelledReadDoesNotPublishAndFailedPollClearsPriorRate() async throws {
++        let polling = DiskIOPolling()
++        let probe = Probe()
++        let rates = try #require(DiskIORates(readBytesPerSecond: 42, writeBytesPerSecond: 0))
++        let cancelled = Task { await polling.poll(read: probe.read, wait: endLoop) }
++        await probe.started()
++        cancelled.cancel()
++        probe.finish(rates)
++        await cancelled.value
++        #expect(polling.state == .sampling)
++
++        let reader = SequenceProbe(rates: rates)
++        await polling.poll(read: reader.read, wait: reader.wait)
++        #expect(reader.completedIntervals == 2)
++        #expect(polling.state == .unverified)
++    }
++
++    private func endLoop() async throws { throw CancellationError() }
++
++    @MainActor private final class Probe {
++        private var sampling: CheckedContinuation<DiskIORates?, Never>?
++        private var ready: CheckedContinuation<Void, Never>?
++        func read() async -> DiskIORates? {
++            await withCheckedContinuation {
++                sampling = $0
++                ready?.resume()
++                ready = nil
++            }
++        }
++        func started() async {
++            if sampling == nil { await withCheckedContinuation { ready = $0 } }
++        }
++        func finish(_ value: DiskIORates?) {
++            sampling?.resume(returning: value)
++            sampling = nil
++        }
++    }
++
++    @MainActor private final class SequenceProbe {
++        let rates: DiskIORates
++        private(set) var completedIntervals = 0
++        init(rates: DiskIORates) { self.rates = rates }
++        func read() async throws -> DiskIORates? {
++            if completedIntervals == 0 { return rates }
++            throw CLIError.failed(1)
++        }
++        func wait() async throws {
++            completedIntervals += 1
++            if completedIntervals > 1 { throw CancellationError() }
++        }
++    }
++}
++
++private let diskIOCheckout = ProcessInfo.processInfo.environment["RESOURCE_DISK_IO_CHECKOUT"]
++
++@MainActor
++@Test(.enabled(if: diskIOCheckout != nil, "Requires an isolated checkout with a freshly built bin/status-go"))
++func liveDiskIOReachesDesktopPresentation() async throws {
++    let root = URL(fileURLWithPath: try #require(diskIOCheckout))
++    let cli = ReadOnlyCLI(root: root)
++    let polling = DiskIOPolling()
++    // Assert only the state: never log host values, even if the test fails.
++    await polling.poll(read: { try await cli.diskIO() }, wait: { throw CancellationError() })
++    let measured: Bool
++    if case .measured = polling.state { measured = true } else { measured = false }
++    #expect(measured, "The native private read must reach the measured state.")
++}
+diff --git a/desktop/Tests/ResourceCoreTests/ReadOnlyCLITests.swift b/desktop/Tests/ResourceCoreTests/ReadOnlyCLITests.swift
+index 1a4404b..9aa191d 100644
+--- a/desktop/Tests/ResourceCoreTests/ReadOnlyCLITests.swift
++++ b/desktop/Tests/ResourceCoreTests/ReadOnlyCLITests.swift
+@@ -61,6 +61,47 @@ private func script(_ body: String, at url: URL) throws {
+     await #expect(throws: CLIError.self) { try await cli.status() }
+ }
+ 
++@Test func diskIOUsesPrivateReadAndDoesNotChangeStatusSnapshot() async throws {
++    let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
++    let cli = ReadOnlyCLI(root: root)
++    let target = root.appendingPathComponent("bin/status-go")
++    try script("""
++    test "$#" = 1 && test "$MO_NO_OPLOG" = 1 && test "$MOLE_TEST_NO_AUTH" = 1 || exit 90
++    case "$HOME" in */resource-management-*/home) ;; *) exit 91 ;; esac
++    case "$1" in
++        --json)
++            test -z "$MOLE_DESKTOP_DISK_IO" || exit 92
++            printf '%s' '{"health_score":84,"disk_io":{"read_rate":0,"write_rate":0}}' ;;
++        --desktop-disk-io)
++            test "$MOLE_DESKTOP_DISK_IO" = 1 || exit 93
++            printf '%s' '{"source":"iokit","available":true,"read_bytes_per_second":0,"write_bytes_per_second":4096}' ;;
++        *) exit 94 ;;
++    esac
++    """, at: target)
++    #expect(try await cli.status().health_score == 84)
++    let rates = try #require(try await cli.diskIO())
++    #expect(rates.readBytesPerSecond == 0)
++    #expect(rates.writeBytesPerSecond == 4_096)
++}
++
++@Test func diskIORejectsLegacyAndUnverifiedRecords() async throws {
++    let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
++    let cli = ReadOnlyCLI(root: root)
++    let target = root.appendingPathComponent("bin/status-go")
++    for json in [
++        #"{"disk_io":{"read_rate":0,"write_rate":0}}"#,
++        #"{"source":"iokit","available":false}"#,
++        #"{"source":"iokit","available":true,"read_bytes_per_second":0}"#,
++        #"{"source":"iokit","available":true,"read_bytes_per_second":-1,"write_bytes_per_second":0}"#,
++        #"{"source":"unknown","available":true,"read_bytes_per_second":0,"write_bytes_per_second":0}"#
++    ] {
++        try script("printf '%s' '\(json)'", at: target)
++        #expect(try await cli.diskIO() == nil)
++    }
++    try script("exit 1", at: target)
++    await #expect(throws: CLIError.self) { try await cli.diskIO() }
++}
++
+ @Test func cancellationStopsLongRunningProcess() async throws {
+     let root = try checkout(); defer { try? FileManager.default.removeItem(at: root) }
+     let start = root.appendingPathComponent("pid")

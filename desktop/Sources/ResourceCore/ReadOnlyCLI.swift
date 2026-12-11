@@ -35,6 +35,7 @@ public struct Snapshot: Decodable, Sendable {
     public let health_score_msg: String?
     public let health_explanation: HealthExplanation?
     public let collected_at: String?
+    public let processRanking: ProcessRanking
 
     private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at }
 
@@ -47,6 +48,7 @@ public struct Snapshot: Decodable, Sendable {
         health_score_msg = try? values.decodeIfPresent(String.self, forKey: .health_score_msg)
         health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)
         collected_at = try values.decodeIfPresent(String.self, forKey: .collected_at)
+        processRanking = try ProcessRanking(from: decoder)
     }
 
     public var healthBreakdown: HealthBreakdown {
