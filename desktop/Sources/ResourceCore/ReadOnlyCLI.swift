@@ -83,6 +83,8 @@ public struct Snapshot: Decodable, Sendable {
     public let collected_at: String?
     public let processRanking: ProcessRanking
     public let bluetooth: [BluetoothAccessory]?
+    public let batteryEvidence: BatteryEvidence
+    public let networkDetail: NetworkDetail
 
     private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
 
@@ -98,6 +100,8 @@ public struct Snapshot: Decodable, Sendable {
         processRanking = try ProcessRanking(from: decoder)
         bluetooth = (try? values.nestedUnkeyedContainer(forKey: .bluetooth))
             .flatMap(BluetoothAccessory.decodeList)
+        batteryEvidence = try BatteryEvidence(from: decoder)
+        networkDetail = try NetworkDetail(from: decoder)
     }
 
     public var healthBreakdown: HealthBreakdown {
