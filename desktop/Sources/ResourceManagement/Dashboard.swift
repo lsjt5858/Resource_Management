@@ -1,0 +1,480 @@
+import AppKit
+import ResourceCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main struct ResourceManagementApp: App {
+    @NSApplicationDelegateAdaptor(ResourceManagementAppDelegate.self) private var appDelegate
+    @StateObject private var exclusionPreferences = CandidateExclusionPreferences()
+
+    var body: some Scene {
+        WindowGroup("资源管理") {
+            Dashboard(exclusionPreferences: exclusionPreferences).frame(minWidth: 820, minHeight: 530)
+        }
+    }
+}
+
+private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let app = notification.object as? NSApplication else { return }
+
+        // 通过 swift run 启动的可执行文件需要显式注册为普通应用，才会出现在 Dock。
+        _ = app.setActivationPolicy(.regular)
+
+        // SwiftPM's Bundle.module traps if the executable's resource bundle is missing.
+        let bundleURL = Bundle.main.bundleURL.appendingPathComponent("ResourceManagement_ResourceManagement.bundle")
+        guard Bundle(url: bundleURL) != nil,
+              let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
+              let image = NSImage(contentsOf: url), image.isValid else { return }
+
+        app.applicationIconImage = image
+    }
+}
+
+struct DiskReportPresentation {
+    var report: DiskReport? {
+        didSet { invalidateReportActions() }
+    }
+    private(set) var reportRevision = UUID()
+
+    init(report: DiskReport? = nil) { self.report = report }
+
+    // Refresh and cancellation may leave the same report visible.
+    mutating func invalidateReportActions() { reportRevision = UUID() }
+}
+
+/// Main window owned by the dashboard side. Navigation routes are declared in
+/// `ResourceCore.DesktopPage`; auxiliary surfaces are hosted through
+/// `AuxiliaryPage` provided by the counterpart module.
+struct Dashboard: View {
+    @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
+
+    /// Offscreen / test injection. `preview == true` never launches a real
+    /// machine read, file picker, host-data read or system prompt; any data
+    /// shown is the deterministic fixture from `PreviewSample`. Buttons stay
+    /// visible in the same disabled state as production.
+    let preview: Bool
+    let previewDisk: DiskReport?
+    let previewLargeFiles: Bool
+    let previewShowDistribution: Bool
+    let previewShowTreemap: Bool
+    let previewHealthExpanded: Bool
+    let previewSizeFilter: AppSizeFilter?
+    let softwareScenario: SoftwarePreviewScenario
+    let previewUpdateIgnored: Bool
+
+    @State private var selection: DesktopPage
+    @State private var menuOpen: Bool
+
+    // Preserved read-only read state.
+    @State private var snapshot: Snapshot?
+    @State private var diskPresentation = DiskReportPresentation()
+    @State private var apps: [InstalledApp]?
+    @State private var directory: URL?
+    @State private var showingPicker = false
+    @State private var search = ""
+    @State private var source = "全部来源"
+    @State private var reverse = false
+    @State private var ordering: AppOrdering = .name
+    @State private var showLargeFiles = false
+    @State private var candidateRoot: URL?
+    @State private var candidates: CandidateReviewSession?
+    @State private var candidateSnapshot = UUID()
+    @State private var candidateScanRevision: UUID?
+    @State private var showingExclusions = false
+    @State private var job: Task<Void, Never>?
+    @State private var generation = UUID()
+    @State private var busy = false
+    @State private var issue: String?
+
+    /// Routes hosted by the counterpart auxiliary module.
+    private static let auxiliaryRoutes: Set<DesktopPage> = [
+        .preferencesGeneral, .preferencesTools, .preferencesMenu,
+        .network, .speed, .menuPanel, .diagnostics, .tools, .about
+    ]
+
+    init(exclusionPreferences: CandidateExclusionPreferences,
+         initialPage: DesktopPage = .clean,
+         preview: Bool = false,
+         previewDisk: DiskReport? = nil,
+         previewLargeFiles: Bool = false,
+         previewShowDistribution: Bool = false,
+         previewShowTreemap: Bool = false,
+         previewSizeFilter: AppSizeFilter? = nil,
+         softwareScenario: SoftwarePreviewScenario = .initial,
+         previewUpdateIgnored: Bool = false,
+         previewSnapshot: Snapshot? = nil,
+         previewHealthExpanded: Bool = false) {
+        self.previewHealthExpanded = preview && previewHealthExpanded
+        self.previewUpdateIgnored = preview && previewUpdateIgnored
+        self.previewSizeFilter = preview ? previewSizeFilter : nil
+        self.previewShowDistribution = preview && previewShowDistribution
+        self.previewShowTreemap = preview && previewShowTreemap
+        self.softwareScenario = preview ? softwareScenario : .initial
+        self.exclusionPreferences = exclusionPreferences
+        self.preview = preview
+        self.previewDisk = previewDisk
+        self.previewLargeFiles = previewLargeFiles
+        // `.mainMenu` is the open-menu state over the clean background, not a
+        // standalone body route.
+        _selection = State(initialValue: initialPage == .mainMenu ? .clean : initialPage)
+        _menuOpen = State(initialValue: initialPage == .mainMenu)
+        _showLargeFiles = State(initialValue: previewLargeFiles)
+        if preview {
+            _snapshot = State(initialValue: (previewSnapshot ?? PreviewSample.snapshot()))
+            _apps = State(initialValue: PreviewSample.applications(includeUnknownCapacity: previewSizeFilter != nil))
+            _diskPresentation = State(initialValue: DiskReportPresentation(report: previewDisk))
+        }
+    }
+
+    private var visible: DesktopPage { selection }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            DashboardTheme.background(visible).ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+                chrome
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            guard !preview else { return }
+            if snapshot == nil, visible == .status { refresh() }
+        }
+        .onChange(of: selection) { _, new in
+            stop(); issue = nil
+            guard !preview else { return }
+            if new == .apps, apps == nil { refresh() }
+            if new == .status, snapshot == nil { refresh() }
+        }
+        .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
+        .onDisappear { candidates?.resetSelection(); stop() }
+        .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url):
+                if visible == .clean { candidateRoot = url; refresh() }
+                else if visible == .disk { showLargeFiles = false; pick(url) }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
+            }
+        }
+    }
+
+    private var chrome: some View {
+        HStack(spacing: 12) {
+            if busy {
+                ProgressView("正在后台读取…").controlSize(.small)
+                Button("取消读取", action: stop)
+            }
+            if let issue {
+                Label(issue, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(issue)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 4)
+    }
+
+    // MARK: - Top navigation
+
+    private var topBar: some View {
+        ZStack(alignment: .top) {
+            HStack {
+                Spacer()
+                localBadge
+            }
+            HStack {
+                Spacer()
+                navCluster
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .zIndex(1)
+    }
+
+    private var navCluster: some View {
+        HStack(spacing: 6) {
+            logoButton
+            ForEach(DesktopPage.primaryTabs, id: \.self) { tab in primaryTab(tab) }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(alignment: .topLeading) {
+            if menuOpen {
+                MainMenuDropdown(navigate: navigate)
+                    .offset(y: 48)
+            }
+        }
+    }
+
+    private var logoButton: some View {
+        Button {
+            menuOpen.toggle()
+        } label: {
+            Group {
+                if let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
+                   let image = NSImage(contentsOf: url), image.isValid {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "circle.fill")
+                }
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("menu.toggle")
+        .accessibilityLabel("主菜单")
+    }
+
+    private func primaryTab(_ tab: DesktopPage) -> some View {
+        let active = visible.primary == tab
+        return Button {
+            navigate(tab)
+        } label: {
+            Text(tab.title)
+                .font(.body.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(active ? Color.white : Color.clear, in: Capsule())
+                .foregroundStyle(active ? Color.black : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("route.\(tab.rawValue)")
+    }
+
+    /// Read-only local build marker. No activation, trial, purchase or license
+    /// flow exists in this pass; the badge states the fact instead of a brand.
+    private var localBadge: some View {
+        HStack(spacing: 6) {
+            Circle().fill(Color.secondary).frame(width: 8, height: 8)
+            Text("本地只读版").font(.callout)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.quaternary, in: Capsule())
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("build.readonly")
+        .accessibilityLabel("本地只读版：无激活或购买入口")
+    }
+
+    // MARK: - Content routing
+
+    @ViewBuilder private var content: some View {
+        switch visible {
+        case .clean:
+            cleanPage
+        case .apps, .updates, .startup:
+            appsPage
+        case .optimize:
+            PlaceholderDashboardPage(page: .optimize, preview: preview)
+        case .disk:
+            diskPage
+        case .status:
+            statusPage
+        case .ai:
+            PlaceholderDashboardPage(page: .ai, preview: preview)
+        case let page where Self.auxiliaryRoutes.contains(page):
+            AuxiliaryPage(page: page, snapshot: snapshot, navigate: navigate)
+        default:
+            PlaceholderDashboardPage(page: visible, preview: preview)
+        }
+    }
+
+    private var cleanPage: some View {
+        CleanDashboardPage(
+            preview: preview,
+            busy: busy,
+            candidateRoot: candidateRoot,
+            candidates: candidates,
+            candidateSnapshot: candidateSnapshot,
+            rulesAvailable: exclusionPreferences.rules != nil,
+            onChooseProject: { showingPicker = true },
+            onRefresh: refresh,
+            onStop: stop,
+            onOpenExclusions: { showingExclusions = true },
+            onRetryRules: { _ = exclusionPreferences.reloadRules() },
+            onExcludePath: { path in editExclusions { try $0.addPath(path) } },
+            onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
+        )
+        .sheet(isPresented: $showingExclusions) {
+            CandidateExclusionsView(preferences: exclusionPreferences)
+        }
+    }
+
+    private var appsPage: some View {
+        AppsDashboardPage(
+            active: visible,
+            preview: preview,
+            scenario: softwareScenario,
+            apps: apps,
+            onRefresh: refresh,
+            navigate: navigate,
+            search: $search,
+            source: $source,
+            reverse: $reverse,
+            ordering: $ordering,
+            previewSizeFilter: previewSizeFilter,
+            previewUpdateIgnored: previewUpdateIgnored
+        )
+    }
+
+    private var diskPage: some View {
+        DashboardDiskPage(
+            preview: preview,
+            busy: busy,
+            report: diskPresentation.report,
+            directory: directory,
+            onChooseDirectory: { showingPicker = true },
+            onRefresh: refresh,
+            onStop: stop,
+            onPick: pick,
+            onReveal: reveal,
+            showLargeFiles: $showLargeFiles,
+            previewShowDistribution: previewShowDistribution,
+            previewShowTreemap: previewShowTreemap,
+            currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
+        )
+    }
+
+    private var statusPage: some View {
+        StatusDashboardPage(
+            preview: preview,
+            busy: busy,
+            snapshot: snapshot,
+            onRefresh: refresh,
+            onStop: stop,
+            previewHealthExpanded: previewHealthExpanded
+        )
+    }
+
+    // MARK: - Read-only actions (preserved)
+
+    private func reveal(_ path: String, report: DiskReport) {
+        guard let url = report.revealURL(for: path) else {
+            issue = "项目已移动、不可访问，或不在当前扫描目录内。请刷新后重试。"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private func exclusionsChanged(_ rules: CandidateExclusions?) {
+        if let candidateScanRevision, candidateScanRevision != exclusionPreferences.revision {
+            stop()
+            if visible == .clean, rules != nil {
+                issue = "排除规则已更改，已停止扫描。请刷新后重新扫描。"
+            }
+        }
+        guard let rules else { discardCandidates(); return }
+        do { try candidates?.applyExclusions(rules) }
+        catch {
+            discardCandidates()
+            if visible == .clean { issue = "无法更新当前审查结果。请刷新后重新扫描。" }
+        }
+    }
+
+    private func editExclusions(_ edit: (inout CandidateExclusions) throws -> Void) {
+        issue = nil
+        do { try exclusionPreferences.update(edit) }
+        catch { issue = error.localizedDescription }
+    }
+
+    private func pick(_ url: URL) {
+        diskPresentation.report = nil; directory = url; refresh()
+    }
+
+    private func stop() {
+        generation = UUID()
+        if diskPresentation.report != nil {
+            diskPresentation.invalidateReportActions()
+        }
+        job?.cancel()
+        job = nil
+        candidateScanRevision = nil
+        busy = false
+    }
+
+    private func discardCandidates() {
+        candidates?.resetSelection()
+        candidates = nil
+    }
+
+    private func refresh() {
+        guard !preview else { return }
+        stop(); issue = nil
+        let page = visible, url = directory, project = candidateRoot, ticket = generation
+        guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
+        let scanRules: CandidateExclusions?
+        if page == .clean {
+            discardCandidates()
+            guard let rules = exclusionPreferences.reloadRules() else { return }
+            scanRules = rules
+        } else {
+            scanRules = nil
+        }
+        let scanRevision = exclusionPreferences.revision
+        candidateScanRevision = scanRules == nil ? nil : scanRevision
+        busy = true
+        job = Task {
+            defer {
+                if generation == ticket {
+                    busy = false
+                    job = nil
+                    candidateScanRevision = nil
+                }
+            }
+            do {
+                if page == .clean, let project, let scanRules {
+                    try Task.checkCancellation()
+                    let hasScope = project.startAccessingSecurityScopedResource()
+                    defer { if hasScope { project.stopAccessingSecurityScopedResource() } }
+                    let result = try await CandidateScan.scan(project, excluding: scanRules)
+                    guard generation == ticket else { return }
+                    guard exclusionPreferences.revision == scanRevision else {
+                        issue = "扫描期间排除规则已更改。请刷新后重新扫描。"
+                        return
+                    }
+                    candidates = CandidateReviewSession(report: result, exclusions: scanRules)
+                    candidateSnapshot = UUID()
+                    return
+                }
+                let cli = try ReadOnlyCLI.locate()
+                switch page {
+                case .status:
+                    let result = try await cli.status()
+                    if generation == ticket { snapshot = result }
+                case .disk:
+                    guard let url else { return }; let result = try await cli.analyze(url)
+                    if generation == ticket { diskPresentation.report = result }
+                case .apps:
+                    let result = try await cli.applications()
+                    if generation == ticket {
+                        apps = result
+                        if !appSources.contains(source) { source = "全部来源" }
+                    }
+                default: break
+                }
+            } catch is CancellationError {}
+            catch { if generation == ticket { issue = error.localizedDescription } }
+        }
+    }
+
+    private var appSources: [String] {
+        ["全部来源"] + Set((apps ?? []).map(\.source)).sorted()
+    }
+
+    private func navigate(_ page: DesktopPage) {
+        stop(); issue = nil
+        if selection == .clean { candidates?.resetSelection() }
+        selection = page
+        menuOpen = false
+    }
+}

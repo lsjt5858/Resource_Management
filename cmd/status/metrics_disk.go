@@ -608,9 +608,19 @@ func uint64AbsDiff(a, b uint64) uint64 {
 }
 
 func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
+	// gopsutil aggregates by BSD name and can coerce missing counters to
+	// zero. Keep that separate from the checked registry observation.
 	counters, err := disk.IOCounters()
+	result := c.recordDiskIO(now, counters, err)
+	result.sample = c.collectDiskIOSample()
+	return result
+}
+
+func (c *Collector) recordDiskIO(now time.Time, counters map[string]disk.IOCountersStat, err error) DiskIOStatus {
+	var result DiskIOStatus
+	// Keep the published rates, clock, and baseline rules for existing callers.
 	if err != nil || len(counters) == 0 {
-		return DiskIOStatus{}
+		return result
 	}
 
 	var total disk.IOCountersStat
@@ -622,7 +632,7 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	if c.lastDiskAt.IsZero() {
 		c.prevDiskIO = total
 		c.lastDiskAt = now
-		return DiskIOStatus{}
+		return result
 	}
 
 	elapsed := now.Sub(c.lastDiskAt).Seconds()
@@ -643,7 +653,101 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 		writeRate = 0
 	}
 
-	return DiskIOStatus{ReadRate: readRate, WriteRate: writeRate}
+	result.ReadRate, result.WriteRate = readRate, writeRate
+	return result
+}
+
+type diskIOSampleState uint8
+
+const (
+	diskIOWarmup diskIOSampleState = iota + 1
+	diskIOReady
+	diskIOMissing
+	diskIOFailed
+	diskIODevicesChanged
+	diskIOCountersReset
+	diskIOInvalidInterval
+)
+
+const diskIOSourceIOKit = "iokit"
+
+var errDarwinDiskIOStatsMissing = errors.New("missing IOKit disk statistics")
+
+type diskIOSample struct {
+	state     diskIOSampleState
+	source    string
+	sampledAt time.Time
+	interval  time.Duration
+	readRate  float64
+	writeRate float64
+}
+
+// A counter pair is recorded only after both properties have been validated.
+type diskIOCounter struct {
+	readBytes  uint64
+	writeBytes uint64
+}
+
+type diskIOSampler struct {
+	previous map[uint64]diskIOCounter // Registry IDs of the statistics owners.
+	lastAt   time.Time
+}
+
+func (s *diskIOSampler) observe(at time.Time, counters map[uint64]diskIOCounter, err error) diskIOSample {
+	result := diskIOSample{source: diskIOSourceIOKit, sampledAt: at}
+	if err != nil || len(counters) == 0 {
+		*s = diskIOSampler{}
+		result.state = diskIOMissing
+		if err != nil && !errors.Is(err, errDarwinDiskIOStatsMissing) {
+			result.state = diskIOFailed
+		}
+		return result
+	}
+
+	previous, lastAt := s.previous, s.lastAt
+	// The source returns a new map per read. A complete but incompatible
+	// observation becomes the next baseline; no deltas cross the change.
+	s.previous, s.lastAt = counters, at
+	if previous == nil {
+		result.state = diskIOWarmup
+		return result
+	}
+
+	elapsed := at.Sub(lastAt)
+	if elapsed <= 0 {
+		*s = diskIOSampler{}
+		result.state = diskIOInvalidInterval
+		return result
+	}
+	if len(previous) != len(counters) {
+		result.state = diskIODevicesChanged
+		return result
+	}
+
+	var read, write float64
+	var reset bool
+	for id, before := range previous {
+		after, ok := counters[id]
+		if !ok {
+			result.state = diskIODevicesChanged
+			return result
+		}
+		if after.readBytes < before.readBytes || after.writeBytes < before.writeBytes {
+			reset = true
+			continue
+		}
+		read += float64(after.readBytes - before.readBytes)
+		write += float64(after.writeBytes - before.writeBytes)
+	}
+	if reset {
+		result.state = diskIOCountersReset
+		return result
+	}
+
+	result.state, result.interval = diskIOReady, elapsed
+	result.readRate = read / (1 << 20) / elapsed.Seconds()
+	result.writeRate = write / (1 << 20) / elapsed.Seconds()
+	return result
 }
 
 func counterDelta(current, previous uint64) uint64 {

@@ -1,0 +1,153 @@
+import ResourceCore
+import SwiftUI
+
+/// Network traffic and speed-test surfaces after reference image 10. The
+/// snapshot exposes no per-process traffic or rate fields, so every readout
+/// that has no real field is marked 未采集; no curve, process row or speed
+/// result is fabricated.
+struct NetworkAuxiliaryView: View {
+    let active: DesktopPage
+    let navigate: (DesktopPage) -> Void
+
+    private var tabs: [DesktopPage] { DesktopPage.networkTabs }
+
+    private let panelWidth: CGFloat = 420
+
+    var body: some View {
+        ScrollView {
+            VStack {
+                VStack(alignment: .leading, spacing: 20) {
+                    tabStrip
+                    switch active {
+                    case .network: networkBody
+                    case .speed: speedBody
+                    default: EmptyView()
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: panelWidth)
+                .background(RoundedRectangle(cornerRadius: 16).fill(.quaternary))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(24)
+        }
+    }
+
+    private var tabStrip: some View {
+        HStack(spacing: 8) {
+            ForEach(tabs, id: \.self) { tab in
+                Button {
+                    navigate(tab)
+                } label: {
+                    Text(tab == .network ? "网络" : "测速")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("route.\(tab.rawValue)")
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(tab == active ? Color.primary.opacity(0.12) : Color.clear)
+                )
+                .foregroundStyle(tab == active ? Color.primary : Color.secondary)
+            }
+            Spacer()
+        }
+    }
+
+    private var networkBody: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            legend
+            HStack(spacing: 12) {
+                rateCard(name: "下载", color: .blue)
+                rateCard(name: "上传", color: .green)
+            }
+            chartPlaceholder
+            processList
+        }
+    }
+
+    private var legend: some View {
+        HStack(spacing: 20) {
+            LabeledDot(color: .blue, text: "下载")
+            LabeledDot(color: .green, text: "上传")
+        }
+    }
+
+    private func rateCard(name: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(name).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("未采集").font(.title.monospacedDigit())
+                Text("KB/s").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var chartPlaceholder: some View {
+        RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+            .frame(height: 150)
+            .overlay(Text("速率曲线未采集").font(.callout).foregroundStyle(.secondary))
+            .accessibilityLabel("速率曲线：未采集")
+    }
+
+    private var processList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("进程").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text("下载").font(.caption).foregroundStyle(.secondary)
+                Text("上传").font(.caption).foregroundStyle(.secondary)
+            }
+            Divider().opacity(0.4)
+            Text("未采集到按进程的网络数据。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 12)
+        }
+    }
+
+    private var speedBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("测速待对图", systemImage: "gauge")
+                .font(.headline)
+            Text("测速页没有单独的参考图：测速入口、结果、历史记录与延时数字均未接入。本页不生成临时速率、延迟或运营商信息。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            PlaceholderBadge(text: "待对图")
+        }
+    }
+}
+
+private struct LabeledDot: View {
+    let color: Color
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text).font(.callout)
+        }
+    }
+}
+
+/// Shared neutral badge used by placeholder surfaces.
+struct PlaceholderBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().strokeBorder(.secondary.opacity(0.3)))
+    }
+}

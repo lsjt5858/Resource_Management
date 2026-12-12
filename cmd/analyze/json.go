@@ -32,9 +32,10 @@ type jsonEntry struct {
 	Path       string    `json:"path"`
 	Size       int64     `json:"size"`
 	IsDir      bool      `json:"is_dir"`
-	Insight    bool      `json:"insight,omitempty"`
-	Cleanable  bool      `json:"cleanable,omitempty"`
-	LastAccess string    `json:"last_access,omitempty"`
+	Insight     bool      `json:"insight,omitempty"`
+	Cleanable   bool      `json:"cleanable,omitempty"`
+	LastAccess  string    `json:"last_access,omitempty"`
+	ModifiedAt  string    `json:"modified_at,omitempty"`
 }
 
 type jsonFileEntry struct {
@@ -279,6 +280,12 @@ func jsonEntriesFromDirEntries(entries []dirEntry, isOverview bool, insightPaths
 
 		if !entry.LastAccess.IsZero() {
 			item.LastAccess = entry.LastAccess.UTC().Format(time.RFC3339)
+		}
+		// modified_at is the entry's modification time, kept distinct from the
+		// access-time last_access. Zero (aggregate row, partial/unavailable, or
+		// metadata without a mtime) omits the field instead of emitting the epoch.
+		if !entry.ModTime.IsZero() {
+			item.ModifiedAt = entry.ModTime.UTC().Format(time.RFC3339)
 		}
 
 		output = append(output, item)

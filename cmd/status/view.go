@@ -428,8 +428,11 @@ func renderCPUCard(cpu CPUStatus, thermal ThermalStatus, cpuCores int) cardData 
 }
 
 func renderMemoryCard(mem MemoryStatus, cardWidth int) cardData {
-	// Check if swap is being used (or at least allocated).
-	hasSwap := mem.SwapTotal > 0 || mem.SwapUsed > 0
+	// Check if swap is being used (or at least allocated). A failed probe is
+	// marked unavailable; do not render its zero bytes as a real empty swap.
+	// A nil marker keeps the legacy behavior: bytes speak for themselves.
+	swapProbeOK := mem.SwapAvailable == nil || *mem.SwapAvailable
+	hasSwap := swapProbeOK && (mem.SwapTotal > 0 || mem.SwapUsed > 0)
 
 	var lines []string
 	// Line 1: Used

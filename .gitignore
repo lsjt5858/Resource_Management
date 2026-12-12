@@ -65,6 +65,10 @@ WARP.md
 journal/
 .cursorrules
 
+# Local SwiftPM build products
+/desktop/.build/
+/desktop/.swiftpm/
+
 # Go build artifacts (development)
 cmd/analyze/analyze
 cmd/status/status

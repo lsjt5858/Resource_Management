@@ -1,0 +1,538 @@
+import ResourceCore
+import SwiftUI
+
+/// Disk analysis surface (reference 05). Hosts both wired secondary results:
+/// directory contents and ranked largest files. In preview mode the report is
+/// the injected `previewDisk` fixture; no folder picker or CLI read runs, but
+/// the same buttons remain visible in a disabled state.
+struct DashboardDiskPage: View {
+    let preview: Bool
+    let busy: Bool
+    let report: DiskReport?
+    let directory: URL?
+    let onChooseDirectory: () -> Void
+    let onRefresh: () -> Void
+    let onStop: () -> Void
+    let onPick: (URL) -> Void
+    let onReveal: (String, DiskReport) -> Void
+    private let renderedReportRevision: UUID?
+    private let currentReportRevision: (() -> UUID?)?
+
+    @Binding var showLargeFiles: Bool
+
+    /// 离屏 / 共享 harness 专用：仅决定初始是否落在「占用分布」视图；目录内容、
+    /// 最大文件、占用分布三个视图在生产与预览中同样可见。原有参数的标签、
+    /// 类型与顺序保持不变。
+    var previewShowDistribution: Bool
+
+    /// 离屏 / 共享 harness 专用：仅决定初始是否落在「占用面积图」视图。生产
+    /// 环境传入也不预选；预览中该标志不触发任何实际回调。
+    var previewShowTreemap: Bool
+
+    @State private var showDistribution: Bool
+    @State private var showTreemap: Bool
+
+    private enum LocalView { case directory, largeFiles, distribution, treemap }
+
+    /// 测试可见：当前是否选中分布视图。
+    var distributionIsSelected: Bool { showDistribution }
+
+    /// 测试可见：当前是否选中面积图视图。
+    var treemapIsSelected: Bool { showTreemap }
+
+    private var localView: LocalView {
+        if showTreemap { return .treemap }
+        if showDistribution { return .distribution }
+        return showLargeFiles ? .largeFiles : .directory
+    }
+
+    private var viewBinding: Binding<LocalView> {
+        Binding(
+            get: { localView },
+            set: {
+                showTreemap = ($0 == .treemap)
+                showDistribution = ($0 == .distribution)
+                showLargeFiles = ($0 == .largeFiles)
+            }
+        )
+    }
+
+    init(preview: Bool, busy: Bool, report: DiskReport?, directory: URL?,
+         onChooseDirectory: @escaping () -> Void,
+         onRefresh: @escaping () -> Void,
+         onStop: @escaping () -> Void,
+         onPick: @escaping (URL) -> Void,
+         onReveal: @escaping (String, DiskReport) -> Void,
+         showLargeFiles: Binding<Bool>,
+         previewShowDistribution: Bool = false,
+         previewShowTreemap: Bool = false,
+         currentReportRevision: (() -> UUID?)? = nil) {
+        self.preview = preview
+        self.busy = busy
+        self.report = report
+        self.directory = directory
+        self.onChooseDirectory = onChooseDirectory
+        self.onRefresh = onRefresh
+        self.onStop = onStop
+        self.onPick = onPick
+        self.onReveal = onReveal
+        self.renderedReportRevision = currentReportRevision?()
+        self.currentReportRevision = currentReportRevision
+        self._showLargeFiles = showLargeFiles
+        self.previewShowDistribution = previewShowDistribution
+        self.previewShowTreemap = previewShowTreemap
+        self._showDistribution = State(initialValue: preview && previewShowDistribution)
+        self._showTreemap = State(initialValue: preview && previewShowTreemap)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let report {
+                reportBody(report)
+            } else {
+                emptyState
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            DashboardCenterpiece(accent: DashboardTheme.accent(.disk))
+            Text("按占用浏览目录与最大文件；部分或无法读取的结果不计作空目录。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("查看空间去向", action: onChooseDirectory)
+                    .disabled(preview)
+                if preview { SampleBadge() }
+            }
+            if preview {
+                Text("预览样例：未注入目录结果。").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func reportBody(_ report: DiskReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(report.path)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer()
+                if preview { SampleBadge() }
+                Button("选择目录…", action: onChooseDirectory)
+                    .disabled(preview)
+                if !preview {
+                    if busy { Button("取消读取", action: onStop) }
+                    else { Button("刷新", action: onRefresh) }
+                }
+            }
+            HStack {
+                if !preview,
+                   let directory,
+                   directory.deletingLastPathComponent().path != directory.path {
+                    Button("上一级", action: directoryAction(directory.deletingLastPathComponent()))
+                }
+                Text(DashboardFormat.scanDescription(report.scan_status, report.total_size))
+                if let files = report.total_files {
+                    Text("已统计 \(files) 个文件").foregroundStyle(.secondary)
+                } else if report.scan_status == "complete" {
+                    Text("未计入文件").foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .font(.callout)
+
+            Picker("视图", selection: viewBinding) {
+                Text("目录内容").tag(LocalView.directory)
+                Text("最大文件").tag(LocalView.largeFiles)
+                Text("占用分布").tag(LocalView.distribution)
+                Text("占用面积图").tag(LocalView.treemap)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 520)
+
+            switch localView {
+            case .directory: entries(report)
+            case .largeFiles: largeFiles(report)
+            case .distribution: distribution(report)
+            case .treemap: treemap(report)
+            }
+        }
+    }
+
+    private func largeFiles(_ report: DiskReport) -> some View {
+        let files = report.rankedLargeFiles
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("按上游返回的扫描范围和占用排序；未返回时不代表不存在大文件。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if files.isEmpty {
+                ContentUnavailableView(
+                    "没有返回大文件",
+                    systemImage: "doc",
+                    description: Text(report.scan_status == "complete" ? "扫描未找到符合上游条件的文件。" : "本次结果未完整覆盖该目录。")
+                )
+            } else {
+                Table(files) {
+                    TableColumn("文件") { row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.name)
+                            Text(row.path).font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    TableColumn("占用") { Text(DashboardFormat.scanDescription("complete", $0.size)).monospacedDigit() }.width(100)
+                    TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func entries(_ report: DiskReport) -> some View {
+        let rows = (report.entries ?? []).sorted {
+            $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if rows.isEmpty {
+                ContentUnavailableView(
+                    report.scan_status == "complete" ? "目录为空" : "没有可读取的条目",
+                    systemImage: "folder"
+                )
+            } else {
+                Table(rows) {
+                    TableColumn("名称") { entry in
+                        if entry.is_dir {
+                            Button(action: directoryAction(URL(fileURLWithPath: entry.path))) {
+                                Label(entry.name, systemImage: "folder")
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(preview)
+                            .help("进入目录")
+                        } else {
+                            Label(entry.name, systemImage: "doc")
+                        }
+                    }
+                    TableColumn("占用") {
+                        Text(DashboardFormat.scanDescription($0.scan_status, $0.size)).monospacedDigit()
+                    }
+                    .width(min: 120, ideal: 150)
+                    TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - Treemap (F035)
+
+    private func treemap(_ report: DiskReport) -> some View {
+        let tree = DiskTreemap(entries: report.entries ?? [])
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("占用面积图").font(.callout)
+                TreemapPendingBadge()
+            }
+
+            Text("面积只绘制本次返回、可核验且实测占用 >0 的直接条目；0 B 实测、部分读取（下界）、不可用与未知条目单列提示，不拼入面积，也不代表整盘占用。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 16) {
+                distributionStat(title: "实测合计",
+                                 value: tree.hasMeasuredArea
+                                    ? (tree.measuredBytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tree.measuredBytes))
+                                    : "未能测量",
+                                 detail: "\(tree.tiles.count) 个瓦片")
+                distributionStat(title: "0 B 实测", value: "\(tree.excluded.zeroMeasured)", detail: "报告占用为零")
+                distributionStat(title: "部分（下界）", value: "\(tree.excluded.partial)",
+                                 detail: tree.excluded.partialLowerBoundBytes > 0
+                                     ? "至少 \(DashboardFormat.bytes(tree.excluded.partialLowerBoundBytes))" : "未能测量")
+                distributionStat(title: "不可用", value: "\(tree.excluded.unavailable)", detail: "未测得占用")
+                distributionStat(title: "状态未知", value: "\(tree.excluded.unknown)", detail: "不计作 0")
+            }
+
+            if !tree.hasMeasuredArea {
+                ContentUnavailableView(
+                    "没有可绘制的实测占用",
+                    systemImage: "square.3.stack.3d",
+                    description: Text("本次结果缺少 complete 且占用 >0 的条目；部分或不可用结果不暗示覆盖整盘。")
+                )
+            } else {
+                treemapCanvas(tree, report: report)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func treemapCanvas(_ tree: DiskTreemap, report: DiskReport) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(tree.tiles.enumerated()), id: \.element.id) { index, tile in
+                    treemapTile(tile, index: index, count: tree.tiles.count, size: geo.size, report: report)
+                }
+            }
+        }
+        .frame(height: 320)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func treemapTile(_ tile: DiskTreemap.Tile, index: Int, count: Int, size: CGSize, report: DiskReport) -> some View {
+        let rect = tile.rect
+        let frame = CGRect(
+            x: rect.x * size.width,
+            y: rect.y * size.height,
+            width: max(0, rect.width * size.width),
+            height: max(0, rect.height * size.height)
+        )
+        let label = VStack(alignment: .leading, spacing: 2) {
+            Text(tile.name).lineLimit(1).truncationMode(.middle)
+            Text(tile.bytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tile.bytes))
+                .font(.caption).monospacedDigit()
+        }
+        Group {
+            if tile.isDirectory, !tile.isAggregate {
+                // 只允许进入当前报告的直接目录；校验在点击时完成，渲染阶段不访问磁盘。
+                Button { treemapPick(tile, report: report) } label: { label }
+                    .buttonStyle(.plain)
+                    .disabled(preview)
+                    .help("进入目录")
+            } else {
+                label
+            }
+        }
+        .padding(4)
+        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+        .background(Self.tileColor(index: index, count: count).opacity(0.9))
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.15), lineWidth: 1))
+        .position(x: frame.midX, y: frame.midY)
+    }
+
+    /// 点击时校验：绝对路径、无 `..` 穿越、词法父目录等于报告根路径、命中当前
+    /// 报告的直接目录条目；再复用 `report.revealURL` 复核解析后仍在目录内，
+    /// 并确认存在且为目录（不是文件）。渲染阶段不调用本方法。
+    /// internal 仅供离屏契约测试复用，不对外暴露。
+    static func safeDirectChildURL(path: String, report: DiskReport) -> URL? {
+        guard path.hasPrefix("/"), report.path.hasPrefix("/"),
+              !path.utf8.contains(0), !report.path.utf8.contains(0) else { return nil }
+        // Check raw path components before URL normalization.
+        guard !path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }),
+              !report.path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }) else { return nil }
+
+        let root = URL(fileURLWithPath: report.path)
+        let rootPath = root.standardizedFileURL.path
+        let candidate = URL(fileURLWithPath: path)
+        let parent = candidate.deletingLastPathComponent().standardizedFileURL.path
+        // 词法父目录必须就是报告根，后代路径（如 /root/a/b）不允许下钻。
+        guard parent == rootPath else { return nil }
+
+        guard let entry = report.entries?.first(where: { $0.is_dir && $0.path == path }) else { return nil }
+
+        guard let resolved = report.revealURL(for: path),
+              resolved.deletingLastPathComponent().standardizedFileURL.path == root.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+        // CLI marks symlinks by appending " →" to the actual name. An ordinary
+        // reported directory must not silently redirect to another sibling.
+        let name = candidate.lastPathComponent
+        guard entry.name == name + " →" || resolved.lastPathComponent.utf8.elementsEqual(name.utf8) else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return resolved
+    }
+
+    func treemapPick(_ tile: DiskTreemap.Tile, report: DiskReport) {
+        guard canActOnReport,
+              let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
+        onPick(url)
+    }
+
+    private static func tileColor(index: Int, count: Int) -> Color {
+        let hue = count > 1 ? Double(index) / Double(count - 1) : 0.08
+        return Color(hue: hue, saturation: 0.5, brightness: 0.72)
+    }
+
+    /// 面积图样式待对照设计图；仅出现在面积图面板，不影响目录列表。
+    private struct TreemapPendingBadge: View {
+        var body: some View {
+            Text("待对图")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+                .background(Capsule().strokeBorder(.secondary.opacity(0.35)))
+                .accessibilityLabel("面积图样式待对照设计图")
+        }
+    }
+
+    // MARK: - Distribution (F037)
+
+    private func distribution(_ report: DiskReport) -> some View {
+        let distribution = DiskDistribution(entries: report.entries ?? [])
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("仅按本次结果的直接条目分组；未递归子目录、未扩大扫描。目录占用为 CLI 汇总，不统计其内部文件；文件类型按扩展名推断。修改时间不等于最近使用时间；未携带 modified_at 的条目归为未提供。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 16) {
+                    distributionStat(title: "完整条目", value: "\(distribution.complete.count)", detail: Self.measuredDescription(distribution.complete.isEmpty ? nil : distribution.measuredBytes))
+                    distributionStat(title: "部分测得（下界）", value: "\(distribution.partial.count)", detail: distribution.partialLowerBoundBytes > 0 ? "至少 \(Self.measuredDescription(distribution.partialLowerBoundBytes))" : "未能测量")
+                    distributionStat(title: "不可用", value: "\(distribution.unavailable.count)", detail: "未测得占用")
+                    distributionStat(title: "状态未知", value: "\(distribution.unknown.count)", detail: "不计作 0")
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    bucketTable(distribution)
+                    extensionTable(distribution)
+                }
+
+                if report.scan_status != "complete" {
+                    Text("目录结果不完整；以下只覆盖本次返回的条目。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                mtimeTable(distribution)
+
+                measurementExceptions(distribution)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func distributionStat(title: String, value: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.headline).monospacedDigit()
+            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+
+    private func bucketTable(_ distribution: DiskDistribution) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("大小区间（仅完整条目，互斥）").font(.callout)
+            Table(distribution.sizeBuckets) {
+                TableColumn("区间") { Text($0.label) }
+                TableColumn("条目") { Text("\($0.count)").monospacedDigit() }.width(60)
+                TableColumn("实测占用") { Text(Self.measuredDescription($0.count == 0 ? nil : $0.bytes)).monospacedDigit() }.width(120)
+            }
+            .frame(height: 235)
+        }
+    }
+
+    private func extensionTable(_ distribution: DiskDistribution) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("文件类型（按扩展名推断）").font(.callout)
+            let hasMeasuredDirectory = distribution.complete.contains(where: \.isDirectory)
+            let hasMeasuredFile = distribution.complete.contains { !$0.isDirectory }
+            Text("目录 \(distribution.directoryCount) 项 · 已测 \(Self.measuredDescription(hasMeasuredDirectory ? distribution.directoryMeasuredBytes : nil))；文件 \(distribution.fileCount) 项 · 已测 \(Self.measuredDescription(hasMeasuredFile ? distribution.fileMeasuredBytes : nil))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if distribution.extensionGroups.isEmpty {
+                ContentUnavailableView("没有文件条目", systemImage: "doc")
+            } else {
+                Table(distribution.extensionGroups) {
+                    TableColumn("扩展名") { Text($0.extensionHint) }
+                    TableColumn("文件数") { Text("\($0.count)").monospacedDigit() }.width(70)
+                    TableColumn("实测占用") { Text($0.measuredBytes.map { DashboardFormat.bytes($0) } ?? "未能测量").monospacedDigit() }.width(120)
+                }
+                .frame(height: 205)
+            }
+        }
+    }
+
+    private func mtimeTable(_ distribution: DiskDistribution) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("修改时间分布（修改时间，非最近使用）").font(.callout)
+            if !distribution.mtimeCollected {
+                Text("本次结果未携带可核验的修改时间。").font(.caption).foregroundStyle(.secondary)
+            }
+            Table(distribution.mtimeBuckets) {
+                TableColumn("分组") { Text($0.label) }
+                TableColumn("条目") { Text("\($0.count)").monospacedDigit() }.width(70)
+            }
+            .frame(height: 215)
+        }
+    }
+
+    private func measurementExceptions(_ distribution: DiskDistribution) -> some View {
+        let rows = distribution.partial + distribution.unavailable + distribution.unknown
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("部分 / 不可用 / 未知条目（不纳入精确分桶）").font(.callout)
+            if rows.isEmpty {
+                Text("本次结果没有部分测得或不可用的条目。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Table(rows) {
+                    TableColumn("名称") { Text($0.name).lineLimit(1).truncationMode(.middle) }
+                    TableColumn("类型") { Text($0.isDirectory ? "目录" : "文件") }.width(60)
+                    TableColumn("状态") { Text(Self.statusLabel($0.measurement)) }.width(110)
+                    TableColumn("占用") { Text(Self.sizeDescription($0)).monospacedDigit() }.width(140)
+                    TableColumn("修改时间") { Text(Self.mtimeDescription($0)).monospacedDigit() }.width(120)
+                }
+                .frame(height: 150)
+            }
+        }
+    }
+
+    private static func statusLabel(_ measurement: DiskDistribution.Measurement) -> String {
+        switch measurement {
+        case .complete: "完整"
+        case .partial: "部分（下界）"
+        case .unavailable: "不可用"
+        case .unknown: "未知"
+        }
+    }
+
+    private static func measuredDescription(_ bytes: UInt64?) -> String {
+        guard let bytes else { return "未能测量" }
+        if bytes == 0 { return "0 B" }
+        if bytes > UInt64(Int64.max) { return "超出显示范围" }
+        return DashboardFormat.bytes(bytes)
+    }
+
+    private static func sizeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {
+        guard let size = entry.size, size >= 0 else { return "未能测量" }
+        return entry.measurement == .partial ? "至少 \(DashboardFormat.bytes(UInt64(clamping: size)))" : DashboardFormat.bytes(UInt64(clamping: size))
+    }
+
+    private static func mtimeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {
+        switch entry.mtimeStatus {
+        case .measured(let date):
+            return date.formatted(date: .abbreviated, time: .omitted)
+        case .abnormal(let date):
+            return "异常 " + date.formatted(date: .abbreviated, time: .omitted)
+        case .unparseable:
+            return "无法解析"
+        case .missing:
+            return "未提供"
+        }
+    }
+
+    func directoryAction(_ url: URL) -> () -> Void {
+        { if canActOnReport { onPick(url) } }
+    }
+
+    func revealAction(_ path: String, report: DiskReport) -> () -> Void {
+        { if canActOnReport { onReveal(path, report) } }
+    }
+
+    private var canActOnReport: Bool {
+        guard !preview, let renderedReportRevision else { return false }
+        return renderedReportRevision == currentReportRevision?()
+    }
+
+    private func revealButton(_ path: String, report: DiskReport) -> some View {
+        Button("在访达显示", action: revealAction(path, report: report))
+            .buttonStyle(.link)
+            .disabled(preview)
+    }
+}

@@ -1,20 +1,15 @@
 {
   "name": "mole",
   "description": "Drive the Mole CLI (mo) safely on macOS and Windows: find what uses disk space, preview cleanup with --dry-run, uninstall apps, and read system health and cleanup history.",
-  "author": {
-    "name": "Tw93",
-    "email": "hitw93@gmail.com",
-    "url": "https://github.com/tw93"
-  },
-  "homepage": "https://github.com/tw93/Mole",
-  "repository": "https://github.com/tw93/Mole",
+  "homepage": "https://github.com/lsjt5858/Resource_Management",
+  "repository": "https://github.com/lsjt5858/Resource_Management",
   "license": "GPL-3.0",
   "skills": "./skills/",
   "interface": {
-    "displayName": "Mole",
+    "displayName": "Resource Management CLI",
     "shortDescription": "Clean and inspect your computer with the Mole CLI",
-    "developerName": "Tw93",
+    "developerName": "Resource Management",
     "category": "Productivity",
-    "websiteURL": "https://mole.fit"
+    "websiteURL": "https://github.com/lsjt5858/Resource_Management"
   }
 }

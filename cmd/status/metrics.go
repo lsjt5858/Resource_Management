@@ -60,15 +60,16 @@ func (rb *RingBuffer) Slice() []float64 {
 }
 
 type MetricsSnapshot struct {
-	CollectedAt    time.Time    `json:"collected_at"`
-	Host           string       `json:"host"`
-	Platform       string       `json:"platform"`
-	Uptime         string       `json:"uptime"`
-	UptimeSeconds  uint64       `json:"uptime_seconds"`
-	Procs          uint64       `json:"procs"`
-	Hardware       HardwareInfo `json:"hardware"`
-	HealthScore    int          `json:"health_score"`     // 0-100 system health score
-	HealthScoreMsg string       `json:"health_score_msg"` // Brief explanation
+	CollectedAt       time.Time          `json:"collected_at"`
+	Host              string             `json:"host"`
+	Platform          string             `json:"platform"`
+	Uptime            string             `json:"uptime"`
+	UptimeSeconds     uint64             `json:"uptime_seconds"`
+	Procs             uint64             `json:"procs"`
+	Hardware          HardwareInfo       `json:"hardware"`
+	HealthScore       int                `json:"health_score"`     // 0-100 system health score
+	HealthScoreMsg    string             `json:"health_score_msg"` // Brief explanation
+	HealthExplanation *HealthExplanation `json:"health_explanation,omitempty"`
 
 	CPU                   CPUStatus          `json:"cpu"`
 	GPU                   []GPUStatus        `json:"gpu"`
@@ -106,6 +107,8 @@ type HardwareInfo struct {
 type DiskIOStatus struct {
 	ReadRate  float64 `json:"read_rate"`  // MB/s
 	WriteRate float64 `json:"write_rate"` // MB/s
+
+	sample diskIOSample // Internal evidence; the JSON fields keep their legacy semantics.
 }
 
 type ProcessInfo struct {
@@ -136,6 +139,7 @@ type CPUStatus struct {
 	LogicalCPU       int       `json:"logical_cpu"`
 	PCoreCount       int       `json:"p_core_count"` // Performance cores (Apple Silicon)
 	ECoreCount       int       `json:"e_core_count"` // Efficiency cores (Apple Silicon)
+	usageSource      cpuUsageSource
 }
 
 type GPUStatus struct {
@@ -154,8 +158,15 @@ type MemoryStatus struct {
 	UsedPercent float64 `json:"used_percent"`
 	SwapUsed    uint64  `json:"swap_used"`
 	SwapTotal   uint64  `json:"swap_total"`
-	Cached      uint64  `json:"cached"`   // File cache that can be freed if needed
-	Pressure    string  `json:"pressure"` // macOS memory pressure: normal/warn/critical
+	// SwapAvailable classifies the swap probe. nil means unknown (older schema
+	// or an unclassified sample), false means the swap read failed and the
+	// zero bytes below must not be read as "no swap", true means the probe
+	// succeeded and the bytes are real.
+	SwapAvailable     *bool   `json:"swap_available,omitempty"`
+	CompressedBytes   *uint64 `json:"compressed_bytes,omitempty"` // Physical pages occupied by the compressor.
+	CompressionStatus string  `json:"compression_status,omitempty"`
+	Cached            uint64  `json:"cached"`   // File cache that can be freed if needed
+	Pressure          string  `json:"pressure"` // macOS memory pressure: normal/warn/critical
 }
 
 type DiskStatus struct {
@@ -259,6 +270,7 @@ type Collector struct {
 	cachedGPUUsage      float64
 	prevDiskIO          disk.IOCountersStat
 	lastDiskAt          time.Time
+	diskIOSampler       diskIOSampler
 
 	watchMu           sync.Mutex
 	processWatch      ProcessWatchConfig
@@ -293,21 +305,23 @@ type collectedMetrics struct {
 type snapshotEnrichment struct {
 	// When adding MetricsSnapshot fields, update
 	// TestMetricsSnapshotFieldsHaveCollectionClassifications.
-	hardware       HardwareInfo
-	cpuPCores      int
-	cpuECores      int
-	memoryCached   uint64
-	memoryPressure string
-	disks          []DiskStatus
-	hasDisks       bool
-	gpu            []GPUStatus
-	trashSize      uint64
-	trashApprox    bool
-	proxy          ProxyStatus
-	batteries      []BatteryStatus
-	thermal        ThermalStatus
-	sensors        []SensorReading
-	bluetooth      []BluetoothDevice
+	hardware          HardwareInfo
+	cpuPCores         int
+	cpuECores         int
+	memoryCached      uint64
+	memoryPressure    string
+	compressedBytes   *uint64
+	compressionStatus string
+	disks             []DiskStatus
+	hasDisks          bool
+	gpu               []GPUStatus
+	trashSize         uint64
+	trashApprox       bool
+	proxy             ProxyStatus
+	batteries         []BatteryStatus
+	thermal           ThermalStatus
+	sensors           []SensorReading
+	bluetooth         []BluetoothDevice
 }
 
 type processEnrichment struct {
@@ -462,6 +476,12 @@ func (c *Collector) collectFull() (MetricsSnapshot, error) {
 			if err == nil {
 				next.memoryCached = collected.memStats.Cached
 				next.memoryPressure = collected.memStats.Pressure
+				next.compressedBytes = collected.memStats.CompressedBytes
+				next.compressionStatus = collected.memStats.CompressionStatus
+			} else {
+				// A failed full refresh must not report a previous footprint as current.
+				next.compressedBytes = nil
+				next.compressionStatus = compressionStatusUnavailable
 			}
 			return
 		},
@@ -566,7 +586,7 @@ func collectProcessesInto(collected *collectedMetrics) error {
 func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, collected collectedMetrics) MetricsSnapshot {
 	hwInfo := c.hardwareForSnapshot()
 
-	score, scoreMsg := calculateHealthScore(
+	score, scoreMsg, explanation := calculateHealthScoreWithExplanation(
 		collected.cpuStats,
 		collected.memStats,
 		collected.diskStats,
@@ -609,23 +629,24 @@ func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, 
 	c.watchMu.Unlock()
 
 	return MetricsSnapshot{
-		CollectedAt:    now,
-		Host:           hostInfo.Hostname,
-		Platform:       fmt.Sprintf("%s %s", hostInfo.Platform, hostInfo.PlatformVersion),
-		Uptime:         formatUptime(hostInfo.Uptime),
-		UptimeSeconds:  hostInfo.Uptime,
-		Procs:          hostInfo.Procs,
-		Hardware:       hwInfo,
-		HealthScore:    score,
-		HealthScoreMsg: scoreMsg,
-		CPU:            collected.cpuStats,
-		GPU:            collected.gpuStats,
-		Memory:         collected.memStats,
-		Disks:          collected.diskStats,
-		TrashSize:      collected.trashSize,
-		TrashApprox:    collected.trashApprox,
-		DiskIO:         collected.diskIO,
-		Network:        collected.netStats,
+		CollectedAt:       now,
+		Host:              hostInfo.Hostname,
+		Platform:          fmt.Sprintf("%s %s", hostInfo.Platform, hostInfo.PlatformVersion),
+		Uptime:            formatUptime(hostInfo.Uptime),
+		UptimeSeconds:     hostInfo.Uptime,
+		Procs:             hostInfo.Procs,
+		Hardware:          hwInfo,
+		HealthScore:       score,
+		HealthScoreMsg:    scoreMsg,
+		HealthExplanation: &explanation,
+		CPU:               collected.cpuStats,
+		GPU:               collected.gpuStats,
+		Memory:            collected.memStats,
+		Disks:             collected.diskStats,
+		TrashSize:         collected.trashSize,
+		TrashApprox:       collected.trashApprox,
+		DiskIO:            collected.diskIO,
+		Network:           collected.netStats,
 		NetworkHistory: NetworkHistory{
 			RxHistory: c.rxHistoryBuf.Slice(),
 			TxHistory: c.txHistoryBuf.Slice(),
@@ -692,7 +713,7 @@ func (c *Collector) applyEnrichment(snapshot *MetricsSnapshot, preserveLiveProce
 				snapshot.Thermal.SystemPower = watts
 			}
 		}
-		snapshot.HealthScore, snapshot.HealthScoreMsg = calculateHealthScore(
+		score, message, explanation := calculateHealthScoreWithExplanation(
 			snapshot.CPU,
 			snapshot.Memory,
 			snapshot.Disks,
@@ -701,6 +722,7 @@ func (c *Collector) applyEnrichment(snapshot *MetricsSnapshot, preserveLiveProce
 			snapshot.Batteries,
 			snapshot.UptimeSeconds,
 		)
+		snapshot.HealthScore, snapshot.HealthScoreMsg, snapshot.HealthExplanation = score, message, &explanation
 	}
 	if !preserveLiveProcesses && c.hasProcessData {
 		c.processEnrichment.apply(snapshot)
@@ -713,6 +735,8 @@ func (e snapshotEnrichment) apply(snapshot *MetricsSnapshot) {
 	snapshot.CPU.ECoreCount = e.cpuECores
 	snapshot.Memory.Cached = e.memoryCached
 	snapshot.Memory.Pressure = e.memoryPressure
+	snapshot.Memory.CompressedBytes = e.compressedBytes
+	snapshot.Memory.CompressionStatus = e.compressionStatus
 	// Disk capacity is slow-changing and the corrections (APFS purgeable,
 	// diskutil, Finder) are expensive, so the fast path collects raw statfs
 	// values and we overwrite them with the last full-refresh corrected

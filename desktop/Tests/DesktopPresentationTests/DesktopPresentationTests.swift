@@ -1,0 +1,160 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import ResourceCore
+@testable import ResourceManagement
+
+@Suite struct DesktopPresentationTests {
+    @Test func navigationAndReferenceCoverageAreDistinctFromBusinessProgress() {
+        #expect(DesktopPage.primaryTabs == [.clean, .apps, .optimize, .disk, .status])
+        #expect(DesktopPage.softwareTabs == [.apps, .updates, .startup])
+        #expect(DesktopPage.settingsTabs == [.preferencesGeneral, .preferencesTools, .preferencesMenu])
+        #expect(DesktopPage.networkTabs == [.network, .speed])
+        #expect(DesktopPage.allCases.allSatisfy { DesktopPage.primaryTabs.contains($0.primary) })
+        #expect(Set(DesktopPage.allCases.filter { $0.referenceImage == nil }) == [.updates, .startup, .ai, .speed, .tools, .diagnostics, .about])
+        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .diagnostics, .about])
+    }
+
+    struct Record: Codable {
+        let id, title: String
+        let reference: String?
+        let width, height: Int
+    }
+
+    // This is an opt-in, local, manual artifact export. Never run the application
+    // scene or its delegate. Every window stays unordered and the process cannot
+    // activate. Use a fresh output folder; never replace someone else's files.
+    @MainActor @Test func renderNativePagesOffscreen() async throws {
+        guard let path = ProcessInfo.processInfo.environment["RESOURCE_PREVIEW_DIR"] else { return }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        guard path.hasPrefix("/"), try FileManager.default.contentsOfDirectory(atPath: path).isEmpty else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let app = NSApplication.shared
+        // An XCTest process may already be prohibited; setting the same policy
+        // is then a no-op and AppKit can return false. Verify the resulting state.
+        if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
+        try #require(app.activationPolicy() == .prohibited && !app.isActive)
+        let defaults = try #require(UserDefaults(suiteName: "ResourceManagement.Preview.\(UUID())"))
+        let preferences = CandidateExclusionPreferences(defaults: defaults)
+        var pages = [Record]()
+
+        func render<V: View>(_ content: V, _ id: String, _ title: String, reference: String? = nil,
+                             size: CGSize = CGSize(width: 1000, height: 676)) async throws {
+            let view = NSHostingView(rootView: content.environment(\.locale, Locale(identifier: "zh_CN"))
+                .environment(\.colorScheme, .dark).frame(width: size.width, height: size.height)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let frame = CGRect(origin: .zero, size: size)
+            let host = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            host.isReleasedWhenClosed = false
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.contentView = view
+            view.frame = frame
+            view.layoutSubtreeIfNeeded()
+            // Let SwiftUI reconcile Tables, Forms and other AppKit-backed controls.
+            try await Task.sleep(for: .milliseconds(100))
+            host.displayIfNeeded(); view.layoutSubtreeIfNeeded()
+            try #require(!host.isVisible && !NSApp.isActive)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: dir.appendingPathComponent(id + ".png"), options: .withoutOverwriting)
+            pages.append(Record(id: id, title: title, reference: reference, width: rep.pixelsWide, height: rep.pixelsHigh))
+            host.contentView = nil
+        }
+        for page in DesktopPage.allCases {
+            let view = Dashboard(exclusionPreferences: preferences, initialPage: page, preview: true)
+            let height: CGFloat = DesktopPage.settingsTabs.contains(page) ? 1200 : page == .menuPanel ? 910 : 676
+            try await render(view, page.rawValue, page.title, reference: page.referenceImage, size: CGSize(width: 1000, height: height))
+        }
+
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .apps, preview: true,
+                                   previewSizeFilter: .unknown), "appsFiltered", "已装软件 · 容量未知筛选")
+        for scenario in [SoftwarePreviewScenario.result, .empty, .failure] {
+            for page in [DesktopPage.startup, .updates] {
+                let title: String
+                switch (page, scenario) {
+                case (.startup, .result): title = "启动项 · 配置结果"
+                case (.startup, .empty): title = "启动项 · 空清单"
+                case (.startup, .failure): title = "启动项 · 读取失败"
+                case (.updates, .result): title = "软件更新 · 有更新"
+                case (.updates, .empty): title = "软件更新 · 无更高版本"
+                default: title = "软件更新 · 渠道不可用"
+                }
+                let view = Dashboard(exclusionPreferences: preferences, initialPage: page, preview: true, softwareScenario: scenario)
+                try await render(view, page.rawValue + "-" + scenario.rawValue, title)
+            }
+        }
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .updates, preview: true,
+                                   softwareScenario: .result, previewUpdateIgnored: true), "updatesIgnored", "软件更新 · 已忽略当前版本")
+        let memoryCases = [
+            ("statusMemoryZero", "状态 · 已核验零交换与零压缩", #"{"memory":{"used_percent":34,"swap_available":true,"swap_used":0,"swap_total":0,"pressure":"normal","compressed_bytes":0,"compression_status":"ok"}}"#),
+            ("statusMemoryUnknown", "状态 · 压力及交换未知", #"{"memory":{"used_percent":34,"swap_used":0,"swap_total":0}}"#),
+        ]
+        for (id, title, json) in memoryCases {
+            let sample = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                       previewSnapshot: sample), id, title)
+        }
+        let compressionError = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"memory":{"used_percent":34,"compression_status":"overflow"}}"#.utf8))
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                   previewSnapshot: compressionError), "statusCompressionError", "状态 · 压缩占用溢出")
+        let scoreSample = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"health_score":44,"health_score_msg":"Needs Attention: Disk SMART Failing","cpu":{"usage":71},"memory":{"used_percent":66,"compressed_bytes":402653184,"compression_status":"ok"},"health_explanation":{"score":44,"message":"Needs Attention: Disk SMART Failing","factors":[{"kind":"cpu","state":"available","deduction":9,"severity":"warn"},{"kind":"memory","state":"available","deduction":0,"severity":"ok"},{"kind":"thermal","state":"unavailable","deduction":0,"severity":"unknown"},{"kind":"disk_smart","state":"available","deduction":0,"severity":"danger","issue":"Disk SMART Failing"}],"caps":[{"kind":"smart_failing","bound":44,"applied":true,"reason":"Disk SMART Failing"}]}}"#.utf8))
+        try #require(scoreSample.healthBreakdown.state == .ready)
+        try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                   previewSnapshot: scoreSample, previewHealthExpanded: true),
+                         "statusHealthExplanation", "状态 · 健康评分依据", size: CGSize(width: 1000, height: 900))
+        // The status cards use the production views, with intentionally synthetic payloads.
+        let statusCases = [
+            ("statusCPUEstimated", "状态 · 分核估算与逻辑核心分组", #"{"cpu":{"usage":47,"logical_cpu":8,"per_core":[47,47,47,47,47,47,47,47],"per_core_estimated":true,"p_core_count":4,"e_core_count":4}}"#),
+            ("statusAccessories", "状态 · 配件整机与各分量电量", #"{"bluetooth":[{"name":"示例耳机","connected":true,"battery":"68%, Main 61%, Left 0%, Right 72%, Case 40%"},{"name":"示例键盘","connected":false,"battery":""}]}"#),
+            ("statusAccessoriesEmpty", "状态 · 配件清单为空", #"{"bluetooth":[{"name":"No devices","connected":false,"battery":""}]}"#),
+            ("statusProcessStale", "状态 · CPU 进程榜与旧样本", #"{"process_collected_at":"2026-12-10T12:00:00Z","process_stale":true,"top_processes":[{"name":"Sample Renderer","pid":240,"ppid":1,"cpu":115,"memory":1.5,"memory_bytes":536870912},{"name":"Sample Worker","pid":302,"ppid":1,"cpu":9.5}]}"#),
+            ("statusProcessEmpty", "状态 · CPU 进程空榜", #"{"process_stale":false,"top_processes":[]}"#)
+        ]
+        for (id, title, json) in statusCases {
+            let sample = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                       previewSnapshot: sample), id, title, size: CGSize(width: 1000, height: 960))
+        }
+        let fakeDisk = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":24576,"total_files":2,"entries":[{"name":"构建产物","path":"/示例项目/构建产物","scan_status":"complete","size":24576,"is_dir":true}],"large_files":[{"name":"示例资源.bin","path":"/示例项目/构建产物/示例资源.bin","size":16384}]}"#.utf8))
+        for (id, title, large) in [("diskDirectory", "分析 · 目录结果", false), ("diskFiles", "分析 · 最大文件", true)] {
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
+                                       previewDisk: fakeDisk, previewLargeFiles: large), id, title)
+        }
+        let completeDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"complete","total_size":2155008,"entries":[{"name":"缓存","path":"/示例项目/缓存","scan_status":"complete","size":2097152,"is_dir":true,"modified_at":"2020-05-06T12:00:00Z"},{"name":"说明.MD","path":"/示例项目/说明.MD","scan_status":"complete","size":4096,"is_dir":false,"modified_at":"2021-06-07T12:00:00Z"},{"name":"样例.json","path":"/示例项目/样例.json","scan_status":"complete","size":53760,"is_dir":false},{"name":"占位","path":"/示例项目/占位","scan_status":"complete","size":0,"is_dir":false}]}"#.utf8))
+        let partialDistribution = try JSONDecoder().decode(DiskReport.self, from: Data(#"{"path":"/示例项目","scan_status":"partial","total_size":126976,"entries":[{"name":"日志.log","path":"/示例项目/日志.log","scan_status":"complete","size":4096,"is_dir":false,"modified_at":"2021-06-07T12:00:00Z"},{"name":"缓存","path":"/示例项目/缓存","scan_status":"partial","size":122880,"is_dir":true,"modified_at":"INVALID"},{"name":"受限目录","path":"/示例项目/受限目录","scan_status":"unavailable","size":0,"is_dir":true},{"name":"未知.dat","path":"/示例项目/未知.dat","scan_status":"unknown","size":-1,"is_dir":false}]}"#.utf8))
+        for (id, title, report) in [("diskDistribution", "分析 · 占用分布", completeDistribution), ("diskDistributionPartial", "分析 · 部分占用分布", partialDistribution)] {
+            let view = Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
+                                 previewDisk: report, previewShowDistribution: true)
+            try await render(view, id, title, size: CGSize(width: 1000, height: 900))
+        }
+        for (id, title, report) in [("diskTreemap", "分析 · 目录占用面积图", completeDistribution), ("diskTreemapPartial", "分析 · 部分结果面积图", partialDistribution)] {
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
+                                       previewDisk: report, previewShowTreemap: true), id, title)
+        }
+        let item = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/.ruff_cache"), category: .testCache,
+            reason: "项目包含 Ruff 配置。", matchedMarkers: ["ruff.toml"], measuredBytes: 16384, limitations: [],
+            evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
+        let blocked = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/node_modules"), category: .dependencies,
+            reason: "项目包含依赖锁文件。", matchedMarkers: ["package.json", "pnpm-lock.yaml"], measuredBytes: 8192, limitations: [],
+            evidence: .init(openHandles: .found, gitTracking: .notTracked))
+        let session = CandidateReviewSession(report: .init(items: [item, blocked], complete: true), exclusions: CandidateExclusions())
+        session.review.apply(.all)
+        func tagged<V: View>(_ view: V) -> some View {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("预览样例 · 隔离项目，不是本机扫描结果").font(.caption).foregroundStyle(.secondary)
+                view
+            }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        try await render(tagged(CandidateReviewView(session: session, excludePath: { _ in }, excludeCategory: { _ in })), "candidateList", "清理 · 候选审查")
+        try await render(tagged(CandidateDetailView(detail: blocked, review: session.review, close: {})), "candidateDetail", "清理 · 候选详情", size: CGSize(width: 650, height: 450))
+        try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
+        try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
+        try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
+        try #require(pages.count == DesktopPage.allCases.count + 22 + statusCases.count)
+        try #require(Set(pages.map(\.id)).count == pages.count)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
+    }
+}

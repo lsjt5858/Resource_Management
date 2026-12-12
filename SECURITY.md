@@ -6,12 +6,9 @@ Mole is a local system maintenance tool. It includes high-risk operations such a
 
 Please report suspected security issues privately.
 
-- Email: `hitw93@gmail.com`
-- Subject line: `Mole security report`
+Use the private vulnerability reporting entry in the repository if enabled. This downstream project does not use the upstream author's personal contact information.
 
 Do not open a public GitHub issue for an unpatched vulnerability.
-
-If GitHub Security Advisories private reporting is enabled for the repository, you may use that channel instead of email.
 
 Include as much of the following as possible:
 

@@ -1,0 +1,348 @@
+diff --git a/cmd/status/metrics_cpu.go b/cmd/status/metrics_cpu.go
+index 32ead33ed547a8b2f9d21b659c74f52653333221..57682e3593feda9d584a28b3f0bada6d41240fa8 100644
+--- a/cmd/status/metrics_cpu.go
++++ b/cmd/status/metrics_cpu.go
+@@ -23,7 +23,8 @@ const (
+ type cpuUsageSource uint8
+ 
+ const (
+-	cpuUsageUnavailable cpuUsageSource = iota
++	cpuUsageUnspecified cpuUsageSource = iota // Zero value: no source was supplied.
++	cpuUsageUnavailable
+ 	cpuUsageNative
+ 	cpuUsagePS
+ )
+diff --git a/cmd/status/metrics_cpu_evidence_test.go b/cmd/status/metrics_cpu_evidence_test.go
+index 9982f38fc2752f4d2bb4230a228a1c64863d995e..47b3a7808c06b361041c323c51ec794f2aa5f38e 100644
+--- a/cmd/status/metrics_cpu_evidence_test.go
++++ b/cmd/status/metrics_cpu_evidence_test.go
+@@ -36,11 +36,11 @@ func TestCPUUsageEvidenceFast(t *testing.T) {
+ 		{name: "measured idle", values: []float64{0, 0}, wantSource: cpuUsageNative, wantCores: []float64{0, 0}},
+ 		{name: "measured usage", values: []float64{20, 60}, wantSource: cpuUsageNative, wantUsage: 40, wantCores: []float64{20, 60}},
+ 		{name: "count failure is independent", values: []float64{20, 60}, countErr: probeErr, wantSource: cpuUsageNative, wantUsage: 40, wantCores: []float64{20, 60}},
+-		{name: "empty", estimated: true, wantCores: []float64{0, 0}},
+-		{name: "data with an error", values: []float64{20, 60}, err: probeErr, estimated: true, wantCores: []float64{0, 0}},
+-		{name: "incomplete core coverage", values: []float64{40}, wantUsage: 40, wantCores: []float64{40}},
+-		{name: "out of range values averaging to zero", values: []float64{-10, 10}, wantCores: []float64{-10, 10}},
+-		{name: "non-finite value", values: []float64{0, math.NaN()}, wantUsage: math.NaN()},
++		{name: "empty", wantSource: cpuUsageUnavailable, estimated: true, wantCores: []float64{0, 0}},
++		{name: "data with an error", values: []float64{20, 60}, err: probeErr, wantSource: cpuUsageUnavailable, estimated: true, wantCores: []float64{0, 0}},
++		{name: "incomplete core coverage", values: []float64{40}, wantSource: cpuUsageUnavailable, wantUsage: 40, wantCores: []float64{40}},
++		{name: "out of range values averaging to zero", values: []float64{-10, 10}, wantSource: cpuUsageUnavailable, wantCores: []float64{-10, 10}},
++		{name: "non-finite value", values: []float64{0, math.NaN()}, wantSource: cpuUsageUnavailable, wantUsage: math.NaN()},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			probes := cpuEvidenceFixture(t, tc.values, tc.err)
+@@ -102,11 +102,11 @@ func TestCPUUsageEvidenceFullPSFallback(t *testing.T) {
+ 		{name: "usable total with estimated cores", stdout: "%CPU\n30.0\n50.0\n", wantSource: cpuUsagePS, wantUsage: 40},
+ 		{name: "measured zero with estimated cores", stdout: "%CPU\n0.0\n", nativeErr: nativeErr, wantSource: cpuUsagePS},
+ 		{name: "valid multicore total is capped", stdout: "%CPU\n300.0\n", wantSource: cpuUsagePS, wantUsage: 100},
+-		{name: "no data rows", stdout: "%CPU\n"},
+-		{name: "incomplete total retains old numeric result", stdout: "%CPU\n20.0\n?\n", wantUsage: 10},
+-		{name: "negative reading clamped to zero", stdout: "%CPU\n-5.0\n"},
+-		{name: "infinite reading capped at 100", stdout: "%CPU\n+Inf\n", wantUsage: 100},
+-		{name: "non-finite accumulated total", stdout: "%CPU\n1e308\n1e308\n", wantUsage: 100},
++		{name: "no data rows", stdout: "%CPU\n", wantSource: cpuUsageUnavailable},
++		{name: "incomplete total retains old numeric result", stdout: "%CPU\n20.0\n?\n", wantSource: cpuUsageUnavailable, wantUsage: 10},
++		{name: "negative reading clamped to zero", stdout: "%CPU\n-5.0\n", wantSource: cpuUsageUnavailable},
++		{name: "infinite reading capped at 100", stdout: "%CPU\n+Inf\n", wantSource: cpuUsageUnavailable, wantUsage: 100},
++		{name: "non-finite accumulated total", stdout: "%CPU\n1e308\n1e308\n", wantSource: cpuUsageUnavailable, wantUsage: 100},
+ 		{name: "failed command with partial stdout", stdout: "%CPU\n0.0\n", commandErr: psErr, wantErr: psErr},
+ 		{name: "native error takes precedence", commandErr: psErr, nativeErr: nativeErr, wantErr: nativeErr},
+ 		{name: "truncated scan", stdout: "%CPU\n20.0\n" + strings.Repeat("x", 70_000) + "\n", nativeErr: nativeErr, wantErr: nativeErr},
+@@ -134,7 +134,7 @@ func TestCPUUsageEvidenceFullPSFallback(t *testing.T) {
+ 	}
+ }
+ 
+-func TestCPUUsageEvidenceStaysInternalOnSnapshots(t *testing.T) {
++func TestCPUUsageEvidenceSnapshotContract(t *testing.T) {
+ 	setCPUCommandFixture(t, func(name string) (string, error) {
+ 		if name == "ps" {
+ 			return "%CPU\n0.0\n", nil
+@@ -155,16 +155,37 @@ func TestCPUUsageEvidenceStaysInternalOnSnapshots(t *testing.T) {
+ 	collector.applyEnrichment(&ps, false)
+ 	assertCPUUsage(t, fast.CPU, fastErr, cpuUsageUnavailable, 0, true)
+ 	assertCPUUsage(t, ps.CPU, psErr, cpuUsagePS, 0, true)
+-	fastJSON, err := json.Marshal(fast)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	psJSON, err := json.Marshal(ps)
+-	if err != nil {
+-		t.Fatal(err)
++	encodeRest := func(snapshot MetricsSnapshot, wantCPUFactor string) []byte {
++		t.Helper()
++		ex := snapshot.HealthExplanation
++		if snapshot.HealthScore != 100 || snapshot.HealthScoreMsg != "Excellent" ||
++			ex == nil || ex.Score != 100 || ex.Message != "Excellent" {
++			t.Fatalf("idle score = %d %q, explanation = %+v; want 100 Excellent", snapshot.HealthScore, snapshot.HealthScoreMsg, ex)
++		}
++		i := slices.IndexFunc(ex.Factors, func(f HealthFactorEntry) bool { return f.Kind == healthFactorCPU })
++		if i < 0 {
++			t.Fatal("snapshot has no CPU factor")
++		}
++		factorJSON, err := json.Marshal(ex.Factors[i])
++		if err != nil {
++			t.Fatal(err)
++		}
++		if string(factorJSON) != wantCPUFactor {
++			t.Errorf("CPU factor JSON = %s, want %s", factorJSON, wantCPUFactor)
++		}
++		rest := *ex
++		rest.Factors = slices.Delete(slices.Clone(ex.Factors), i, i+1)
++		snapshot.HealthExplanation = &rest
++		data, err := json.Marshal(snapshot)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return data
+ 	}
++	fastJSON := encodeRest(fast, `{"kind":"cpu","state":"unavailable","severity":"unknown"}`)
++	psJSON := encodeRest(ps, `{"kind":"cpu","state":"available","deduction":0,"severity":"ok"}`)
+ 	if !bytes.Equal(fastJSON, psJSON) {
+-		t.Fatal("internal evidence changed the existing snapshot JSON")
++		t.Fatal("CPU evidence changed snapshot JSON outside the CPU explanation factor")
+ 	}
+ }
+ 
+diff --git a/cmd/status/metrics_health_explain.go b/cmd/status/metrics_health_explain.go
+index 6416d43a7010fa57446d56aec339fb741c5ca59e..6a5afcaf04fced7c7b4940f420fed3f6ae280393 100644
+--- a/cmd/status/metrics_health_explain.go
++++ b/cmd/status/metrics_health_explain.go
+@@ -13,7 +13,7 @@ import "strings"
+ // 评分结果仍由 `calculateHealthScore` 对外提供；本文件的详细函数与其逐块
+ // 对齐，测试锁定两者分值与文案一致。
+ 
+-// HealthFactorState 表示一个评分因素是否参与了本次评分。
++// HealthFactorState 表示一个评分因素在明细中的采集证据状态。
+ type HealthFactorState string
+ 
+ const (
+@@ -46,8 +46,8 @@ type HealthFactorEntry struct {
+ 	Kind HealthFactorKind `json:"kind"`
+ 	// State: available / unavailable / absent。
+ 	State HealthFactorState `json:"state"`
+-	// Deduction 本因素扣掉的分值。因素已采集时为数值（无扣分为 0）；
+-	// unavailable / absent 时为 nil，不得渲染成“无扣分”或正常。
++	// Deduction 本因素扣掉的分值。未核验因素通常为 nil；如果旧评分已因
++	// 未核验的 CPU 读数扣分，仍记录实际扣分供对账，不代表已实测或异常。
+ 	Deduction *float64 `json:"deduction,omitempty"`
+ 	// Severity: ok / warn / danger / unknown。unknown 不得按正常展示。
+ 	Severity string `json:"severity"`
+@@ -113,17 +113,26 @@ func calculateHealthScoreWithExplanation(
+ 		cpuIssue = "High CPU"
+ 		issues = append(issues, cpuIssue)
+ 	}
+-	// 独立采集证据：占用非零或核心数已解析；零体（探针失败回传空结构）归
+-	// unavailable，不冒充已采集。评分扣分仍按原公式计算，此处只标注可用性。
++	// 来源仅决定明细可用性；旧构造未提供来源时保留原判定。
++	// 明确采集失败时，读数或拓扑不能替代实测证据。
++	cpuAvailable := false
++	switch cpu.usageSource {
++	case cpuUsageNative, cpuUsagePS:
++		cpuAvailable = true
++	case cpuUsageUnspecified:
++		cpuAvailable = cpu.Usage != 0 || cpu.LogicalCPU > 0 || cpu.CoreCount > 0
++	}
+ 	cpuEntry := HealthFactorEntry{
+ 		Kind: healthFactorCPU, State: healthFactorUnavailable,
+ 		Deduction: nil, Severity: "unknown",
+ 	}
+-	if cpu.Usage != 0 || cpu.LogicalCPU > 0 || cpu.CoreCount > 0 {
++	if cpuAvailable {
+ 		cpuEntry.State = healthFactorAvailable
+ 		cpuEntry.Deduction = healthDeduction(cpuPenalty)
+ 		cpuEntry.Severity = cpuSeverity
+ 		cpuEntry.Issue = cpuIssue
++	} else if cpuPenalty > 0 {
++		cpuEntry.Deduction = healthDeduction(cpuPenalty)
+ 	}
+ 	factors = append(factors, cpuEntry)
+ 
+diff --git a/cmd/status/metrics_health_explain_test.go b/cmd/status/metrics_health_explain_test.go
+index f65f79d9be924b88c37c7fe5e3a7329f2d9a289b..09cf51a162fc863897425a39db3f8eb67f054953 100644
+--- a/cmd/status/metrics_health_explain_test.go
++++ b/cmd/status/metrics_health_explain_test.go
+@@ -274,8 +274,8 @@ func TestHealthExplanationZeroBodyCPUMemoryIOStayUnavailable(t *testing.T) {
+ 	}
+ }
+ 
+-func TestHealthExplanationIdleButCollectedFactorsStayAvailable(t *testing.T) {
+-	// 有采集证据的空闲读数：核心数/总量已解析，因素仍 available，扣分为 0。
++func TestHealthExplanationLegacyTopologyAndCollectedMemoryStayAvailable(t *testing.T) {
++	// 旧构造未提供 CPU 来源，保留原核心数判定；已采集内存仍为零扣分。
+ 	_, _, ex := explain(
+ 		CPUStatus{LogicalCPU: 10, CoreCount: 10},
+ 		MemoryStatus{Total: 16 << 30, Used: 4 << 30, Available: 12 << 30, UsedPercent: 25},
+@@ -296,6 +296,88 @@ func TestHealthExplanationIdleButCollectedFactorsStayAvailable(t *testing.T) {
+ 	}
+ }
+ 
++func TestHealthExplanationCPUUsageEvidence(t *testing.T) {
++	for _, tc := range []struct {
++		name          string
++		cpu           CPUStatus
++		wantScore     int
++		wantMessage   string
++		wantState     HealthFactorState
++		wantDeduction *float64
++		wantSeverity  string
++		wantIssue     string
++	}{
++		{
++			name:      "native zero without topology",
++			cpu:       CPUStatus{usageSource: cpuUsageNative},
++			wantScore: 100, wantMessage: "Excellent",
++			wantState: healthFactorAvailable, wantDeduction: healthDeduction(0), wantSeverity: "ok",
++		},
++		{
++			name:      "ps zero with estimated cores",
++			cpu:       CPUStatus{PerCoreEstimated: true, usageSource: cpuUsagePS},
++			wantScore: 100, wantMessage: "Excellent",
++			wantState: healthFactorAvailable, wantDeduction: healthDeduction(0), wantSeverity: "ok",
++		},
++		{
++			name:      "known high CPU",
++			cpu:       CPUStatus{Usage: 95, usageSource: cpuUsageNative},
++			wantScore: 73, wantMessage: "Good: High CPU",
++			wantState: healthFactorAvailable, wantDeduction: healthDeduction(27), wantSeverity: "danger", wantIssue: "High CPU",
++		},
++		{
++			name:      "unavailable reading keeps legacy numeric score",
++			cpu:       CPUStatus{Usage: 95, LogicalCPU: 2, usageSource: cpuUsageUnavailable},
++			wantScore: 73, wantMessage: "Good: High CPU",
++			wantState: healthFactorUnavailable, wantDeduction: healthDeduction(27), wantSeverity: "unknown",
++		},
++		{
++			name:      "legacy usage-only input",
++			cpu:       CPUStatus{Usage: 95},
++			wantScore: 73, wantMessage: "Good: High CPU",
++			wantState: healthFactorAvailable, wantDeduction: healthDeduction(27), wantSeverity: "danger", wantIssue: "High CPU",
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			score, msg, ex := explain(tc.cpu, MemoryStatus{}, nil, DiskIOStatus{}, ThermalStatus{}, nil, 0)
++			if score != tc.wantScore || msg != tc.wantMessage || ex.Score != score || ex.Message != msg {
++				t.Fatalf("score/message = %d %q, explanation = %d %q; want %d %q",
++					score, msg, ex.Score, ex.Message, tc.wantScore, tc.wantMessage)
++			}
++			legacyScore, legacyMsg := calculateHealthScore(tc.cpu, MemoryStatus{}, nil, DiskIOStatus{}, ThermalStatus{}, nil, 0)
++			if legacyScore != tc.wantScore || legacyMsg != tc.wantMessage {
++				t.Errorf("legacy score/message = %d %q; want %d %q", legacyScore, legacyMsg, tc.wantScore, tc.wantMessage)
++			}
++			f := factorByKind(ex, healthFactorCPU)
++			if f.State != tc.wantState || f.Severity != tc.wantSeverity || f.Issue != tc.wantIssue {
++				t.Errorf("CPU factor = %q/%q/%q; want %q/%q/%q",
++					f.State, f.Severity, f.Issue, tc.wantState, tc.wantSeverity, tc.wantIssue)
++			}
++			if tc.wantDeduction == nil {
++				if f.Deduction != nil {
++					t.Errorf("CPU deduction = %v, want nil", *f.Deduction)
++				}
++			} else if deductionValue(f) != *tc.wantDeduction {
++				t.Errorf("CPU deduction = %v, want %v", deductionValue(f), *tc.wantDeduction)
++			}
++		})
++	}
++}
++
++func TestHealthExplanationUnavailableCPUPenaltyReconcilesOnWire(t *testing.T) {
++	_, _, ex := explain(CPUStatus{Usage: 95, usageSource: cpuUsageUnavailable},
++		MemoryStatus{}, nil, DiskIOStatus{}, ThermalStatus{}, nil, 0)
++	factorJSON, err := json.Marshal(factorByKind(ex, healthFactorCPU))
++	if err != nil {
++		t.Fatal(err)
++	}
++	const want = `{"kind":"cpu","state":"unavailable","deduction":27,"severity":"unknown"}`
++	if string(factorJSON) != want || ex.Score != 73 || ex.Message != "Good: High CPU" {
++		t.Fatalf("CPU factor = %s, score/message = %d %q; want %s, 73 Good: High CPU",
++			factorJSON, ex.Score, ex.Message, want)
++	}
++}
++
+ func TestHealthExplanationLegacyZeroValuesDoNotFabricateHealth(t *testing.T) {
+ 	// 旧 schema / 空快照：零值不代表正常读数。
+ 	_, msg, ex := explain(CPUStatus{}, MemoryStatus{}, nil, DiskIOStatus{}, ThermalStatus{}, nil, 0)
+@@ -562,7 +644,7 @@ func TestHealthExplanationJSONContractRoundTrips(t *testing.T) {
+ 			len(decoded.Factors), len(ex.Factors), len(decoded.Caps), len(ex.Caps))
+ 	}
+ 
+-	// 未核验因素的 deduction 在 JSON 中缺省，不输出 0。
++	// 本快照的未核验因素没有扣分；JSON 应缺省 deduction，不输出 0。
+ 	for _, f := range decoded.Factors {
+ 		if f.State != healthFactorAvailable && f.Deduction != nil {
+ 			t.Errorf("factor %s state %s carries deduction %v in JSON", f.Kind, f.State, *f.Deduction)
+diff --git a/desktop/Sources/ResourceManagement/HealthBreakdownView.swift b/desktop/Sources/ResourceManagement/HealthBreakdownView.swift
+index 6e3a6b47b8a406f7ba5bc25a79124e60db8cd9c9..1d1c1be06a167ba1911f736058944342f9d39076 100644
+--- a/desktop/Sources/ResourceManagement/HealthBreakdownView.swift
++++ b/desktop/Sources/ResourceManagement/HealthBreakdownView.swift
+@@ -82,9 +82,13 @@ struct HealthBreakdownView: View {
+     }
+ 
+     internal static func deductionText(_ row: HealthFactorRow) -> String {
+-        // 未核验/缺项/不可定级因素不展示“无扣分”；只有已采集且可定级因素才给扣分数值或 0。
+-        guard row.state == .available, row.severity != "unknown" else { return "—" }
+-        guard let deduction = row.deduction, deduction > 0 else { return "无扣分" }
++        // 未核验 CPU 可显示旧评分实际扣掉的分值；证据标签与严重度仍保持中性。
++        let unverifiedCPU = row.kind == "cpu" && row.state == .unavailable &&
++            row.severity == "unknown" && row.issue == nil
++        guard unverifiedCPU || (row.state == .available && row.severity != "unknown") else { return "—" }
++        guard let deduction = row.deduction, deduction > 0, !unverifiedCPU || deduction.isFinite else {
++            return unverifiedCPU ? "—" : "无扣分"
++        }
+         let value = deduction.formatted(.number.precision(.fractionLength(0...1)))
+         return "-\(value)"
+     }
+diff --git a/desktop/Tests/DesktopPresentationTests/HealthBreakdownViewF044Tests.swift b/desktop/Tests/DesktopPresentationTests/HealthBreakdownViewF044Tests.swift
+index 8f7c2b207ec130f4f9e0e234017d5bb3fe1873ed..a54c383da4ac06a7080549e768cea3e2d60c18a8 100644
+--- a/desktop/Tests/DesktopPresentationTests/HealthBreakdownViewF044Tests.swift
++++ b/desktop/Tests/DesktopPresentationTests/HealthBreakdownViewF044Tests.swift
+@@ -89,6 +89,48 @@ private let readyJSON = """
+         #expect(HealthBreakdownView.deductionText(unverified) == "—")
+     }
+ 
++    @MainActor
++    @Test func unavailableCPURendersPositiveDeductionWithoutCorroboratingIssue() throws {
++        let breakdown = try decode("""
++        {
++          "health_score": 73,
++          "health_score_msg": "Good: High CPU",
++          "health_explanation": {
++            "score": 73,
++            "message": "Good: High CPU",
++            "factors": [{"kind": "cpu", "state": "unavailable", "deduction": 27, "severity": "unknown"}]
++          }
++        }
++        """)
++        let cpu = try #require(breakdown.factors.first)
++        #expect(breakdown.score == 73)
++        #expect(breakdown.message == "Good: High CPU")
++        #expect(HealthLabels.state(cpu.state) == "未核验")
++        #expect(cpu.severity == "unknown")
++        #expect(cpu.issue == nil)
++        #expect(HealthBreakdownView.deductionText(cpu) == "-27")
++    }
++
++    @MainActor
++    @Test func unavailableCPURendersDashWithoutValidAccounting() throws {
++        for factor in [
++            #"{"kind":"cpu","state":"unavailable","severity":"unknown"}"#,
++            #"{"kind":"cpu","state":"unavailable","deduction":0,"severity":"unknown"}"#,
++            #"{"kind":"cpu","state":"unavailable","deduction":-5,"severity":"unknown"}"#,
++            #"{"kind":"cpu","state":"unavailable","deduction":27,"severity":"danger"}"#,
++            #"{"kind":"cpu","state":"unavailable","deduction":27,"severity":"unknown","issue":"High CPU"}"#,
++            #"{"kind":"cpu","state":"maybe","deduction":27,"severity":"unknown"}"#,
++            #"{"kind":"battery","state":"unavailable","deduction":27,"severity":"unknown"}"#,
++        ] {
++            let breakdown = try decode(#"{"health_explanation":{"factors":[\#(factor)]}}"#)
++            let row = try #require(breakdown.factors.first)
++            #expect(HealthBreakdownView.deductionText(row) == "—", "Factor: \(factor)")
++        }
++        #expect(throws: DecodingError.self) {
++            try decode(#"{"health_explanation":{"factors":[{"kind":"cpu","state":"unavailable","deduction":"27","severity":"unknown"}]}}"#)
++        }
++    }
++
+     @MainActor
+     @Test func fastSnapshotUnavailableFactorsAreNotTreatedAsCollected() throws {
+         let breakdown = try decode("""

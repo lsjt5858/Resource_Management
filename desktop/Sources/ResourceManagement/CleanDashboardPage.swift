@@ -1,0 +1,110 @@
+import ResourceCore
+import SwiftUI
+
+/// Cleanup surface (reference 01). The only real action is a read-only
+/// candidate review of a user-selected project root; deletion, uninstall and
+/// any system change are not performed here.
+struct CleanDashboardPage: View {
+    let preview: Bool
+    let busy: Bool
+    let candidateRoot: URL?
+    let candidates: CandidateReviewSession?
+    let candidateSnapshot: UUID
+    let rulesAvailable: Bool
+    let onChooseProject: () -> Void
+    let onRefresh: () -> Void
+    let onStop: () -> Void
+    let onOpenExclusions: () -> Void
+    let onRetryRules: () -> Void
+    let onExcludePath: (String) -> Void
+    let onExcludeCategory: (CandidateScan.Category) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            hero
+            reviewSection
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var hero: some View {
+        VStack(spacing: 16) {
+            DashboardCenterpiece(accent: DashboardTheme.accent(.clean))
+            Text("只读审查项目依赖、构建产物与测试缓存；本页不执行清理。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            actionRow
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 12) {
+            Button("选择项目…", action: onChooseProject)
+                .disabled(preview)
+            if !preview, candidateRoot != nil {
+                Button("刷新", action: onRefresh)
+                    .disabled(busy)
+                if busy { Button("取消读取", action: onStop) }
+            }
+            Button("排除规则…", action: onOpenExclusions)
+                .disabled(preview)
+            if preview { SampleBadge() }
+            if let candidateRoot {
+                Text(candidateRoot.path)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if preview {
+                Text("预览样例：未读取本机项目，也未启动扫描或排除规则。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var reviewSection: some View {
+        if preview {
+            EmptyView()
+        } else if !rulesAvailable {
+            ContentUnavailableView {
+                Label("排除规则不可用", systemImage: "exclamationmark.circle")
+            } description: {
+                Text(CandidateExclusionPreferences.SaveError.unavailable.localizedDescription)
+            } actions: {
+                Button("重试读取规则", action: onRetryRules)
+            }
+        } else if let candidates {
+            VStack(alignment: .leading, spacing: 10) {
+                if !candidates.review.report.complete {
+                    Label("部分扫描：有项目被跳过、无法测量，或达到扫描上限。", systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
+                CandidateReviewView(
+                    session: candidates,
+                    excludePath: onExcludePath,
+                    excludeCategory: onExcludeCategory
+                )
+                .id(candidateSnapshot)
+                .frame(maxHeight: .infinity)
+            }
+        } else if candidateRoot == nil {
+            ContentUnavailableView(
+                "先选择项目根目录",
+                systemImage: "folder",
+                description: Text("例如包含 package.json 或 pyproject.toml 的目录。")
+            )
+        } else {
+            ContentUnavailableView(
+                "暂无候选扫描结果",
+                systemImage: "doc.text.magnifyingglass",
+                description: Text("点击刷新扫描当前项目。")
+            )
+        }
+    }
+}

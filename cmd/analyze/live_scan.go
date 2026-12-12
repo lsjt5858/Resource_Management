@@ -29,9 +29,10 @@ const (
 )
 
 type liveScanTarget struct {
-	name string
-	path string
-	kind liveScanTargetKind
+	name    string
+	path    string
+	kind    liveScanTargetKind
+	modTime time.Time
 }
 
 // liveScanEventStream uses the scan publication boundary for event delivery.
@@ -169,7 +170,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			if err == nil && targetInfo.IsDir() {
 				isDir = true
 			}
-			size, lastAccess, err := child.actualSize(fullPath)
+			size, lastAccess, modTime, err := child.actualSize(fullPath)
 			if err != nil {
 				state = scanPartial
 				transient = transient || isTransientFailure(err)
@@ -182,6 +183,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 				Size:       size,
 				IsDir:      isDir,
 				LastAccess: lastAccess,
+				ModTime:    modTime,
 			})
 			continue
 		}
@@ -204,6 +206,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 					State:   scanComplete,
 					IsDir:   true,
 					IsMount: true,
+					ModTime: child.bulkModTime(),
 				})
 				continue
 			}
@@ -216,20 +219,22 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			}
 
 			entries = append(entries, dirEntry{
-				Name:  child.Name(),
-				Path:  fullPath,
-				Size:  -1,
-				IsDir: true,
+				Name:    child.Name(),
+				Path:    fullPath,
+				Size:    -1,
+				IsDir:   true,
+				ModTime: child.bulkModTime(),
 			})
 			targets = append(targets, liveScanTarget{
-				name: child.Name(),
-				path: fullPath,
-				kind: targetKind,
+				name:    child.Name(),
+				path:    fullPath,
+				kind:    targetKind,
+				modTime: child.bulkModTime(),
 			})
 			continue
 		}
 
-		size, attribution, lastAccess, err := child.countableSize(fullPath, &limiter.seen)
+		size, attribution, lastAccess, modTime, err := child.countableSize(fullPath, &limiter.seen)
 		if err != nil {
 			state = scanPartial
 			transient = transient || isTransientFailure(err)
@@ -244,6 +249,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			Size:       size,
 			IsDir:      false,
 			LastAccess: lastAccess,
+			ModTime:    modTime,
 		})
 		if !shouldSkipFileForLargeTracking(fullPath) && size >= largeFileWarmupMinSize {
 			largeFiles = append(largeFiles, fileEntry{Name: child.Name(), Path: fullPath, Size: size})
@@ -307,9 +313,9 @@ func runLiveScan(
 					transient.Store(true)
 				}
 				mu.Lock()
-				entriesByPath[target.path] = dirEntry{Name: target.name, Path: target.path, IsDir: true, State: scanUnavailable}
+				entriesByPath[target.path] = dirEntry{Name: target.name, Path: target.path, IsDir: true, State: scanUnavailable, ModTime: target.modTime}
 				mu.Unlock()
-				stream.publish(liveScanEventMsg{id: id, path: root, kind: liveScanFailed, entry: dirEntry{Name: target.name, Path: target.path, IsDir: true, State: scanUnavailable}, err: err})
+				stream.publish(liveScanEventMsg{id: id, path: root, kind: liveScanFailed, entry: dirEntry{Name: target.name, Path: target.path, IsDir: true, State: scanUnavailable, ModTime: target.modTime}, err: err})
 				return
 			}
 			if ctx.Err() != nil {
@@ -317,11 +323,12 @@ func runLiveScan(
 			}
 
 			entry := dirEntry{
-				Name:  target.name,
-				Path:  target.path,
-				Size:  result.TotalSize,
-				State: result.State,
-				IsDir: true,
+				Name:    target.name,
+				Path:    target.path,
+				Size:    result.TotalSize,
+				State:   result.State,
+				IsDir:   true,
+				ModTime: target.modTime,
 			}
 			mu.Lock()
 			entriesByPath[target.path] = entry
@@ -439,10 +446,11 @@ func scanLiveTargetWithProgress(ctx context.Context, id int64, root string, targ
 					path: root,
 					kind: liveScanChildProgress,
 					entry: dirEntry{
-						Name:  target.name,
-						Path:  target.path,
-						Size:  size,
-						IsDir: true,
+						Name:    target.name,
+						Path:    target.path,
+						Size:    size,
+						IsDir:   true,
+						ModTime: target.modTime,
 					},
 				})
 			}

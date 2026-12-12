@@ -31,6 +31,7 @@ const (
 	attrCmnName        uint32 = 0x00000001
 	attrCmnDevID       uint32 = 0x00000002
 	attrCmnObjType     uint32 = 0x00000008
+	attrCmnModTime     uint32 = 0x00000400
 	attrCmnAccTime     uint32 = 0x00001000
 	attrCmnFileID      uint32 = 0x02000000
 	attrCmnError       uint32 = 0x20000000
@@ -62,6 +63,7 @@ type scanDirEntry struct {
 	dirEntry        fs.DirEntry
 	bulkOK          bool
 	hasAccTime      bool
+	hasModTime      bool
 	mountPoint      bool
 	allocBytes      int64
 	stat            syscall.Stat_t
@@ -101,54 +103,62 @@ func (e *scanDirEntry) bulkAccessTime() time.Time {
 	return time.Unix(e.stat.Atimespec.Sec, e.stat.Atimespec.Nsec)
 }
 
-func (e *scanDirEntry) actualSize(fullPath string) (int64, time.Time, error) {
+func (e *scanDirEntry) bulkModTime() time.Time {
+	if !e.hasModTime {
+		return time.Time{}
+	}
+	return time.Unix(e.stat.Mtimespec.Sec, e.stat.Mtimespec.Nsec)
+}
+
+func (e *scanDirEntry) actualSize(fullPath string) (int64, time.Time, time.Time, error) {
 	if e.err != nil {
-		return 0, time.Time{}, e.err
+		return 0, time.Time{}, time.Time{}, e.err
 	}
 	if e.bulkOK {
-		return min(e.allocBytes, e.stat.Size), e.bulkAccessTime(), nil
+		return min(e.allocBytes, e.stat.Size), e.bulkAccessTime(), e.bulkModTime(), nil
 	}
 	info, err := e.fileInfo(fullPath)
 	if err != nil {
-		return 0, time.Time{}, err
+		return 0, time.Time{}, time.Time{}, err
 	}
-	return getActualFileSize(fullPath, info), getLastAccessTimeFromInfo(info), nil
+	return getActualFileSize(fullPath, info), getLastAccessTimeFromInfo(info), info.ModTime(), nil
 }
 
-func (e *scanDirEntry) countableSize(fullPath string, seen *sync.Map) (int64, fileSizeAttribution, time.Time, error) {
+func (e *scanDirEntry) countableSize(fullPath string, seen *sync.Map) (int64, fileSizeAttribution, time.Time, time.Time, error) {
 	if e.err != nil {
-		return 0, fileSizeIndependent, time.Time{}, e.err
+		return 0, fileSizeIndependent, time.Time{}, time.Time{}, e.err
 	}
 	if !e.bulkOK {
 		info, err := e.fileInfo(fullPath)
 		if err != nil {
-			return 0, fileSizeIndependent, time.Time{}, err
+			return 0, fileSizeIndependent, time.Time{}, time.Time{}, err
 		}
 		size, attr := countableFileSize(fullPath, info, seen)
-		return size, attr, getLastAccessTimeFromInfo(info), nil
+		return size, attr, getLastAccessTimeFromInfo(info), info.ModTime(), nil
 	}
 
 	size := min(e.allocBytes, e.stat.Size)
 	lastAccess := e.bulkAccessTime()
+	modTime := e.bulkModTime()
 	if seen == nil {
-		return size, fileSizeIndependent, lastAccess, nil
+		return size, fileSizeIndependent, lastAccess, modTime, nil
 	}
 
 	attribution := fileSizeIndependent
 	if e.stat.Nlink > 1 {
 		key := [2]uint64{uint64(uint32(e.stat.Dev)), e.stat.Ino}
 		if _, loaded := seen.LoadOrStore(key, struct{}{}); loaded {
-			return 0, fileSizeDuplicate, lastAccess, nil
+			return 0, fileSizeDuplicate, lastAccess, modTime, nil
 		}
 		attribution = fileSizeShared
 	}
 	if size > 0 && e.cloneKnown && e.sharesAllBlocks {
 		if _, loaded := seen.LoadOrStore(cloneKey{uint32(e.stat.Dev), e.cloneID}, struct{}{}); loaded {
-			return 0, fileSizeDuplicate, lastAccess, nil
+			return 0, fileSizeDuplicate, lastAccess, modTime, nil
 		}
 		attribution = fileSizeShared
 	}
-	return size, attribution, lastAccess, nil
+	return size, attribution, lastAccess, modTime, nil
 }
 
 func (d scanDevice) isScanEntryMountPoint(path string, entry *scanDirEntry) bool {
@@ -236,7 +246,7 @@ func readScanDir(root string) ([]scanDirEntry, error) {
 
 	list := attrList{
 		bitmapCount: unix.ATTR_BIT_MAP_COUNT,
-		commonAttr:  attrCmnReturned | attrCmnError | attrCmnName | attrCmnDevID | attrCmnObjType | attrCmnAccTime | attrCmnFileID,
+		commonAttr:  attrCmnReturned | attrCmnError | attrCmnName | attrCmnDevID | attrCmnObjType | attrCmnModTime | attrCmnAccTime | attrCmnFileID,
 		dirAttr:     attrDirMountStatus,
 		fileAttr:    attrFileLinkCount | attrFileTotalSize | attrFileAllocSize,
 		forkAttr:    attrCmnextCloneID | attrCmnextExtFlags,
@@ -367,6 +377,18 @@ func decodeBulkScanEntry(root string, rec []byte) (scanDirEntry, bool) {
 		off += 4
 	}
 
+	var modtime syscall.Timespec
+	hasModTime := false
+	if common&attrCmnModTime != 0 {
+		if off+16 > len(rec) {
+			return scanDirEntry{}, false
+		}
+		modtime.Sec = int64(binary.LittleEndian.Uint64(rec[off : off+8]))
+		modtime.Nsec = int64(binary.LittleEndian.Uint64(rec[off+8 : off+16]))
+		hasModTime = true
+		off += 16
+	}
+
 	var atime syscall.Timespec
 	hasAccTime := false
 	if common&attrCmnAccTime != 0 {
@@ -486,7 +508,9 @@ func decodeBulkScanEntry(root string, rec []byte) (scanDirEntry, bool) {
 			Size:      totalSize,
 			Blocks:    allocSize / 512,
 			Atimespec: atime,
+			Mtimespec: modtime,
 		},
+		hasModTime:      hasModTime,
 		cloneKnown:      hasCloneID && hasExtFlags,
 		cloneID:         cloneID,
 		sharesAllBlocks: extFlags&efSharesAllBlocks != 0,
