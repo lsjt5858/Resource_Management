@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Run an explicitly scoped ResourceCore regression without SwiftPM or cleanup.
 
-Usage: python3 -B scripts/verify-desktop-readonly.py /absolute/existing/output-directory
-Uses Xcode and retains a new run-* directory with the compiler artifacts and fixtures.
+Usage: python3 -B scripts/verify-desktop-readonly.py /absolute/existing/output-directory [--build-desktop]
+Uses Xcode and retains a new run-* directory with compiler artifacts and fixtures.
+With --build-desktop, also links the native app executable and stages its logo bundle.
 This is not the full desktop suite and does not launch Mole or the desktop app.
 """
 
 import os
 from pathlib import Path
 import platform
+import plistlib
+import shutil
 import subprocess
 import sys
 import uuid
@@ -20,6 +23,10 @@ import ResourceCore
 
 @main struct ReadOnlyVerification {
     static func main() async throws {
+        try await checkReadPayloadCancellation()
+        print("PASS M1: cancelled JSON decode delivers neither data nor an invalid-JSON error")
+        try checkAppInventorySelection()
+        print("PASS F019: filter combinations, stable ties, real zero, and unknown-last ordering")
         try checkDiskDistributionTimestamps()
         print("PASS F037: exact timestamp and classification consistency across reports")
         try checkDirectoryComparisonCoverage()
@@ -28,9 +35,14 @@ import ResourceCore
         try checkBatteryTimeLeft()
         print("PASS F049: valid minutes, preserved row fields, and legacy placeholders")
         try checkNetworkEvidenceStates()
+        try checkNetworkPrivacyF055()
         print("PASS F055: list/history evidence states, zero and privacy compatibility")
         try checkStartupStreamOwnership()
         let working = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        try checkAppStoreBundleContainment(in: working)
+        print("PASS F030: pinned bundle directories, symlink rejection, FIFO and bounded plist")
+        try await checkStartupDirectoryLimits(in: working)
+        print("PASS F028 limits: independent directory quota and explicit partial report")
         let app = working.appendingPathComponent("Fixture.app", isDirectory: true)
         let library = app.appendingPathComponent("Contents/Library", isDirectory: true)
         for kind in ["LaunchAgents", "LaunchDaemons"] {
@@ -57,12 +69,44 @@ import ResourceCore
 TESTS = (
     "DirectoryComparisonCoverageTests", "DirectoryComparisonSessionTests",
     "BatteryEvidenceTimeLeftBoundF049Tests", "NetworkEvidenceStatesTests", "StartupDirectoryStreamTests",
-    "DiskDistributionTimestampReuseTests",
+    "AppInventorySelectionRegressionTests", "ReadPayloadCancellationTests",
+    "DiskDistributionTimestampReuseTests", "AppStoreBundleContainmentTests", "StartupDirectoryLimitTests", "NetworkDetailF055Tests",
 )
 
 
+def build_desktop(run, frontend, link, args, repo, working):
+    desktop = repo / "desktop/Sources/ResourceManagement"
+    logo = desktop / "Resources/ProjectLogo.png"
+    name = "ResourceManagement_ResourceManagement.bundle"
+    bundle = working / name
+    bundle.mkdir()
+    with (bundle / "Info.plist").open("xb") as f:
+        plistlib.dump({"CFBundleIdentifier": "local.resourcemanagement.resources", "CFBundlePackageType": "BNDL"}, f)
+    shutil.copyfile(logo, bundle / logo.name)
+    accessor = working / "resource_bundle_accessor.swift"
+    with accessor.open("x", encoding="utf-8") as f:
+        f.write(f'''import Foundation
+extension Bundle {{
+    static let module: Bundle = {{
+        let url = Bundle.main.bundleURL.appendingPathComponent("{name}")
+        guard let resources = Bundle(url: url) else {{
+            fatalError("Missing ResourceManagement resource bundle at \\(url.path)")
+        }}
+        return resources
+    }}()
+}}
+''')
+    sources = sorted(desktop.glob("*.swift"))
+    app = working / "ResourceManagement"
+    run(frontend, "-c", *args, "-module-name", "ResourceManagement", *sources, accessor, "-o", working / "ResourceManagement.o")
+    link(app, working / "ResourceManagement.o")
+    if not os.access(app, os.X_OK):
+        raise RuntimeError(f"Missing desktop executable at {app}")
+    print(f"Linked desktop (not launched): {app}", flush=True)
+
+
 def main():
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute():
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--build-desktop") or not Path(sys.argv[1]).is_absolute():
         raise SystemExit(__doc__)
     output = Path(sys.argv[1]).resolve(strict=True)
     if not output.is_dir() or sys.platform != "darwin" or platform.machine() not in ("arm64", "x86_64"):
@@ -98,10 +142,15 @@ def main():
     run(frontend, "-c", *core, "-o", working / "ResourceCore.o")
     run(frontend, "-c", *args, "-D", "MOLE_MEMORY_CHECK", "-module-name", "Verification",
         *tests, runner, "-o", working / "Verification.o")
+    def link(executable, *objects):
+        run(linker, "-target", target, "-isysroot", sdk, working / "ResourceCore.o", *objects,
+            "-L" + str(toolchain / "lib/swift/macosx"), "-L/usr/lib/swift", "-Wl,-rpath,/usr/lib/swift", "-o", executable)
+
     executable = working / "verify"
-    run(linker, "-target", target, "-isysroot", sdk, working / "ResourceCore.o", working / "Verification.o",
-        "-L" + str(toolchain / "lib/swift/macosx"), "-L/usr/lib/swift", "-Wl,-rpath,/usr/lib/swift", "-o", executable)
+    link(executable, working / "Verification.o")
     run(executable, working, timeout=30)
+    if len(sys.argv) == 3:
+        build_desktop(run, frontend, link, args, repo, working)
 
 
 if __name__ == "__main__":

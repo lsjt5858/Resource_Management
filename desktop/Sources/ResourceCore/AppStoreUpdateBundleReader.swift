@@ -15,12 +15,14 @@ public enum AppStoreUpdateBundleReader {
 
     public static func read(at url: URL) -> Result<LocalMASApp, AppStoreUpdateUnavailable> {
         let bundle = url.standardizedFileURL
-        guard url.isFileURL, isRegularDirectory(bundle) else {
-            return .failure(.invalidBundle)
-        }
-
-        let infoURL = bundle.appendingPathComponent("Contents/Info.plist")
-        guard let plistData = readRegularFile(at: infoURL, cap: maxPlistBytes) else {
+        guard url.isFileURL else { return .failure(.invalidBundle) }
+        let root = openDirectory(at: AT_FDCWD, name: bundle.path)
+        guard root >= 0 else { return .failure(.invalidBundle) }
+        defer { Darwin.close(root) }
+        let contents = openDirectory(at: root, name: "Contents")
+        guard contents >= 0 else { return .failure(.invalidBundle) }
+        defer { Darwin.close(contents) }
+        guard let plistData = readRegularFile(in: contents, name: "Info.plist", cap: maxPlistBytes) else {
             return .failure(.invalidBundle)
         }
         guard let plist = try? PropertyListSerialization.propertyList(
@@ -35,8 +37,7 @@ public enum AppStoreUpdateBundleReader {
             .trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty
         else { return .failure(.missingVersion) }
 
-        let receiptURL = bundle.appendingPathComponent("Contents/\(receiptRelativePath)")
-        let receiptPresent = isRegularFile(receiptURL)
+        let receiptPresent = hasReceipt(in: contents)
 
         return .success(LocalMASApp(
             bundlePath: bundle.path,
@@ -46,25 +47,22 @@ public enum AppStoreUpdateBundleReader {
         ))
     }
 
-    /// `lstat` 判断目录本身；拒绝符号链接与非常规目录。
-    private static func isRegularDirectory(_ url: URL) -> Bool {
-        var info = stat()
-        guard Darwin.lstat(url.path, &info) == 0 else { return false }
-        let type = info.st_mode & S_IFMT
-        return type == S_IFDIR
+    /// Pin each bundle-internal directory without following a symlink.
+    private static func openDirectory(at parent: Int32, name: String) -> Int32 {
+        Darwin.openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     }
 
-    /// `lstat` 判断常规文件本身；拒绝符号链接、FIFO、套接字、设备与目录。
-    private static func isRegularFile(_ url: URL) -> Bool {
+    private static func hasReceipt(in contents: Int32) -> Bool {
+        let directory = openDirectory(at: contents, name: "_MASReceipt")
+        guard directory >= 0 else { return false }
+        defer { Darwin.close(directory) }
         var info = stat()
-        guard Darwin.lstat(url.path, &info) == 0 else { return false }
-        return (info.st_mode & S_IFMT) == S_IFREG
+        return Darwin.fstatat(directory, "receipt", &info, AT_SYMLINK_NOFOLLOW) == 0
+            && (info.st_mode & S_IFMT) == S_IFREG
     }
 
-    /// 只读打开：`O_NOFOLLOW` 不跟随末级符号链接，`O_NONBLOCK` 避免阻塞；
-    /// `fstat` 复核类型，预检查大小后按字节限量读取。
-    private static func readRegularFile(at url: URL, cap: Int) -> Data? {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    private static func readRegularFile(in parent: Int32, name: String, cap: Int) -> Data? {
+        let fd = Darwin.openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 

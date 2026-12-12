@@ -26,9 +26,13 @@ public enum AppInventoryFilter {
 
     public static func matchesQuery(_ app: InstalledApp, query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
+        return matchesTrimmedQuery(app, query: trimmed)
+    }
+
+    private static func matchesTrimmedQuery(_ app: InstalledApp, query: String) -> Bool {
+        guard !query.isEmpty else { return true }
         return [app.name, app.bundle_id, app.uninstall_name].contains {
-            $0.localizedCaseInsensitiveContains(trimmed)
+            $0.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -56,11 +60,16 @@ public enum AppInventoryFilter {
         ordering: AppOrdering,
         descending: Bool
     ) -> [InstalledApp] {
-        let filtered = apps.filter { app in
-            matchesQuery(app, query: query)
-                && matchesSource(app, source: source)
-                && matchesSize(app, filter: size)
+        let needsSize = size != .all || ordering == .size
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [(InstalledApp, Double?)] = apps.compactMap { app in
+            guard matchesSource(app, source: source), matchesTrimmedQuery(app, query: search) else { return nil }
+            let bytes = needsSize ? AppOrdering.estimatedBytes(app.size) : nil
+            switch size {
+            case .known where bytes == nil, .unknown where bytes != nil: return nil
+            default: return (app, bytes)
+            }
         }
-        return ordering.arrange(filtered, descending: descending)
+        return ordering.arrangeAnnotated(filtered, descending: descending)
     }
 }

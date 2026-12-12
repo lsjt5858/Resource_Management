@@ -24,8 +24,13 @@ public enum AppOrdering: String, CaseIterable, Sendable {
     }
 
     public func arrange(_ apps: [InstalledApp], descending: Bool) -> [InstalledApp] {
-        let annotated = apps.map { ($0, Self.estimatedBytes($0.size)) }
-        return annotated.sorted { lhs, rhs in
+        let annotated = apps.map { ($0, self == .size ? Self.estimatedBytes($0.size) : nil) }
+        return arrangeAnnotated(annotated, descending: descending)
+    }
+
+    // Size-filtered callers already know the parsed size. Do not parse it again.
+    func arrangeAnnotated(_ annotated: [(InstalledApp, Double?)], descending: Bool) -> [InstalledApp] {
+        annotated.sorted { lhs, rhs in
             Self.stableCompare(lhs: lhs, rhs: rhs, mode: self, descending: descending)
         }.map(\.0)
     }

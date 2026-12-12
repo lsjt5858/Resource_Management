@@ -1,11 +1,14 @@
 import Foundation
 import ResourceCore
+#if !MOLE_MEMORY_CHECK
 import Testing
+#endif
 
 private func f055Detail(_ json: String) throws -> NetworkDetail {
     try JSONDecoder().decode(NetworkDetail.self, from: Data(json.utf8))
 }
 
+#if !MOLE_MEMORY_CHECK
 @Test func f055CarriesInterfaceRowsAndHistoryAndKeepsZeroRates() throws {
     // 夹具为合成数据；`ip`、`proxy` 按首版边界不解码、不保留。
     let detail = try f055Detail(#"""
@@ -136,21 +139,30 @@ func f055MissingHistoryStaysNil(_ json: String) throws {
     #expect(none.hasEvidence == false)
 }
 
-@Test func f055ModelExposesNoPrivacyFields() throws {
-    let detail = try f055Detail(#"""
-        {"network":[{"name":"en0","rx_rate_mbs":1,"tx_rate_mbs":2,"ip":"203.0.113.8","mac":"00:11:22:33:44:55","ssid":"Fixture Wi-Fi"}],
+@Test func f055ModelExposesNoPrivacyFields() throws { try checkNetworkPrivacyF055() }
+#endif
+
+func checkNetworkPrivacyF055() throws {
+    enum Failure: Error { case storageContract, privacy, snapshotCoexistence }
+    let json = #"""
+        {"health_score":84,
+         "network":[{"name":"en0","rx_rate_mbs":1,"tx_rate_mbs":2,"ip":"203.0.113.8","mac":"00:11:22:33:44:55","ssid":"Fixture Wi-Fi"}],
          "network_history":{"rx_history":[1],"tx_history":[2]},
          "proxy":{"enabled":true,"type":"SOCKS","host":"127.0.0.1:1080"}
         }
-        """#)
-    // 顶层只允许 interfaces / history 两个证据入口。
-    let topLabels = Mirror(reflecting: detail).children.compactMap(\.label)
-    #expect(Set(topLabels) == ["interfaces", "history"])
-
-    let interface = try #require(detail.interfaces?.first)
-    let rowLabels = Mirror(reflecting: interface).children.compactMap(\.label)
-    #expect(Set(rowLabels) == ["name", "rxRateMBs", "txRateMBs"])
-
-    let historyLabels = Mirror(reflecting: try #require(detail.history)).children.compactMap(\.label)
-    #expect(Set(historyLabels) == ["rx", "tx"])
+        """#
+    let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    let detail = snapshot.networkDetail
+    guard snapshot.health_score == 84, detail.interfaces?.first?.rxRateMBs == 1,
+          detail.history?.tx == [2] else { throw Failure.snapshotCoexistence }
+    func labels<T>(_ item: T) -> Set<String> { Set(Mirror(reflecting: item).children.compactMap(\.label)) }
+    guard let row = detail.interfaces?.first, let history = detail.history,
+          labels(detail) == ["interfaces", "history", "interfaceListState", "listedInterfaceCount", "droppedInterfaceCount", "historyState"],
+          labels(row) == ["name", "rxRateMBs", "txRateMBs"], labels(history) == ["rx", "tx"] else {
+        throw Failure.storageContract
+    }
+    let rendered = String(reflecting: detail)
+    guard !["203.0.113.8", "00:11:22:33:44:55", "Fixture Wi-Fi", "127.0.0.1:1080"].contains(where: rendered.contains) else {
+        throw Failure.privacy
+    }
 }

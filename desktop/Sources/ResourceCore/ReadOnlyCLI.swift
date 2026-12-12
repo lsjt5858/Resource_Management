@@ -245,9 +245,21 @@ public struct ReadOnlyCLI: Sendable {
     public func applications() async throws -> [InstalledApp] { try await decode(.applications) }
 
     private func decode<T: Decodable & Sendable>(_ request: ReadRequest) async throws -> T {
-        let data = try await run(request)
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch { throw CLIError.invalidJSON }
+        try Self.decodePayload(T.self, from: await run(request))
+    }
+
+    // Cancellation may arrive after the worker exits or while JSON is decoded.
+    // An obsolete response must not be delivered as either a value or an invalid-JSON error.
+    static func decodePayload<T: Decodable & Sendable>(_ type: T.Type, from data: Data) throws -> T {
+        try Task.checkCancellation()
+        let decoded: T
+        do { decoded = try JSONDecoder().decode(type, from: data) }
+        catch {
+            try Task.checkCancellation()
+            throw CLIError.invalidJSON
+        }
+        try Task.checkCancellation()
+        return decoded
     }
 
     @concurrent private func run(_ request: ReadRequest) async throws -> Data {

@@ -229,10 +229,18 @@ public enum StartupBundleInventory {
         }
         defer { closedir(dir) }
 
-        while let entry = readdir(dir) {
+        // The limit belongs to this directory, not the aggregate helper array.
+        var visited = 0
+        while true {
             try Task.checkCancellation()
             if expired(deadline) {
                 issues.append("读取预算到期")
+                return
+            }
+            errno = 0
+            guard let entry = readdir(dir) else {
+                let error = errno
+                if error != 0 { issues.append("无法枚举 \(kind.title) 目录") }
                 return
             }
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
@@ -241,10 +249,11 @@ public enum StartupBundleInventory {
                 }
             }
             if name == "." || name == ".." { continue }
-            if helpers.count >= maxEntriesPerKind {
+            if visited >= maxEntriesPerKind {
                 issues.append("条目数达上限：\(kind.title)")
                 return
             }
+            visited += 1
 
             var entryStatus = stat()
             if fstatat(Darwin.dirfd(dir), name, &entryStatus, AT_SYMLINK_NOFOLLOW) == 0,
@@ -260,6 +269,7 @@ public enum StartupBundleInventory {
             var status = stat()
             guard fstat(entryFd, &status) == 0 else {
                 close(entryFd)
+                issues.append("跳过不可用条目：\(name)")
                 continue
             }
             let mode = status.st_mode & S_IFMT
