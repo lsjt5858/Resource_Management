@@ -85,6 +85,9 @@ public struct Snapshot: Decodable, Sendable {
     public let bluetooth: [BluetoothAccessory]?
     public let batteryEvidence: BatteryEvidence
     public let networkDetail: NetworkDetail
+    public let thermalEvidence: ThermalEvidence
+
+    public var doctorPreview: String { DoctorPreview.text(for: self) }
 
     private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
 
@@ -102,6 +105,7 @@ public struct Snapshot: Decodable, Sendable {
             .flatMap(BluetoothAccessory.decodeList)
         batteryEvidence = try BatteryEvidence(from: decoder)
         networkDetail = try NetworkDetail(from: decoder)
+        thermalEvidence = try ThermalEvidence(from: decoder)
     }
 
     public var healthBreakdown: HealthBreakdown {
@@ -147,6 +151,22 @@ public struct DiskReport: Decodable, Sendable {
     public let total_files: Int64?
     public let entries: [Entry]?
     public let large_files: [LargeFile]?
+    public let overview: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case path, scan_status, total_size, total_files, entries, large_files, overview
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        path = try fields.decode(String.self, forKey: .path)
+        scan_status = try fields.decode(String.self, forKey: .scan_status)
+        total_size = try fields.decode(Int64.self, forKey: .total_size)
+        total_files = try fields.decodeIfPresent(Int64.self, forKey: .total_files)
+        entries = try fields.decodeIfPresent([Entry].self, forKey: .entries)
+        large_files = try fields.decodeIfPresent([LargeFile].self, forKey: .large_files)
+        overview = try? fields.decodeIfPresent(Bool.self, forKey: .overview)
+    }
 
     public var rankedLargeFiles: [LargeFile] {
         (large_files ?? []).sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size }
