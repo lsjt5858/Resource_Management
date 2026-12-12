@@ -210,11 +210,20 @@ public enum StartupBundleInventory {
         }
     }
 
+    // fdopendir owns the duplicate on success; its caller must use closedir.
+    // The borrowed file descriptor remains open on both success and failure.
+    static func directoryStream(borrowing fd: Int32) -> UnsafeMutablePointer<DIR>? {
+        let streamFD = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+        guard streamFD >= 0 else { return nil }
+        guard let stream = fdopendir(streamFD) else { close(streamFD); return nil }
+        return stream
+    }
+
     private static func enumerate(
         kind: EmbeddedHelperKind, bundleRoot: String, directoryFd: Int32,
         helpers: inout [EmbeddedHelper], issues: inout [String], deadline: TimeInterval
     ) async throws {
-        guard let dir = fdopendir(directoryFd) else {
+        guard let dir = directoryStream(borrowing: directoryFd) else {
             issues.append("无法枚举 \(kind.title) 目录")
             return
         }

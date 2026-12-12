@@ -5,7 +5,8 @@ import Foundation
 public struct DirectoryComparisonSession: Sendable {
     public struct Result: Equatable, Sendable {
         public let total: DirectoryGrowth
-        public let childIncreases: [DirectoryGrowth.ChildChange]?
+        public let childComparison: DirectoryGrowth.ChildComparison?
+        public var childIncreases: [DirectoryGrowth.ChildChange]? { childComparison?.largestIncreases }
     }
 
     private var previous: DiskReport?
@@ -24,7 +25,7 @@ public struct DirectoryComparisonSession: Sendable {
         result = previous.flatMap { older in
             let total = DirectoryGrowth.compare(earlier: older, later: report)
             guard total != .differentScope, total != .unverified else { return nil }
-            return Result(total: total, childIncreases: DirectoryGrowth.largestChildIncreases(earlier: older, later: report, limit: childLimit))
+            return Result(total: total, childComparison: DirectoryGrowth.compareChildren(earlier: older, later: report, limit: childLimit))
         }
         previous = report
     }

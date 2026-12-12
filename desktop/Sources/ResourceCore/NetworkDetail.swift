@@ -64,46 +64,60 @@ public struct NetworkDetail: Decodable, Sendable, Equatable {
     /// 并至少含一个有效点，才作为连续历史；任一不满足整段为 `nil`，不单独剔除
     /// 一侧元素。采集端给出的零值是有效点。
     public let history: History?
+    public enum InterfaceListState: Sendable, Equatable { case unavailable, empty, retained, allDropped }
+    public enum HistoryState: Sendable, Equatable { case missingSegment, missingSide, malformedPoint, unpaired, empty, paired }
+    public let interfaceListState: InterfaceListState
+    public let listedInterfaceCount: Int?
+    public let droppedInterfaceCount: Int?
+    public let historyState: HistoryState
 
     /// 与 `Snapshot.init(from:)` 同一顶层 Decoder 初始化，后续可在快照解码时直接
     /// 接入，无需复制字段。
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        interfaces = Self.decodeInterfaces(values)
-        history = Self.decodeHistory(values)
+        (interfaces, interfaceListState, listedInterfaceCount, droppedInterfaceCount) = Self.decodeInterfaces(values)
+        (history, historyState) = Self.decodeHistory(values)
     }
 
     /// 是否存在任意可展示的离线证据；整段缺失时视图不留证据行。
     public var hasEvidence: Bool { interfaces != nil || history != nil }
 
-    private static func decodeInterfaces(_ values: KeyedDecodingContainer<CodingKeys>) -> [Interface]? {
-        guard var list = try? values.nestedUnkeyedContainer(forKey: .network) else { return nil }
-        if list.isAtEnd { return [] }
+    private static func decodeInterfaces(_ values: KeyedDecodingContainer<CodingKeys>)
+        -> ([Interface]?, InterfaceListState, Int?, Int?) {
+        guard var list = try? values.nestedUnkeyedContainer(forKey: .network) else {
+            return (nil, .unavailable, nil, nil)
+        }
+        if list.isAtEnd { return ([], .empty, 0, 0) }
         var rows: [Interface] = []
-        while !list.isAtEnd, let element = try? list.superDecoder() {
+        var listed = 0
+        while !list.isAtEnd {
+            guard let element = try? list.superDecoder() else { return (nil, .unavailable, nil, nil) }
+            listed += 1
             if let row = Interface(from: element) { rows.append(row) }
         }
-        return rows.isEmpty ? nil : rows
+        return (rows.isEmpty ? nil : rows, rows.isEmpty ? .allDropped : .retained, listed, listed - rows.count)
     }
 
-    private static func decodeHistory(_ values: KeyedDecodingContainer<CodingKeys>) -> History? {
-        guard let fields = try? values.nestedContainer(keyedBy: HistoryKeys.self, forKey: .networkHistory) else { return nil }
-        guard let rx = decodeSeries(fields, .rx), let tx = decodeSeries(fields, .tx),
-              rx.count == tx.count, !rx.isEmpty else { return nil }
-        return History(rx: rx, tx: tx)
-    }
-
-    /// 单侧序列；缺键或非数组返回 `nil`，任一元素无效（类型异常、非有限值、负值）
-    /// 整段返回 `nil`，不就地剔除，以免与另一侧时刻错配。
-    private static func decodeSeries(_ fields: KeyedDecodingContainer<HistoryKeys>, _ key: HistoryKeys) -> [Double]? {
-        guard var list = try? fields.nestedUnkeyedContainer(forKey: key) else { return nil }
-        var values: [Double] = []
-        while !list.isAtEnd, let element = try? list.superDecoder() {
-            guard let value = try? element.singleValueContainer().decode(Double.self),
-                  value.isFinite, value >= 0 else { return nil }
-            values.append(value)
+    private static func decodeHistory(_ values: KeyedDecodingContainer<CodingKeys>) -> (History?, HistoryState) {
+        guard let fields = try? values.nestedContainer(keyedBy: HistoryKeys.self, forKey: .networkHistory) else {
+            return (nil, .missingSegment)
         }
-        return values
+        guard var rxList = try? fields.nestedUnkeyedContainer(forKey: .rx),
+              var txList = try? fields.nestedUnkeyedContainer(forKey: .tx) else { return (nil, .missingSide) }
+        guard let rx = decodeSeries(&rxList), let tx = decodeSeries(&txList) else { return (nil, .malformedPoint) }
+        guard rx.count == tx.count else { return (nil, .unpaired) }
+        guard !rx.isEmpty else { return (nil, .empty) }
+        return (History(rx: rx, tx: tx), .paired)
+    }
+
+    /// Reject the whole pair on a malformed point; never slide one timeline independently.
+    private static func decodeSeries(_ list: inout any UnkeyedDecodingContainer) -> [Double]? {
+        var points: [Double] = []
+        while !list.isAtEnd {
+            guard let point = try? list.decode(Double.self), point.isFinite, point >= 0 else { return nil }
+            points.append(point)
+        }
+        return points
     }
 
     private enum CodingKeys: String, CodingKey {

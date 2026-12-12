@@ -96,11 +96,12 @@ public struct DiskDistribution: Sendable {
         var extensionMeasured: Set<String> = []
         var mtimeBuckets = Self.emptyMtimeBuckets()
         var mtimeCollected = false
+        var mtimeParser = MtimeParser()
 
         for entry in entries {
             let (measurement, size) = Self.classify(entry)
             let inferred = entry.is_dir ? nil : Self.inferredExtension(entry.name)
-            let mtimeStatus = Self.classifyMtime(entry.modified_at, measurement: measurement, reference: referenceDate)
+            let mtimeStatus = Self.classifyMtime(entry.modified_at, measurement: measurement, reference: referenceDate, parser: &mtimeParser)
             if entry.modified_at != nil { mtimeCollected = true }
             let row = ClassifiedEntry(
                 name: entry.name,
@@ -198,22 +199,33 @@ public struct DiskDistribution: Sendable {
 
     // MARK: - Modification time
 
-    private static func classifyMtime(_ raw: String?, measurement: Measurement, reference: Date) -> MtimeStatus {
+    private static func classifyMtime(
+        _ raw: String?, measurement: Measurement, reference: Date, parser: inout MtimeParser
+    ) -> MtimeStatus {
         guard measurement == .complete else { return .missing }
         guard let raw, !raw.isEmpty else { return .missing }
-        guard let date = Self.parseRFC3339(raw) else { return .unparseable(raw) }
+        guard let date = parser.parse(raw) else { return .unparseable(raw) }
         // 容差 60 秒，避免时钟抖动把刚修改的条目判成未来时间。
         if date > reference.addingTimeInterval(60) { return .abnormal(date) }
         return .measured(date)
     }
 
-    private static func parseRFC3339(_ raw: String) -> Date? {
-        let internet = ISO8601DateFormatter()
-        internet.formatOptions = [.withInternetDateTime]
-        if let date = internet.date(from: raw) { return date }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: raw)
+    // Formatters are reused only within one report; no shared mutable formatter
+    // across concurrent reports. Laziness leaves reports without timestamps alone.
+    private struct MtimeParser {
+        private lazy var internet = Self.formatter(options: [.withInternetDateTime])
+        private lazy var fractional = Self.formatter(options: [.withInternetDateTime, .withFractionalSeconds])
+
+        mutating func parse(_ raw: String) -> Date? {
+            if let date = internet.date(from: raw) { return date }
+            return fractional.date(from: raw)
+        }
+
+        private static func formatter(options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = options
+            return formatter
+        }
     }
 
     private static func emptyMtimeBuckets() -> [MtimeBucket] {

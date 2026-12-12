@@ -247,12 +247,12 @@ extension BatteryRow {
         }
     }
 
-    // 剩余续航只采信 m:ss 时长；估算阶段的短语碎片（no / estimate 等）不是读数。
+    // pmset 报告的时长为小时:分钟；估算短语、占位零与越界分钟不是读数。
     private static func timeLeft(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "0:00" else { return nil }
-        let duration = /^\d{1,3}:\d{2}$/
+        let duration = /^[0-9]{1,3}:[0-5][0-9]$/
         guard trimmed.wholeMatch(of: duration) != nil else { return nil }
         return trimmed
     }
