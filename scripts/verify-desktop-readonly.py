@@ -27,6 +27,8 @@ import ResourceCore
         print("PASS M1: cancelled JSON decode delivers neither data nor an invalid-JSON error")
         try checkAppInventorySelection()
         print("PASS F019: filter combinations, stable ties, real zero, and unknown-last ordering")
+        try checkHealthExplanationRobustnessM1()
+        print("PASS F044: invalid deduction, duplicate factor, out-of-range cap and dirty issue are kept out of detail")
         try checkDiskDistributionTimestamps()
         print("PASS F037: exact timestamp and classification consistency across reports")
         try checkDirectoryComparisonCoverage()
@@ -70,6 +72,7 @@ TESTS = (
     "DirectoryComparisonCoverageTests", "DirectoryComparisonSessionTests",
     "BatteryEvidenceTimeLeftBoundF049Tests", "NetworkEvidenceStatesTests", "StartupDirectoryStreamTests",
     "AppInventorySelectionRegressionTests", "ReadPayloadCancellationTests",
+    "HealthExplanationRobustnessM1Tests",
     "DiskDistributionTimestampReuseTests", "AppStoreBundleContainmentTests", "StartupDirectoryLimitTests", "NetworkDetailF055Tests",
 )
 

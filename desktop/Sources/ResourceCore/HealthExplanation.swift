@@ -156,17 +156,22 @@ public enum HealthExplainer {
             )
         }
 
-        let factors = (explanation.factors ?? []).map { factor in
-            HealthFactorRow(
+        // 同一因素键在生产者侧只出现一次；重复键保留首条，避免 Identifiable 行撞 id。
+        var seenKinds = Set<String>()
+        let factors = (explanation.factors ?? []).compactMap { factor -> HealthFactorRow? in
+            guard seenKinds.insert(factor.kind).inserted else { return nil }
+            return HealthFactorRow(
                 kind: factor.kind,
                 state: HealthFactorState(rawValue: factor.state) ?? .unknown,
-                deduction: factor.deduction,
+                deduction: Self.validDeduction(factor.deduction),
                 severity: factor.severity,
-                issue: factor.issue
+                issue: Self.cleanIssue(factor.issue)
             )
         }
-        let caps = (explanation.caps ?? []).map { cap in
-            HealthCapRow(kind: cap.kind, bound: cap.bound, applied: cap.applied, reason: cap.reason)
+        // 生产者上限只取 0 / 44 / 100；越界 bound 不进明细行。
+        let caps = (explanation.caps ?? []).compactMap { cap -> HealthCapRow? in
+            guard (0...100).contains(cap.bound) else { return nil }
+            return HealthCapRow(kind: cap.kind, bound: cap.bound, applied: cap.applied, reason: cap.reason)
         }
 
         return HealthBreakdown(
@@ -176,5 +181,21 @@ public enum HealthExplainer {
             factors: factors,
             caps: caps
         )
+    }
+
+    /// 扣分只采信有限且非负的值。Go 罚分恒 ≥ 0；NaN / Infinity / 负值只可能来自
+    /// 坏快照或异常传输，置 nil，不补零、不重算。
+    private static func validDeduction(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+
+    /// 问题文案裁剪首尾空白；含控制字符或换行的片段不进入明细，与进程名、
+    /// 配件名的既有过滤口径一致。
+    private static func cleanIssue(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        guard raw.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
