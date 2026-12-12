@@ -21,6 +21,11 @@ import Foundation
 //   充电、正值放电，与 Go 注释一致）；读数缺失或无效时方向为 nil，不凭
 //   `status` 文案或适配器零瓦反推电源来源。适配器是否接入也不从
 //   `adapter_power == 0` 推断。
+//
+// 数组容错：Go 正常产出的数组元素都是同构对象；脏输入（非对象元素、字段类型
+// 不符、整行全占位）只丢弃该元素，不拖垮同数组其它好行。被丢弃的行计数保留，
+// 用于区分「显式空数组」与「数组存在但全被丢弃」；坏行绝不补成 0 读数。行序
+// 保持快照原序，序号只是展示位次，不推断主/副电池等物理身份。
 
 /// 电池功率方向。只有存在有效带符号功率读数时才可判定。
 public enum BatteryPowerDirection: Sendable, Equatable {
@@ -53,6 +58,19 @@ public struct BatteryRow: Sendable, Equatable {
         percent != nil || status != nil || timeLeft != nil ||
             health != nil || cycleCount != nil || capacity != nil
     }
+}
+
+/// 电池列表解析状态。把「列表不可用」「显式空数组」「保留到好行」「数组存在但
+/// 全被丢弃」分开，避免把全坏数组误判成未取得列表，也不把坏行补成 0 读数。
+public enum BatteryListState: Sendable, Equatable {
+    /// 键缺失、`null`、非数组或整体格式异常：列表不可用，观测计数为 nil。
+    case unavailable
+    /// 响应明确给了空数组 `[]`；不证明探针成功，也不证明本机无电池。
+    case empty
+    /// 数组中保留了至少一条好行。
+    case retained
+    /// 数组存在，但每条都是坏行或整行全占位，无一保留；不据此判断本机无电池。
+    case allDropped
 }
 
 /// `thermal` 段中与电池/功率流向相关的读数。温控风扇、CPU/GPU 温度属于 F048
@@ -134,10 +152,15 @@ public struct BatteryPowerFlow: Sendable, Equatable {
 /// F049 证据入口。可直接从状态快照顶层 Decoder 初始化，后续接入
 /// `Snapshot.init(from:)` 时无需复制字段：`BatteryEvidence(from: decoder)`。
 public struct BatteryEvidence: Decodable, Sendable, Equatable {
-    /// `nil`：列表不可用（键缺失、`null`、非数组或整体格式异常）；
-    /// `[]`：响应明确给了空数组。Go 不保证此时探针成功，也不证明本机无电池，
-    /// 因此空列表不能上升为「无此硬件」结论。
+    /// 兼容旧读取：只有显式空数组返回 []；不可用或全丢弃返回 nil，由 listState 区分。
+    /// 保留行遵从快照原序，不附加主/副电池等物理身份。
     public let batteries: [BatteryRow]?
+    /// 列表解析状态：不可用 / 显式空 / 保留好行 / 全被丢弃。
+    public let listState: BatteryListState
+    /// 数组中观测到的元素总数（含坏行与全占位行）；列表不可用时为 nil。
+    public let listedRowCount: Int?
+    /// 被丢弃的坏行/全占位行数；列表不可用时为 nil。
+    public let droppedRowCount: Int?
     /// 功率流向读数；`thermal` 缺失/`null`/格式异常时各字段均为 nil。
     public let power: BatteryPowerFlow
 
@@ -145,19 +168,47 @@ public struct BatteryEvidence: Decodable, Sendable, Equatable {
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        batteries = Self.decodeBatteries(fields)
+        let list = Self.decodeBatteries(fields)
+        batteries = list.rows
+        listState = list.state
+        listedRowCount = list.listed
+        droppedRowCount = list.dropped
         power = BatteryPowerFlow.decode(from: fields)
     }
 
-    private static func decodeBatteries(_ fields: KeyedDecodingContainer<CodingKeys>) -> [BatteryRow]? {
-        guard var list = try? fields.nestedUnkeyedContainer(forKey: .batteries) else { return nil }
-        if list.isAtEnd { return [] }
-        var rows: [BatteryRow] = []
-        while !list.isAtEnd, let element = try? list.superDecoder() {
-            guard let row = BatteryRow.decode(from: element) else { continue }
-            if row.hasEvidence { rows.append(row) }
+    private struct DecodedList {
+        let rows: [BatteryRow]?
+        let state: BatteryListState
+        let listed: Int?
+        let dropped: Int?
+    }
+
+    private static func decodeBatteries(_ fields: KeyedDecodingContainer<CodingKeys>) -> DecodedList {
+        guard var list = try? fields.nestedUnkeyedContainer(forKey: .batteries) else {
+            return DecodedList(rows: nil, state: .unavailable, listed: nil, dropped: nil)
         }
-        return rows.isEmpty ? nil : rows
+        if list.isAtEnd {
+            return DecodedList(rows: [], state: .empty, listed: 0, dropped: 0)
+        }
+        var rows: [BatteryRow] = []
+        var observed = 0
+        var dropped = 0
+        while !list.isAtEnd, let element = try? list.superDecoder() {
+            observed += 1
+            guard let row = BatteryRow.decode(from: element) else {
+                dropped += 1
+                continue
+            }
+            if row.hasEvidence {
+                rows.append(row)
+            } else {
+                dropped += 1
+            }
+        }
+        if rows.isEmpty {
+            return DecodedList(rows: nil, state: .allDropped, listed: observed, dropped: dropped)
+        }
+        return DecodedList(rows: rows, state: .retained, listed: observed, dropped: dropped)
     }
 }
 
