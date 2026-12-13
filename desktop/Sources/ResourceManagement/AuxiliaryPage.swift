@@ -3,20 +3,18 @@ import SwiftUI
 
 /// Auxiliary surfaces that are not yet owned by the main read-only dashboard:
 /// settings, network / speed, the in-app mirror of the menu-bar status panel,
-/// and checklist placeholders for tools, diagnostics and about.
-///
-/// This view only renders data already present in `Snapshot`; every business
-/// action on these surfaces is disabled. Navigation back to a surface already
-/// hosted by the main dashboard goes through `navigate`.
+/// diagnostics from the existing snapshot, and checklist placeholders for tools and about.
 struct AuxiliaryPage: View {
     let page: DesktopPage
     let snapshot: Snapshot?
     let navigate: (DesktopPage) -> Void
+    let preview: Bool
 
-    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void) {
+    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false) {
         self.page = page
         self.snapshot = snapshot
         self.navigate = navigate
+        self.preview = preview
     }
 
     var body: some View {
@@ -27,7 +25,9 @@ struct AuxiliaryPage: View {
             NetworkAuxiliaryView(active: page, navigate: navigate)
         case .menuPanel:
             MenuPanelAuxiliaryView(snapshot: snapshot)
-        case .tools, .diagnostics, .about:
+        case .diagnostics:
+            DiagnosticsPage(snapshot: snapshot, preview: preview, navigate: navigate)
+        case .tools, .about:
             PlaceholderChecklistView(page: page)
         default:
             HostedFallbackView(page: page, navigate: navigate)

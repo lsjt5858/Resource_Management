@@ -12,7 +12,7 @@ import Testing
         #expect(DesktopPage.networkTabs == [.network, .speed])
         #expect(DesktopPage.allCases.allSatisfy { DesktopPage.primaryTabs.contains($0.primary) })
         #expect(Set(DesktopPage.allCases.filter { $0.referenceImage == nil }) == [.updates, .startup, .ai, .speed, .tools, .diagnostics, .about])
-        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .diagnostics, .about])
+        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .ai, .tools, .preferencesGeneral, .preferencesTools, .preferencesMenu, .network, .speed, .about])
     }
 
     struct Record: Codable {
@@ -133,6 +133,24 @@ import Testing
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .disk, preview: true,
                                        previewDisk: report, previewShowTreemap: true), id, title)
         }
+        func growthSample(folder: Int, file: Int) throws -> DiskReport {
+            try JSONDecoder().decode(DiskReport.self, from: Data("""
+                {"path":"/示例项目","overview":false,"scan_status":"complete","total_size":\(folder+file),
+                 "entries":[{"name":"Build","path":"/示例项目/Build","size":\(folder),"is_dir":true,"scan_status":"complete"},
+                            {"name":"trace.log","path":"/示例项目/trace.log","size":\(file),"is_dir":false,"scan_status":"complete"}]}
+                """.utf8))
+        }
+        var growthSession = DirectoryComparisonSession()
+        growthSession.accept(try growthSample(folder: 32768, file: 65536), forSelectedPath: "/示例项目")
+        let growthReport = try growthSample(folder: 65536, file: 32768)
+        growthSession.accept(growthReport, forSelectedPath: "/示例项目")
+        let diskGrowth = DashboardDiskPage(preview: true, busy: false, report: growthReport, directory: nil,
+                            onChooseDirectory: {}, onRefresh: {}, onStop: {}, onPick: { _ in },
+                            onReveal: { _, _ in }, showLargeFiles: .constant(false))
+            .withGrowth(try #require(growthSession.result))
+        try await render(diskGrowth, "diskGrowth", "分析 · 同目录扫描增长与减量")
+        try await render(DiagnosticsPage(snapshot: nil, preview: true, navigate: { _ in }),
+                         "diagnosticsEmpty", "诊断 · 尚无状态快照")
         let item = CandidateScan.Item(url: URL(fileURLWithPath: "/示例项目/.ruff_cache"), category: .testCache,
             reason: "项目包含 Ruff 配置。", matchedMarkers: ["ruff.toml"], measuredBytes: 16384, limitations: [],
             evidence: .init(openHandles: .notObserved, gitTracking: .notInWorktree))
@@ -152,7 +170,7 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(pages.count == DesktopPage.allCases.count + 22 + statusCases.count)
+        try #require(pages.count == DesktopPage.allCases.count + 24 + statusCases.count)
         try #require(Set(pages.map(\.id)).count == pages.count)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)

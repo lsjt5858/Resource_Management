@@ -17,7 +17,11 @@ private func doctorSnapshot(_ json: String) throws -> Snapshot {
         只读诊断预览（未执行专项检查）
         后端评分：0/100
         内存占用：0 / 4096 B
+        内存压力：未核验
         交换空间：0 / 0 B
+        根卷报告余量：未核验
+        已核验评分提示：未核验
+        系统权限：未执行专项检查
         """)
 }
 
@@ -28,6 +32,10 @@ func doctorPreviewDoesNotReplaceMissingOrInvalidEvidenceWithZeros(_ json: String
         只读诊断预览（未执行专项检查）
         后端评分：未核验
         内存占用：未核验
+        内存压力：未核验
         交换空间：未核验
+        根卷报告余量：未核验
+        已核验评分提示：未核验
+        系统权限：未执行专项检查
         """)
 }

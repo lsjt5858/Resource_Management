@@ -36,11 +36,20 @@ struct DiskReportPresentation {
         didSet { invalidateReportActions() }
     }
     private(set) var reportRevision = UUID()
+    private var comparison = DirectoryComparisonSession()
+    var growth: DirectoryComparisonSession.Result? { comparison.result }
 
     init(report: DiskReport? = nil) { self.report = report }
 
     // Refresh and cancellation may leave the same report visible.
     mutating func invalidateReportActions() { reportRevision = UUID() }
+
+    mutating func acceptScan(_ result: DiskReport, selectedPath: String) {
+        comparison.accept(result, forSelectedPath: selectedPath, childLimit: 3)
+        report = result
+    }
+
+    mutating func clearGrowth() { comparison.clear() }
 }
 
 #if F039_DESKTOP_VERIFY
@@ -82,6 +91,7 @@ struct Dashboard: View {
     @State private var diskSystemUsed: UInt64?
     @State private var diskUnavailable = false
     @State private var diskCancelled = false
+    @State private var diskReadInProgress = false
     @State private var apps: [InstalledApp]?
     @State private var appsDroppedRows: Int = 0
     @State private var appsPartialRows: Int = 0
@@ -306,7 +316,7 @@ struct Dashboard: View {
         case .ai:
             PlaceholderDashboardPage(page: .ai, preview: preview)
         case let page where Self.auxiliaryRoutes.contains(page):
-            AuxiliaryPage(page: page, snapshot: snapshot, navigate: navigate)
+            AuxiliaryPage(page: page, snapshot: snapshot, navigate: navigate, preview: preview)
         default:
             PlaceholderDashboardPage(page: visible, preview: preview)
         }
@@ -370,6 +380,7 @@ struct Dashboard: View {
             previewShowTreemap: previewShowTreemap,
             currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
+            .withGrowth(diskPresentation.growth)
 #if F039_DESKTOP_VERIFY
         diskVerification?.onRender?(page, issue)
 #endif
@@ -383,7 +394,8 @@ struct Dashboard: View {
             snapshot: snapshot,
             onRefresh: refresh,
             onStop: stop,
-            previewHealthExpanded: previewHealthExpanded
+            previewHealthExpanded: previewHealthExpanded,
+            onDiagnostics: { navigate(.diagnostics) }
         )
     }
 
@@ -419,6 +431,7 @@ struct Dashboard: View {
     }
 
     private func pick(_ url: URL) {
+        diskPresentation.clearGrowth()
         diskPresentation.report = nil
         diskSystemUsed = nil
         diskUnavailable = false
@@ -428,7 +441,11 @@ struct Dashboard: View {
     }
 
     private func stop() {
-        if visible == .disk, busy { diskCancelled = true }
+        if diskReadInProgress {
+            diskCancelled = true
+            diskReadInProgress = false
+            diskPresentation.clearGrowth()
+        }
         generation = UUID()
         if diskPresentation.report != nil {
             diskPresentation.invalidateReportActions()
@@ -461,6 +478,7 @@ struct Dashboard: View {
         candidateScanRevision = scanRules == nil ? nil : scanRevision
         if page == .apps { appsFailed = false }
         if page == .disk {
+            diskReadInProgress = true
             diskCancelled = false
             diskUnavailable = false
             diskSystemUsed = nil
@@ -470,6 +488,7 @@ struct Dashboard: View {
             defer {
                 if generation == ticket {
                     busy = false
+                    diskReadInProgress = false
                     job = nil
                     candidateScanRevision = nil
                 }
@@ -501,9 +520,11 @@ struct Dashboard: View {
                     let result = try await cli.status()
                     if generation == ticket { snapshot = result }
                 case .disk:
-                    guard let url else { return }; let result = try await cli.analyze(url)
+                    guard let url else { return }
+                    let selectedPath = try ReadOnlyCLI.selectedDirectoryPath(url)
+                    let result = try await cli.analyze(url)
                     if generation == ticket {
-                        diskPresentation.report = result
+                        diskPresentation.acceptScan(result, selectedPath: selectedPath)
                         diskUnavailable = false
                     }
                 case .apps:
@@ -521,7 +542,10 @@ struct Dashboard: View {
             catch {
                 if generation == ticket {
                     issue = error.localizedDescription
-                    if page == .disk { diskUnavailable = true }
+                    if page == .disk {
+                        diskUnavailable = true
+                        diskPresentation.clearGrowth()
+                    }
                     if page == .apps { appsFailed = true }
                 }
             }

@@ -301,6 +301,10 @@ public enum ReadRequest: Sendable {
     // Reject that ambiguous spelling rather than checking one directory and scanning another.
     // Keep original component bytes: no realpath, case folding or Unicode normalization.
     static func selectedDirectory(_ url: URL) throws -> Self {
+        try .directory(normalizedDirectoryURL(url))
+    }
+
+    fileprivate static func normalizedDirectoryURL(_ url: URL) throws -> URL {
         guard url.isFileURL, url.baseURL == nil,
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.host == nil || parts.host == "" || parts.host?.lowercased() == "localhost",
@@ -317,7 +321,7 @@ public enum ReadRequest: Sendable {
         // fileURLWithPath can decompose Unicode on macOS; keep the URL representation instead.
         parts.path = spelling
         guard let normalized = parts.url else { throw CLIError.invalidDirectory }
-        return .directory(normalized)
+        return normalized
     }
 
     var invocation: (file: String, arguments: [String], seconds: Double) {
@@ -369,6 +373,11 @@ public struct ReadOnlyCLI: Sendable {
     }
 
     public func status() async throws -> Snapshot { try await decode(.status) }
+    /// The exact path spelling handed to Analyze, including the lexical normalization
+    /// shared with the report reader. History never compares a different spelling.
+    public static func selectedDirectoryPath(_ url: URL) throws -> String {
+        try ReadRequest.normalizedDirectoryURL(url).path
+    }
     public func analyze(_ url: URL) async throws -> DiskReport { try await decode(ReadRequest.selectedDirectory(url)) }
     public func applications() async throws -> AppInventory { try await decode(.applications) }
 

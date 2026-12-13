@@ -143,6 +143,7 @@ private func require(_ ok: Bool, _ reason: String) throws {
         try require(chmod(recovery.path, 0o700) == 0, "restore only the fixture's access")
         perform(.refresh)
         try await wait("retry succeeds") { latest?.busy == false && latest?.report?.total_size == 16384 && issue == nil }
+        try require(latest!.growth == nil, "failed and cancelled scans break the growth baseline")
         try await capture("09-retry-succeeded")
 
         let unavailable = fixture("unavailable")
@@ -154,6 +155,30 @@ private func require(_ ok: Bool, _ reason: String) throws {
         perform(.refresh)
         try await wait("first failure retry succeeds") { latest?.busy == false && latest?.report?.path == unavailable.path && latest?.report?.scan_status == "complete" && issue == nil }
         try await capture("11-first-read-retry")
+
+        let growth = fixture("growth")
+        let child = growth.appendingPathComponent("Build", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        let builds = child.appendingPathComponent("object.bin")
+        let sibling = growth.appendingPathComponent("direct.bin")
+        try Data(repeating: 0x4a, count: 8192).write(to: builds)
+        try Data(repeating: 0x5b, count: 32768).write(to: sibling)
+        try await select(growth, state: "complete", bytes: 40960)
+        try require(latest!.growth == nil, "changing directories starts a fresh comparison baseline")
+        try Data(repeating: 0x6c, count: 32768).write(to: builds, options: .atomic)
+        try Data(repeating: 0x3d, count: 8192).write(to: sibling, options: .atomic)
+        perform(.refresh)
+        try await wait("F038 growth has both directions") {
+            latest?.busy == false && latest?.growth?.directComparison?.increasingCount == 1
+                && latest?.growth?.directComparison?.decreasingCount == 1
+        }
+        let changes = latest!.growth?.directComparison
+        try require(latest!.growth?.total == .unchanged &&
+                    changes?.comparableCount == 2 &&
+                    changes?.increases.first?.bytes == 24576 &&
+                    changes?.decreases.first?.bytes == 24576,
+                    "unchanged directory total can contain a growing directory and a shrinking file")
+        print("PASS F038: mounted Dashboard compared two real Go reports: unchanged total, +24576 B folder, −24576 B file")
         try Data((seen.joined(separator: "\n") + "\n").utf8).write(to: run.appendingPathComponent("dashboard-states.txt"), options: .withoutOverwriting)
         window.contentView = nil
         print("PASS F039: real Go JSON → ReadOnlyCLI → mounted Dashboard, native offscreen, no app activation")

@@ -12,6 +12,7 @@ struct StatusDashboardPage: View {
 
     @State private var showHealthExplanation = false
     var previewHealthExpanded = false
+    var onDiagnostics: (() -> Void)? = nil
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12),
                            GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
@@ -56,6 +57,11 @@ struct StatusDashboardPage: View {
             Text("状态仪表盘").font(.headline)
             if preview { SampleBadge() }
             Spacer()
+            if let onDiagnostics {
+                Button("查看诊断", action: onDiagnostics)
+                    .disabled(preview)
+                    .accessibilityIdentifier("status.openDiagnostics")
+            }
             if busy { Button("取消读取", action: onStop) }
             else { Button("刷新", action: onRefresh).disabled(preview) }
         }

@@ -22,6 +22,13 @@ struct DashboardDiskPage: View {
     private var systemUsed: UInt64?
     private var unavailable = false
     private var cancelled = false
+    private(set) var growth: DirectoryComparisonSession.Result?
+
+    func withGrowth(_ result: DirectoryComparisonSession.Result?) -> Self {
+        var page = self
+        page.growth = result
+        return page
+    }
 
     func withCapacityEvidence(systemUsed: UInt64?, unavailable: Bool, cancelled: Bool) -> Self {
         var page = self
@@ -187,6 +194,11 @@ struct DashboardDiskPage: View {
                 Spacer()
             }
             .font(.callout)
+
+            if localView == .directory, !preview || growth != nil {
+                DirectoryGrowthContent(result: growth, reading: busy, interrupted: unavailable || cancelled,
+                                       isComplete: report.scan_status == "complete", initiallyExpanded: preview)
+            }
 
             Picker("视图", selection: viewBinding) {
                 Text("目录内容").tag(LocalView.directory)

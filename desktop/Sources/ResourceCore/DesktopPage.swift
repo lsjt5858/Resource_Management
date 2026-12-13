@@ -43,11 +43,10 @@ public enum DesktopPage: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// No backend action on this page. Navigation remains available. The panel
-    /// may reuse an existing read-only snapshot; it is not a live menu bar agent.
+    /// No business implementation on this page. Navigation remains available.
     public var isPlaceholder: Bool {
         switch self {
-        case .clean, .apps, .updates, .startup, .disk, .status, .mainMenu, .menuPanel: false
+        case .clean, .apps, .updates, .startup, .disk, .status, .mainMenu, .menuPanel, .diagnostics: false
         default: true
         }
     }

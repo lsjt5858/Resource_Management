@@ -6,6 +6,7 @@ public struct DirectoryComparisonSession: Sendable {
     public struct Result: Equatable, Sendable {
         public let total: DirectoryGrowth
         public let childComparison: DirectoryGrowth.ChildComparison?
+        public let directComparison: DirectoryGrowth.DirectComparison?
         public var childIncreases: [DirectoryGrowth.ChildChange]? { childComparison?.largestIncreases }
     }
 
@@ -25,7 +26,8 @@ public struct DirectoryComparisonSession: Sendable {
         result = previous.flatMap { older in
             let total = DirectoryGrowth.compare(earlier: older, later: report)
             guard total != .differentScope, total != .unverified else { return nil }
-            return Result(total: total, childComparison: DirectoryGrowth.compareChildren(earlier: older, later: report, limit: childLimit))
+            let details = DirectoryGrowth.compareDetails(earlier: older, later: report, limit: childLimit)
+            return Result(total: total, childComparison: details?.directories, directComparison: details?.direct)
         }
         previous = report
     }
