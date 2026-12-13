@@ -1,0 +1,60 @@
+import SwiftUI
+
+struct SystemToolsView: View {
+    let preview: Bool
+
+    private let panelWidth: CGFloat = 560
+
+    var body: some View {
+        ScrollView {
+            VStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("系统工具").font(.largeTitle.weight(.semibold))
+                    MountedVolumesF061View(preview: preview)
+                    Divider()
+                    Text("以下系统工具尚未接入。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    ForEach(rows, id: \.title) { row in
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.title).font(.body.weight(.medium))
+                                Text(row.description).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 16)
+                            PlaceholderBadge(text: row.badge)
+                        }
+                        .padding(.vertical, 10)
+                        if row.title != rows.last?.title { Divider().opacity(0.4) }
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: panelWidth)
+                .background(RoundedRectangle(cornerRadius: 16).fill(.quaternary))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(24)
+        }
+    }
+
+    private var rows: [ChecklistRow] {
+        [
+            ChecklistRow(title: "维护任务与结果报告", description: "逐项说明可执行的维护动作与读取结果，暂不运行。"),
+            ChecklistRow(title: "风扇与充电助手", description: "风扇转速、充电上限等硬件调节，安装需管理员确认，本版不申请。"),
+            ChecklistRow(title: "保持常亮与清洁屏幕", description: "合盖任务、屏幕锁定与快捷键，未接入。"),
+            ChecklistRow(title: "桌面与显示器工具", description: "隐藏桌面、外屏开关与外屏亮度音量，未接入。")
+        ]
+    }
+}
+
+private struct ChecklistRow {
+    let title: String
+    let description: String
+    let badge: String
+
+    init(title: String, description: String, badge: String = "待对图") {
+        self.title = title
+        self.description = description
+        self.badge = badge
+    }
+}

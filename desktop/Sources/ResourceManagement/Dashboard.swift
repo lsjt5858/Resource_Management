@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
         WindowGroup("资源管理") {
             Dashboard(exclusionPreferences: exclusionPreferences).frame(minWidth: 820, minHeight: 530)
         }
+        .commands { DashboardCommandsF077() }
     }
 }
 
@@ -174,6 +175,8 @@ struct Dashboard: View {
             }
         }
         .preferredColorScheme(.dark)
+        .focusedSceneValue(\.dashboardNavigate, preview || showingPicker || showingExclusions ? nil : navigateFromKeyboard)
+        .focusedSceneValue(\.dashboardRefresh, canUseKeyboardRefresh ? refreshFromKeyboard : nil)
         .task {
             guard !preview else { return }
             if snapshot == nil, visible == .status { refresh() }
@@ -282,6 +285,7 @@ struct Dashboard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("route.\(tab.rawValue)")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     /// Read-only local build marker. No activation, trial, purchase or license
@@ -554,6 +558,20 @@ struct Dashboard: View {
 
     private var appSources: [String] {
         ["全部来源"] + Set((apps ?? []).compactMap(\.source.text)).sorted()
+    }
+
+    private var canUseKeyboardRefresh: Bool {
+        DashboardKeyboardF077.canRefresh(visible, preview: preview, busy: busy || showingPicker || showingExclusions,
+                                        hasDisk: directory != nil, hasProject: candidateRoot != nil)
+    }
+
+    private func refreshFromKeyboard() {
+        if canUseKeyboardRefresh { refresh() }
+    }
+
+    private func navigateFromKeyboard(_ page: DesktopPage) {
+        guard !preview, !showingPicker, !showingExclusions, visible != page || menuOpen else { return }
+        navigate(page)
     }
 
     private func navigate(_ page: DesktopPage) {

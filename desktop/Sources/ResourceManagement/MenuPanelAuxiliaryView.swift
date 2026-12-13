@@ -8,22 +8,19 @@ import SwiftUI
 struct MenuPanelAuxiliaryView: View {
     let snapshot: Snapshot?
 
+    @AppStorage(MenuPanelCustomization.preferenceKey) private var customization = MenuPanelCustomization.standard
+
     private let panelWidth: CGFloat = 420
 
     var body: some View {
         ScrollView {
             VStack {
                 VStack(alignment: .leading, spacing: 16) {
-                    header
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                        cpuCard
-                        PlaceholderCard(title: "GPU", note: "未采集 GPU 负载与频率")
-                        memoryCard
-                        diskCard
-                        PlaceholderCard(title: "网络", note: "未采集实时速率与接入方式")
-                        PlaceholderCard(title: "风扇", note: "未采集转速与温度")
-                        PlaceholderCard(title: "电池", note: "未采集电量、循环与功率")
-                        processCard
+                    if customization.isEnabled {
+                        customizedPanel
+                    } else {
+                        header
+                        standardCards
                     }
                     footnote
                 }
@@ -34,6 +31,55 @@ struct MenuPanelAuxiliaryView: View {
             .frame(maxWidth: .infinity)
             .padding(24)
         }
+    }
+
+    private var standardCards: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            cpuCard
+            PlaceholderCard(title: "GPU", note: "未采集 GPU 负载与频率")
+            memoryCard
+            diskCard
+            PlaceholderCard(title: "网络", note: "未采集实时速率与接入方式")
+            PlaceholderCard(title: "风扇", note: "未采集转速与温度")
+            PlaceholderCard(title: "电池", note: "未采集电量、循环与功率")
+            processCard
+        }
+    }
+
+    private var customizedPanel: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("自定义状态面板").font(.headline)
+                if let collected = snapshot?.collected_at {
+                    chip("快照 \(collected)")
+                } else if snapshot == nil {
+                    Text("暂无快照").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top),
+                                    count: customization.columnCount), spacing: 12) {
+                ForEach(customization.indicators, id: \.self) { indicator in
+                    indicatorCard(indicator)
+                }
+            }
+        }
+    }
+
+    private func indicatorCard(_ indicator: MenuPanelCustomization.Indicator) -> some View {
+        let reading = indicator.reading(in: snapshot)
+        let value = indicator == .health
+            ? reading?.formatted(.number.precision(.fractionLength(0))) ?? "未采集"
+            : AuxiliaryFormat.percent(reading)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(indicator.title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title3.monospacedDigit())
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
 
     private var header: some View {

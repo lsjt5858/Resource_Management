@@ -21,6 +21,7 @@ struct StatusDashboardPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
+                StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
                 LazyVGrid(columns: columns, spacing: 12) {
                     healthCard
                     cpuCard
@@ -145,7 +146,7 @@ struct StatusDashboardPage: View {
 
     private var processCard: some View {
         StatusCard(title: "CPU 进程榜（最多 5 项）", trailing: "待对图") {
-            ProcessRankingContent(ranking: snapshot?.processRanking)
+            ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview)
         }
     }
 }

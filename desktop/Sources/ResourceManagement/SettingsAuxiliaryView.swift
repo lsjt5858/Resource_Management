@@ -1,12 +1,14 @@
 import ResourceCore
 import SwiftUI
 
-/// Settings tabs 通用 / 工具 / 菜单栏, laid out after reference images
-/// 07–09. Controls are placeholders: no persisted preference exists yet, so the
-/// surface must not show a live on/off state or a fake selected value.
+/// Settings tabs 通用 / 工具 / 菜单栏, laid out after reference images 07–09.
+/// Reference-only controls stay neutral; the in-app panel uses local preferences.
 struct SettingsAuxiliaryView: View {
     let active: DesktopPage
     let navigate: (DesktopPage) -> Void
+    var preview = false
+
+    @AppStorage(MenuPanelCustomization.preferenceKey) private var customization = MenuPanelCustomization.standard
 
     private var tabs: [DesktopPage] { DesktopPage.settingsTabs }
 
@@ -17,6 +19,12 @@ struct SettingsAuxiliaryView: View {
             VStack {
                 VStack(alignment: .leading, spacing: 20) {
                     tabStrip
+                    if active == .preferencesMenu {
+                        statusPanelSettings
+                        StatusAlertSettingsF070(preview: preview)
+                    } else if active == .preferencesGeneral {
+                        PermissionStatusF074View(preview: preview)
+                    }
                     ForEach(sections, id: \.heading) { section in
                         SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate)
                     }
@@ -28,6 +36,39 @@ struct SettingsAuxiliaryView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(24)
+        }
+    }
+
+    private var statusPanelSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("应用内状态面板")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Toggle("自定义状态面板", isOn: $customization.isEnabled)
+                .accessibilityIdentifier("statusPanel.customization.enabled")
+            if customization.isEnabled {
+                Picker("布局", selection: $customization.layout) {
+                    ForEach(MenuPanelCustomization.Layout.allCases, id: \.self) { layout in
+                        Text(layout.title).tag(layout)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("statusPanel.customization.layout")
+                Text("选择 1–\(MenuPanelCustomization.selectionLimit) 个指标，按勾选顺序显示。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(MenuPanelCustomization.Indicator.allCases, id: \.self) { indicator in
+                    Toggle(indicator.title, isOn: Binding(
+                        get: { customization.indicators.contains(indicator) },
+                        set: { selected in
+                            guard selected != customization.indicators.contains(indicator) else { return }
+                            customization.toggle(indicator)
+                        }
+                    ))
+                    .disabled(!customization.canToggle(indicator))
+                    .accessibilityIdentifier("statusPanel.customization.indicator.\(indicator.rawValue)")
+                }
+            }
         }
     }
 
@@ -54,7 +95,9 @@ struct SettingsAuxiliaryView: View {
     }
 
     private var footnote: some View {
-        Text("以下选项仅按参考图列出分组与条目；偏好尚未持久化，开关、下拉与系统设置入口均为未接入状态。")
+        Text(active == .preferencesMenu
+             ? "面板和提醒偏好只应用于本窗口中的页面。标为「未接入」的选项尚不可用。"
+             : "标为「未接入」的选项仅用于保留参考图中的分组和条目。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -186,9 +229,6 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "快速卸载模式", description: "跳过完成动画，直接在列表中显示结果", control: .unconfiguredToggle),
             SettingsRow(title: "不清理的项目", description: "清理时将跳过这些项目", control: .navigation(.clean, label: "管理"))
         ]),
-        SettingsSection(heading: "系统权限", rows: [
-            SettingsRow(title: "磁盘访问权限", description: "开启后可扫描更多缓存和卸载残留", control: .unconfiguredAction)
-        ]),
         SettingsSection(heading: "更新与许可证", rows: [
             SettingsRow(title: "许可证", description: "自用版不接入购买、试用或许可证设备管理", control: .unconfiguredAction),
             SettingsRow(title: "接收测试版更新", description: "提前体验新功能，可能不够稳定", control: .unconfiguredToggle)
@@ -233,9 +273,7 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "菜单栏面板快捷键", description: "在任意 App 中显示或收起状态面板", control: .unconfiguredMenu)
         ]),
         SettingsSection(heading: "提醒", rows: [
-            SettingsRow(title: "摄像头麦克风提醒", description: "App 开始使用摄像头或麦克风时提醒，可在通知中单独关闭", control: .unconfiguredToggle),
-            SettingsRow(title: "蓝牙配件低电量提醒", description: "耳机、鼠标等配件电量低于 20% 时提醒", control: .unconfiguredToggle),
-            SettingsRow(title: "磁盘空间不足提醒", description: "可用空间低于 10% 且少于 30 GB 时提醒一次", control: .unconfiguredToggle)
+            SettingsRow(title: "摄像头麦克风提醒", description: "App 开始使用摄像头或麦克风时提醒，可在通知中单独关闭", control: .unconfiguredToggle)
         ])
     ]
 }

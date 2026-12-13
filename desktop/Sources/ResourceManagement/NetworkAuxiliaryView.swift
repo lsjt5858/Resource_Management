@@ -1,12 +1,11 @@
 import ResourceCore
 import SwiftUI
 
-/// Network traffic and speed-test surfaces after reference image 10. The
-/// snapshot exposes no per-process traffic or rate fields, so every readout
-/// that has no real field is marked 未采集; no curve, process row or speed
-/// result is fabricated.
+/// Network traffic from the already-loaded status snapshot, alongside the
+/// existing placeholders for per-process traffic and speed testing.
 struct NetworkAuxiliaryView: View {
     let active: DesktopPage
+    let snapshot: Snapshot?
     let navigate: (DesktopPage) -> Void
 
     private var tabs: [DesktopPage] { DesktopPage.networkTabs }
@@ -56,11 +55,19 @@ struct NetworkAuxiliaryView: View {
     }
 
     private var networkBody: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let rates = NetworkAggregateRates(snapshot: snapshot)
+        return VStack(alignment: .leading, spacing: 16) {
             legend
+            Text(snapshot?.collected_at.map { "快照：\($0)" } ?? "最近一次状态快照的汇总速率")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if snapshot == nil {
+                Button("前往状态页读取快照") { navigate(.status) }
+                    .accessibilityIdentifier("network.openStatus")
+            }
             HStack(spacing: 12) {
-                rateCard(name: "下载", color: .blue)
-                rateCard(name: "上传", color: .green)
+                rateCard(name: "下载", rate: rates.downloadText, color: .blue)
+                rateCard(name: "上传", rate: rates.uploadText, color: .green)
             }
             chartPlaceholder
             processList
@@ -74,16 +81,16 @@ struct NetworkAuxiliaryView: View {
         }
     }
 
-    private func rateCard(name: String, color: Color) -> some View {
+    private func rateCard(name: String, rate: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text(name).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("未采集").font(.title.monospacedDigit())
-                Text("KB/s").font(.caption).foregroundStyle(.secondary)
-            }
+            Text(rate)
+                .font(.title.monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -94,8 +101,8 @@ struct NetworkAuxiliaryView: View {
         RoundedRectangle(cornerRadius: 10)
             .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
             .frame(height: 150)
-            .overlay(Text("速率曲线未采集").font(.callout).foregroundStyle(.secondary))
-            .accessibilityLabel("速率曲线：未采集")
+            .overlay(Text("暂无速率曲线").font(.callout).foregroundStyle(.secondary))
+            .accessibilityLabel("暂无速率曲线")
     }
 
     private var processList: some View {

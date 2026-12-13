@@ -28,4 +28,17 @@ func liveStatusEvidenceReachesDesktopPresentation() async throws {
         hasCurrentCompressionContract = false
     }
     #expect(hasCurrentCompressionContract, "Compression must report a verified value or an explicit collection outcome.")
+
+    // The existing Go one-shot command primes its counters. Read the one
+    // published aggregate without requiring traffic or logging actual rates.
+    let network = snapshot.networkDetail
+    let history = try #require(network.history, "The current status backend must emit paired aggregate points.")
+    let rates = NetworkAggregateRates(snapshot: snapshot, locale: Locale(identifier: "en_US_POSIX"))
+    let hasInterfaces = network.interfaces?.isEmpty == false
+    #expect((rates.downloadText != "未知") == (hasInterfaces && history.rx.last.map { $0 > 0 } == true))
+    #expect((rates.uploadText != "未知") == (hasInterfaces && history.tx.last.map { $0 > 0 } == true))
+
+    let ranking = snapshot.processRanking
+    let origin = try #require(ProcessOriginF052(ranking: ranking, rowIndex: 0), "The rebuilt backend must provide a process ranking.")
+    #expect(origin.end != .staleSample && origin.end != .unverifiedSample)
 }

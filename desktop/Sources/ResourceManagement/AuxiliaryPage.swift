@@ -1,9 +1,7 @@
 import ResourceCore
 import SwiftUI
 
-/// Auxiliary surfaces that are not yet owned by the main read-only dashboard:
-/// settings, network / speed, the in-app mirror of the menu-bar status panel,
-/// diagnostics from the existing snapshot, and checklist placeholders for tools and about.
+/// Settings, summaries from the existing snapshot, and local tools and support.
 struct AuxiliaryPage: View {
     let page: DesktopPage
     let snapshot: Snapshot?
@@ -20,15 +18,17 @@ struct AuxiliaryPage: View {
     var body: some View {
         switch page {
         case .preferencesGeneral, .preferencesTools, .preferencesMenu:
-            SettingsAuxiliaryView(active: page, navigate: navigate)
+            SettingsAuxiliaryView(active: page, navigate: navigate, preview: preview)
         case .network, .speed:
-            NetworkAuxiliaryView(active: page, navigate: navigate)
+            NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate)
         case .menuPanel:
             MenuPanelAuxiliaryView(snapshot: snapshot)
         case .diagnostics:
             DiagnosticsPage(snapshot: snapshot, preview: preview, navigate: navigate)
-        case .tools, .about:
-            PlaceholderChecklistView(page: page)
+        case .tools:
+            SystemToolsView(preview: preview)
+        case .about:
+            AboutSupportF076View(preview: preview)
         default:
             HostedFallbackView(page: page, navigate: navigate)
         }

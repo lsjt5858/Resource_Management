@@ -29,6 +29,7 @@ struct AppsDashboardPage: View {
     @Binding var source: String
     @Binding var reverse: Bool
     @Binding var ordering: AppOrdering
+    @FocusState private var searchFocused: Bool
 
     /// 容量过滤只作用于本页。预览场景可由 harness 注入初始值；正常模式恒为 `.all`。
     @State var sizeFilter: AppSizeFilter
@@ -160,6 +161,9 @@ struct AppsDashboardPage: View {
                 TextField("搜索名称或 Bundle ID", text: $search)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
+                    .focused($searchFocused)
+                    .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
+                    .accessibilityIdentifier("apps.search")
             }
             switch listState {
             case .notLoaded:
@@ -172,6 +176,10 @@ struct AppsDashboardPage: View {
                 loadedBody
             }
         }
+    }
+
+    private func focusSearch() {
+        searchFocused = true
     }
 
     private var idleBody: some View {

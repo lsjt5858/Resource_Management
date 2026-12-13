@@ -5,12 +5,17 @@ import Foundation
 /// memory percent descending, then PID ascending. This is neither an app
 /// aggregate nor an inventory of every running process.
 public struct ProcessRanking: Sendable {
+    package static let displayLimit = 5
+    // A decoded ranking is one observation, even if a later one reuses its PIDs.
+    let originScopeID = UUID()
+
     public enum Freshness: Sendable, Equatable {
         case fresh, stale, unknown
     }
 
     public struct Row: Sendable, Equatable {
         public let pid: Int
+        let parentPID: Int?
         /// Executable name from the primary collector, when its origin is known.
         public let name: String?
         /// Process `ps %CPU`, where one saturated core is 100%.
@@ -30,7 +35,9 @@ public struct ProcessRanking: Sendable {
             // Go's ps aux fallback sets all PPIDs to zero and derives `name`
             // from argv. A positive PPID proves this row came from `comm`.
             // A complete parent summary also proves it for rows with PPID 0.
-            let hasCommName = parentsComplete || ((try? fields.decode(Int32.self, forKey: .ppid)) ?? 0) > 0
+            let rawParentPID = try? fields.decode(Int32.self, forKey: .ppid)
+            let hasCommName = parentsComplete || (rawParentPID ?? 0) > 0
+            parentPID = rawParentPID.flatMap { $0 >= 0 && hasCommName ? Int($0) : nil }
             if hasCommName, let label = try? fields.decode(String.self, forKey: .name),
                !label.contains("/"), !label.contains("\\"),
                label.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
