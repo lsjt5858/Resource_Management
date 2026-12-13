@@ -25,6 +25,11 @@ import ResourceCore
     static func main() async throws {
         try await checkReadPayloadCancellation()
         print("PASS M1: cancelled JSON decode delivers neither data nor an invalid-JSON error")
+        let working = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        try checkAppInventoryF180F182(in: working)
+        print("PASS F180/F182: inventory decoding and row identity regressions")
+        try checkApplicationsDiscoveryRoots(in: working)
+        print("PASS F183: discovery roots are limited to applications requests")
         try checkAppInventorySelection()
         print("PASS F019: filter combinations, stable ties, real zero, and unknown-last ordering")
         try checkHealthExplanationRobustnessM1()
@@ -40,7 +45,8 @@ import ResourceCore
         try checkNetworkPrivacyF055()
         print("PASS F055: list/history evidence states, zero and privacy compatibility")
         try checkStartupStreamOwnership()
-        let working = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        try checkDirectorySelectionPath(in: working)
+        print("PASS F185: exact local directory argv, distinct alias spelling and ambiguous path rejection")
         try checkAppStoreBundleContainment(in: working)
         print("PASS F030: pinned bundle directories, symlink rejection, FIFO and bounded plist")
         try await checkStartupDirectoryLimits(in: working)
@@ -69,9 +75,9 @@ import ResourceCore
 '''
 
 TESTS = (
-    "DirectoryComparisonCoverageTests", "DirectoryComparisonSessionTests",
+    "DirectorySelectionPathTests", "DirectoryComparisonCoverageTests", "DirectoryComparisonSessionTests",
     "BatteryEvidenceTimeLeftBoundF049Tests", "NetworkEvidenceStatesTests", "StartupDirectoryStreamTests",
-    "AppInventorySelectionRegressionTests", "ReadPayloadCancellationTests",
+    "AppInventoryF180F182Tests", "UninstallDiscoveryRootsF183Tests", "AppInventorySelectionRegressionTests", "ReadPayloadCancellationTests",
     "HealthExplanationRobustnessM1Tests",
     "DiskDistributionTimestampReuseTests", "AppStoreBundleContainmentTests", "StartupDirectoryLimitTests", "NetworkDetailF055Tests",
 )
@@ -106,6 +112,28 @@ extension Bundle {{
     if not os.access(app, os.X_OK):
         raise RuntimeError(f"Missing desktop executable at {app}")
     print(f"Linked desktop (not launched): {app}", flush=True)
+
+    # Reuse the full production module with a renamed entry point; only the
+    # presentation assertions run, not the desktop application or its delegate.
+    module = [*args, "-module-name", "ResourceManagement", *sources, accessor]
+    run(frontend, "-emit-module", *module, "-o", working / "ResourceManagement.swiftmodule")
+    test_object = working / "PresentationModule.o"
+    run(frontend, "-c", *module, "-entry-point-function-name", "mole_uninvoked_app_main", "-o", test_object)
+    test = repo / "desktop/Tests/DesktopPresentationTests/AppsDashboardPageF184Tests.swift"
+    runner = working / "PresentationVerification.swift"
+    with runner.open("x", encoding="utf-8") as f:
+        f.write('''@main struct PresentationVerification {
+    @MainActor static func main() throws {
+        try checkAppInventoryPresentation()
+        print("PASS F184: clear empty, failed, partial and retained app inventory states")
+    }
+}
+''')
+    checks = working / "PresentationVerification.o"
+    run(frontend, "-c", *args, "-D", "MOLE_MEMORY_CHECK", "-module-name", "PresentationVerification", test, runner, "-o", checks)
+    executable = working / "verify-presentation"
+    link(executable, test_object, checks)
+    run(executable, timeout=30)
 
 
 def main():

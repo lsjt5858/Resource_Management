@@ -184,13 +184,141 @@ public struct DiskReport: Decodable, Sendable {
     }
 }
 
-public struct InstalledApp: Decodable, Sendable, Identifiable {
+/// 清单可选元数据字段的解码状态。
+///
+/// - `.unknown`：字段缺失、null 或空串，生产者未给出有效取值；
+/// - `.invalid`：字段出现但类型错误（行仍保留，标记为部分坏行）；
+/// - `.value(String)`：有效文本原样保留；坏容量文本不折算成 0 或 “N/A”。
+public enum AppField: Equatable, Sendable {
+    case unknown
+    case invalid
+    case value(String)
+
+    /// 有效文本；未知 / 错类型返回 nil，由调用方显式呈现“未知”。
+    public var text: String? {
+        guard case .value(let value) = self else { return nil }
+        return value
+    }
+
+    public var isInvalid: Bool { self == .invalid }
+}
+
+public struct InstalledApp: Decodable, Sendable, Identifiable, Equatable {
+    // 稳定身份键 = 清单直出的绝对路径。生产者按扫描到的 app_path 逐行输出，
+    // 符号链接别名在扫描层去重到目标；同一安装刷新后路径不变。bundle_id 可能
+    // 兜底 unknown，uninstall_name 是 cask token / 显示名（可变、可本地化、可
+    // 截断），都不作为稳定身份。
     public var id: String { path }
-    public let name, bundle_id, source, uninstall_name, path, size: String
+
+    /// 必需锚点：name/path 缺失、null、类型错误、空串或非法 path 时整行判坏。
+    public let name: String
+    public let path: String
+    public let bundle_id: AppField
+    public let source: AppField
+    public let uninstall_name: AppField
+    public let size: AppField
+    /// 至少一个可选元数据字段类型错误；行本身有效保留。
+    public let partial: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case name, bundle_id, source, uninstall_name, path, size
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        guard let name = try? fields.decode(String.self, forKey: .name), !name.isEmpty else {
+            throw CLIError.invalidJSON
+        }
+        guard let path = try? fields.decode(String.self, forKey: .path),
+              !path.isEmpty, path.hasPrefix("/"), !path.utf8.contains(0) else {
+            throw CLIError.invalidJSON
+        }
+        self.name = name
+        self.path = path
+        let bundle = Self.optionalField(fields, .bundle_id)
+        let source = Self.optionalField(fields, .source)
+        let uninstall = Self.optionalField(fields, .uninstall_name)
+        let size = Self.optionalField(fields, .size)
+        bundle_id = bundle.0
+        self.source = source.0
+        uninstall_name = uninstall.0
+        self.size = size.0
+        partial = [bundle, source, uninstall, size].contains { $0.1 }
+    }
+
+    private static func optionalField(
+        _ fields: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
+    ) -> (AppField, Bool) {
+        guard fields.contains(key) else { return (.unknown, false) }
+        if (try? fields.decodeNil(forKey: key)) ?? false { return (.unknown, false) }
+        if let text = try? fields.decode(String.self, forKey: key) {
+            return (text.isEmpty ? .unknown : .value(text), false)
+        }
+        return (.invalid, true)
+    }
+}
+
+/// 解码后的应用清单：保留结构上可解析的条目，并统计无法解析而被跳过的坏行数。
+///
+/// - `apps`：解码成功的条目；可选元数据错类型的行保留并在 `partial` 标记。
+/// - `droppedRows`：整条锚点无效 / 结构崩坏（非对象、缺 name/path、空或非法 path）的条目数。
+/// - `partialRows`：保留条目里至少一个可选字段类型错误的行数。
+public struct AppInventory: Decodable, Sendable, Equatable {
+    public let apps: [InstalledApp]
+    public let droppedRows: Int
+    public let partialRows: Int
+
+    public init(apps: [InstalledApp], droppedRows: Int, partialRows: Int? = nil) {
+        self.apps = apps
+        self.droppedRows = droppedRows
+        self.partialRows = partialRows ?? apps.filter(\.partial).count
+    }
+
+    public init(from decoder: any Decoder) throws {
+        var rows = try decoder.unkeyedContainer()
+        var kept: [InstalledApp] = []
+        var dropped = 0
+        while !rows.isAtEnd {
+            // superDecoder 先取出当前元素并推进容器位置；行解码失败只丢弃该元素，
+            // 不会回退读取下一行造成行列错位，也不为无关深嵌套字段物化保留树。
+            let rowDecoder = try rows.superDecoder()
+            do {
+                kept.append(try InstalledApp(from: rowDecoder))
+            } catch {
+                dropped += 1
+            }
+        }
+        apps = kept
+        droppedRows = dropped
+        partialRows = kept.filter(\.partial).count
+    }
 }
 
 public enum ReadRequest: Sendable {
     case status, directory(URL), applications
+
+    // filepath.Abs on the Go side collapses '..' lexically, even after a symlink.
+    // Reject that ambiguous spelling rather than checking one directory and scanning another.
+    // Keep original component bytes: no realpath, case folding or Unicode normalization.
+    static func selectedDirectory(_ url: URL) throws -> Self {
+        guard url.isFileURL, url.baseURL == nil,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.host == nil || parts.host == "" || parts.host?.lowercased() == "localhost",
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil,
+              parts.percentEncodedPath.hasPrefix("/"),
+              !parts.percentEncodedPath.lowercased().contains("%2f"),
+              let path = parts.percentEncodedPath.removingPercentEncoding,
+              !path.utf8.contains(0) else { throw CLIError.invalidDirectory }
+        let components = path.utf8.split(separator: 47)
+        guard !components.contains(where: { $0.elementsEqual([46, 46]) }) else { throw CLIError.invalidDirectory }
+        let spelling = "/" + components.filter { !$0.elementsEqual([46]) }
+            .map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+        // fileURLWithPath can decompose Unicode on macOS; keep the URL representation instead.
+        parts.path = spelling
+        guard let normalized = parts.url else { throw CLIError.invalidDirectory }
+        return .directory(normalized)
+    }
 
     var invocation: (file: String, arguments: [String], seconds: Double) {
         switch self {
@@ -241,8 +369,8 @@ public struct ReadOnlyCLI: Sendable {
     }
 
     public func status() async throws -> Snapshot { try await decode(.status) }
-    public func analyze(_ url: URL) async throws -> DiskReport { try await decode(.directory(url)) }
-    public func applications() async throws -> [InstalledApp] { try await decode(.applications) }
+    public func analyze(_ url: URL) async throws -> DiskReport { try await decode(ReadRequest.selectedDirectory(url)) }
+    public func applications() async throws -> AppInventory { try await decode(.applications) }
 
     private func decode<T: Decodable & Sendable>(_ request: ReadRequest) async throws -> T {
         try Self.decodePayload(T.self, from: await run(request))
@@ -262,6 +390,36 @@ public struct ReadOnlyCLI: Sendable {
         return decoded
     }
 
+    private static let baseEnvironment = ["MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1"]
+
+    /// F183 · Read-only per-user discovery roots injected only for the
+    /// applications channel. The child HOME stays the scratch directory
+    /// BoundedReadCommand provisions; these entries name only existing
+    /// discovery roots under the real user home, so caches, configuration and
+    /// write paths do not migrate there.
+    static func applicationDiscoveryEnvironment(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
+        let fm = FileManager.default
+        let roots: [(key: String, component: String)] = [
+            ("MOLE_UNINSTALL_USER_APPS_DIR", "Applications"),
+            ("MOLE_UNINSTALL_USER_INPUT_METHODS_DIR", "Library/Input Methods"),
+            ("MOLE_UNINSTALL_PLAYCOVER_APPS_DIR", "Library/Containers/io.playcover.PlayCover/Applications"),
+        ]
+        return roots.compactMap { entry in
+            let url = home.appendingPathComponent(entry.component, isDirectory: true)
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+            return "\(entry.key)=\(url.path)"
+        }
+    }
+
+    static func childEnvironment(for request: ReadRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
+        var environment = baseEnvironment
+        if case .applications = request {
+            environment += applicationDiscoveryEnvironment(home: home)
+        }
+        return environment
+    }
+
     @concurrent private func run(_ request: ReadRequest) async throws -> Data {
         try Task.checkCancellation()
         if case .directory(let url) = request {
@@ -273,7 +431,7 @@ public struct ReadOnlyCLI: Sendable {
         guard FileManager.default.isExecutableFile(atPath: file.path) else { throw CLIError.missing(cmd.file) }
         let result = try await BoundedReadCommand.run(
             file, arguments: cmd.arguments, timeout: cmd.seconds,
-            environment: ["MO_NO_OPLOG=1", "MOLE_TEST_NO_AUTH=1", "HOMEBREW_NO_AUTO_UPDATE=1"]
+            environment: Self.childEnvironment(for: request)
         )
         guard result.status == 0 else { throw CLIError.failed(result.status) }
         return result.stdout

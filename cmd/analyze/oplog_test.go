@@ -14,6 +14,18 @@ import (
 // the delete commands now append to ~/Library/Logs/mole, and a test that
 // forgets to repoint HOME must not land rows in the real operations.log.
 func TestMain(m *testing.M) {
+	// Retained-evidence entry (scripts/verify-f039.sh, set via
+	// MOLE_F039_RETAINED_LOGS): the delete log lives under the retained
+	// fixture and no temp scratch is created or removed. This branch can only
+	// be entered when that variable is set, so a normal `go test` run keeps
+	// the scratch-and-cleanup behavior below.
+	if retainedLogDir := os.Getenv("MOLE_F039_RETAINED_LOGS"); retainedLogDir != "" {
+		os.Setenv("MO_NO_OPLOG", "1")
+		os.Setenv("MOLE_DELETE_LOG", filepath.Join(retainedLogDir, "deletions.log"))
+		code := m.Run()
+		os.Exit(code)
+	}
+
 	scratch, err := os.MkdirTemp("", "mole-analyze-logs-")
 	if err != nil {
 		panic(err)

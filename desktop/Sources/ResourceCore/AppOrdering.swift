@@ -24,7 +24,7 @@ public enum AppOrdering: String, CaseIterable, Sendable {
     }
 
     public func arrange(_ apps: [InstalledApp], descending: Bool) -> [InstalledApp] {
-        let annotated = apps.map { ($0, self == .size ? Self.estimatedBytes($0.size) : nil) }
+        let annotated = apps.map { ($0, self == .size ? Self.estimatedBytes($0.size.text ?? "") : nil) }
         return arrangeAnnotated(annotated, descending: descending)
     }
 
@@ -47,7 +47,7 @@ public enum AppOrdering: String, CaseIterable, Sendable {
         case .size:
             return sizeCompare(lhs: lhs, rhs: rhs, descending: descending)
         case .source:
-            let sourceComparison = lhs.0.source.localizedStandardCompare(rhs.0.source)
+            let sourceComparison = (lhs.0.source.text ?? "").localizedStandardCompare(rhs.0.source.text ?? "")
             if sourceComparison != .orderedSame {
                 return descending ? sourceComparison == .orderedDescending : sourceComparison == .orderedAscending
             }

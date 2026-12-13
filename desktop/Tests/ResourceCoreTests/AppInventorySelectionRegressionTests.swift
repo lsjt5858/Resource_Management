@@ -31,18 +31,18 @@ func checkAppInventorySelection() throws {
                             AppInventoryFilter.matchesSource($0, source: source) &&
                             AppInventoryFilter.matchesSize($0, filter: size)
                         }
-                        let expected = order.arrange(manual, descending: desc).map(\.bundle_id)
+                        let expected = order.arrange(manual, descending: desc).compactMap(\.bundle_id.text)
                         let actual = AppInventoryFilter.apply(rows, query: query, source: source, size: size,
-                                                              ordering: order, descending: desc).map(\.bundle_id)
+                                                              ordering: order, descending: desc).compactMap(\.bundle_id.text)
                         guard actual == expected else { throw Failure.compositeFilter }
                     }
                 }
             }
         }
     }
-    guard AppOrdering.size.arrange(rows, descending: false).map(\.bundle_id) == ["test.b", "test.a", "test.f", "test.d", "test.e", "test.c"],
-          AppOrdering.size.arrange(rows, descending: true).map(\.bundle_id) == ["test.e", "test.a", "test.f", "test.d", "test.b", "test.c"]
+    guard AppOrdering.size.arrange(rows, descending: false).compactMap(\.bundle_id.text) == ["test.b", "test.a", "test.f", "test.d", "test.e", "test.c"],
+          AppOrdering.size.arrange(rows, descending: true).compactMap(\.bundle_id.text) == ["test.e", "test.a", "test.f", "test.d", "test.b", "test.c"]
     else { throw Failure.sizeOrder }
     let homes = AppInventoryFilter.apply(rows, query: " Alpha ", source: "Homebrew", size: .known, ordering: .size, descending: false)
-    guard homes.map(\.bundle_id) == ["test.a", "test.f"] else { throw Failure.stableTie }
+    guard homes.compactMap(\.bundle_id.text) == ["test.a", "test.f"] else { throw Failure.stableTie }
 }

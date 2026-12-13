@@ -21,7 +21,7 @@ public enum AppInventoryFilter {
 
     /// 清单内出现过的来源，去重并按字典序排列，首项固定为 `全部来源`。
     public static func sourceOptions(in apps: [InstalledApp]) -> [String] {
-        [allSources] + Set(apps.map(\.source)).sorted()
+        [allSources] + Set(apps.compactMap { $0.source.text }).sorted()
     }
 
     public static func matchesQuery(_ app: InstalledApp, query: String) -> Bool {
@@ -31,13 +31,13 @@ public enum AppInventoryFilter {
 
     private static func matchesTrimmedQuery(_ app: InstalledApp, query: String) -> Bool {
         guard !query.isEmpty else { return true }
-        return [app.name, app.bundle_id, app.uninstall_name].contains {
+        return [app.name, app.bundle_id.text, app.uninstall_name.text].compactMap { $0 }.contains {
             $0.localizedCaseInsensitiveContains(query)
         }
     }
 
     public static func matchesSource(_ app: InstalledApp, source: String) -> Bool {
-        source == allSources || app.source == source
+        source == allSources || app.source.text == source
     }
 
     public static func matchesSize(_ app: InstalledApp, filter: AppSizeFilter) -> Bool {
@@ -45,9 +45,9 @@ public enum AppInventoryFilter {
         case .all:
             return true
         case .known:
-            return AppOrdering.estimatedBytes(app.size) != nil
+            return AppOrdering.estimatedBytes(app.size.text ?? "") != nil
         case .unknown:
-            return AppOrdering.estimatedBytes(app.size) == nil
+            return AppOrdering.estimatedBytes(app.size.text ?? "") == nil
         }
     }
 
@@ -64,7 +64,7 @@ public enum AppInventoryFilter {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered: [(InstalledApp, Double?)] = apps.compactMap { app in
             guard matchesSource(app, source: source), matchesTrimmedQuery(app, query: search) else { return nil }
-            let bytes = needsSize ? AppOrdering.estimatedBytes(app.size) : nil
+            let bytes = needsSize ? AppOrdering.estimatedBytes(app.size.text ?? "") : nil
             switch size {
             case .known where bytes == nil, .unknown where bytes != nil: return nil
             default: return (app, bytes)

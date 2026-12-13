@@ -1614,15 +1614,41 @@ _mole_uninstall_embedded_bundle_ids() {
 # PlayCover installs each iOS app as a flat bundle named <bundle-id>.app inside
 # its own container, and links a launcher alias into ~/Applications/PlayCover
 # whose every entry is a symlink back into that bundle (#1715).
+# F183 · single flag-gated root resolver. On the `--list` path the desktop
+# wrapper injects the real per-user roots through MOLE_UNINSTALL_*; every other
+# caller keeps the $HOME-derived root. role=container resolves the PlayCover
+# bundle container, role=apps resolves the per-user Applications root.
+_mole_playcover_list_root() {
+    local role="$1" override_var default_dir
+    if [[ "$role" == container ]]; then
+        override_var="${MOLE_UNINSTALL_PLAYCOVER_APPS_DIR:-}"
+        default_dir="$HOME/Library/Containers/io.playcover.PlayCover/Applications"
+    else
+        override_var="${MOLE_UNINSTALL_USER_APPS_DIR:-}"
+        default_dir="$HOME/Applications"
+    fi
+    if [[ "${_MOLE_UNINSTALL_LIST_SCAN:-0}" == 1 ]]; then
+        printf '%s\n' "${override_var:-$default_dir}"
+    else
+        printf '%s\n' "$default_dir"
+    fi
+}
+
 mole_playcover_apps_dir() {
-    printf '%s\n' "$HOME/Library/Containers/io.playcover.PlayCover/Applications"
+    _mole_playcover_list_root container
+}
+
+# Parent folder of PlayCover launcher aliases. The list path follows the injected
+# per-user Applications root; non-list callers keep $HOME/Applications/PlayCover.
+mole_playcover_alias_parent_dir() {
+    printf '%s/PlayCover\n' "$(_mole_playcover_list_root apps)"
 }
 
 # 0 when app_path is an installed PlayCover bundle: a real directory directly
 # in PlayCover's Applications dir with a root Info.plist and no Contents/.
 mole_is_playcover_app() {
     local app_path="$1"
-    [[ "${app_path%/*}" == "$HOME/Library/Containers/io.playcover.PlayCover/Applications" ]] || return 1
+    [[ "${app_path%/*}" == "$(mole_playcover_apps_dir)" ]] || return 1
     [[ -d "$app_path" && ! -L "$app_path" ]] || return 1
     [[ -f "$app_path/Info.plist" && ! -L "$app_path/Info.plist" ]] || return 1
     [[ ! -e "$app_path/Contents" && ! -L "$app_path/Contents" ]]
@@ -1636,7 +1662,7 @@ mole_is_playcover_app() {
 # carry the bundle's id. A Finder .DS_Store is the other regular file tolerated.
 mole_playcover_alias_target() {
     local alias_path="$1"
-    [[ "${alias_path%/*}" == "$HOME/Applications/PlayCover" ]] || return 1
+    [[ "${alias_path%/*}" == "$(mole_playcover_alias_parent_dir)" ]] || return 1
     [[ -d "$alias_path" && ! -L "$alias_path" && -e "$alias_path/Info.plist" ]] || return 1
 
     local target="" entry link name

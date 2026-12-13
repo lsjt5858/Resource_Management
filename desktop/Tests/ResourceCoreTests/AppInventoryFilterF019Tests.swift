@@ -56,7 +56,7 @@ private func fixture() throws -> [InstalledApp] {
     #expect(byName.map(\.name) == ["Alpha", "Alpha"])
 
     let byBundle = AppInventoryFilter.apply(apps, query: "com.beta", source: "全部来源", size: .all, ordering: .name, descending: false)
-    #expect(byBundle.map(\.uninstall_name) == ["beta"])
+    #expect(byBundle.compactMap(\.uninstall_name.text) == ["beta"])
 
     let byUninstall = AppInventoryFilter.apply(apps, query: "delta", source: "全部来源", size: .all, ordering: .name, descending: false)
     #expect(byUninstall.map(\.name) == ["Delta"])
@@ -74,11 +74,11 @@ private func fixture() throws -> [InstalledApp] {
 
     let known = AppInventoryFilter.apply(apps, query: "", source: "全部来源", size: .known, ordering: .name, descending: false)
     #expect(known.map(\.name) == ["Alpha", "Alpha", "Beta"])
-    #expect(known.allSatisfy { AppOrdering.estimatedBytes($0.size) != nil })
+    #expect(known.allSatisfy { AppOrdering.estimatedBytes($0.size.text ?? "") != nil })
 
     let unknown = AppInventoryFilter.apply(apps, query: "", source: "全部来源", size: .unknown, ordering: .name, descending: false)
     #expect(unknown.map(\.name) == ["Delta", "Epsilon", "Gamma"])
-    #expect(unknown.allSatisfy { AppOrdering.estimatedBytes($0.size) == nil })
+    #expect(unknown.allSatisfy { AppOrdering.estimatedBytes($0.size.text ?? "") == nil })
 
     let all = AppInventoryFilter.apply(apps, query: "", source: "全部来源", size: .all, ordering: .name, descending: false)
     #expect(all.count == 6)
@@ -110,7 +110,7 @@ private func fixture() throws -> [InstalledApp] {
     #expect(descending.map(\.name) == ["Alpha", "Alpha", "Beta", "Delta", "Epsilon", "Gamma"])
 
     // 未知容量之间不按 0 参与已知容量排序，仅以名称、路径兜底。
-    let unknownRows = apps.filter { AppOrdering.estimatedBytes($0.size) == nil }
+    let unknownRows = apps.filter { AppOrdering.estimatedBytes($0.size.text ?? "") == nil }
     #expect(AppOrdering.size.arrange(unknownRows, descending: true).map(\.name) == ["Delta", "Epsilon", "Gamma"])
 }
 

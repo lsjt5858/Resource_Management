@@ -70,6 +70,9 @@ struct Dashboard: View {
     @State private var snapshot: Snapshot?
     @State private var diskPresentation = DiskReportPresentation()
     @State private var apps: [InstalledApp]?
+    @State private var appsDroppedRows: Int = 0
+    @State private var appsPartialRows: Int = 0
+    @State private var appsFailed: Bool = false
     @State private var directory: URL?
     @State private var showingPicker = false
     @State private var search = ""
@@ -122,7 +125,14 @@ struct Dashboard: View {
         _showLargeFiles = State(initialValue: previewLargeFiles)
         if preview {
             _snapshot = State(initialValue: (previewSnapshot ?? PreviewSample.snapshot()))
-            _apps = State(initialValue: PreviewSample.applications(includeUnknownCapacity: previewSizeFilter != nil))
+            let previewApps: [InstalledApp]?
+            switch softwareScenario {
+            case .initial, .failure: previewApps = nil
+            case .result: previewApps = PreviewSample.applications(includeUnknownCapacity: previewSizeFilter != nil)
+            case .empty: previewApps = []
+            }
+            _apps = State(initialValue: previewApps)
+            _appsFailed = State(initialValue: softwareScenario == .failure)
             _diskPresentation = State(initialValue: DiskReportPresentation(report: previewDisk))
         }
     }
@@ -316,6 +326,10 @@ struct Dashboard: View {
             preview: preview,
             scenario: softwareScenario,
             apps: apps,
+            droppedRows: appsDroppedRows,
+            partialRows: appsPartialRows,
+            loadFailed: appsFailed,
+            busy: busy,
             onRefresh: refresh,
             navigate: navigate,
             search: $search,
@@ -422,6 +436,7 @@ struct Dashboard: View {
         }
         let scanRevision = exclusionPreferences.revision
         candidateScanRevision = scanRules == nil ? nil : scanRevision
+        if page == .apps { appsFailed = false }
         busy = true
         job = Task {
             defer {
@@ -457,18 +472,26 @@ struct Dashboard: View {
                 case .apps:
                     let result = try await cli.applications()
                     if generation == ticket {
-                        apps = result
+                        apps = result.apps
+                        appsDroppedRows = result.droppedRows
+                        appsPartialRows = result.partialRows
+                        appsFailed = false
                         if !appSources.contains(source) { source = "全部来源" }
                     }
                 default: break
                 }
             } catch is CancellationError {}
-            catch { if generation == ticket { issue = error.localizedDescription } }
+            catch {
+                if generation == ticket {
+                    issue = error.localizedDescription
+                    if page == .apps { appsFailed = true }
+                }
+            }
         }
     }
 
     private var appSources: [String] {
-        ["全部来源"] + Set((apps ?? []).map(\.source)).sorted()
+        ["全部来源"] + Set((apps ?? []).compactMap(\.source.text)).sorted()
     }
 
     private func navigate(_ page: DesktopPage) {

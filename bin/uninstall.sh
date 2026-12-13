@@ -648,6 +648,31 @@ uninstall_print_app_search_dirs() {
     printf '%s\n' "${app_dirs[@]}"
 }
 
+# F183 · Read-only extra discovery roots, populated only on the `--list` path.
+# The desktop wrapper runs the read-only list under a synthetic HOME and injects
+# the real per-user app roots here. Non-list scans (by-name uninstall, menu
+# recheck, sibling/leftover probes) never set the flag or populate this array,
+# and never read the MOLE_UNINSTALL_USER_* variables, so the override cannot
+# widen preview, execution or leftover paths. Under the flag the PlayCover
+# container/alias helpers resolve through the injected roots; off the flag they
+# stay $HOME-derived. The direct-app dedupe ranking keeps resolving through
+# $HOME.
+_MOLE_UNINSTALL_LIST_SCAN=0
+_MOLE_UNINSTALL_LIST_EXTRA_ROOTS=()
+
+uninstall_list_collect_extra_roots() {
+    _MOLE_UNINSTALL_LIST_EXTRA_ROOTS=()
+    local candidate existing already
+    for candidate in "${MOLE_UNINSTALL_USER_APPS_DIR:-}" "${MOLE_UNINSTALL_USER_INPUT_METHODS_DIR:-}" "${MOLE_UNINSTALL_PLAYCOVER_APPS_DIR:-}"; do
+        [[ -n "$candidate" && -d "$candidate" ]] || continue
+        already=false
+        for existing in "${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[@]+${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[@]}}"; do
+            [[ "$existing" == "$candidate" ]] && already=true
+        done
+        [[ "$already" == true ]] || _MOLE_UNINSTALL_LIST_EXTRA_ROOTS+=("$candidate")
+    done
+}
+
 # A link to a bundle that sits directly in a scanned app root lists the same
 # app twice, and uninstalling the link removes only the link.
 uninstall_symlink_target_is_listed() {
@@ -672,7 +697,7 @@ uninstall_should_skip_app_path() {
     fi
 
     # A PlayCover launcher alias is listed through the bundle it points at.
-    if [[ "$parent_dir" == "$HOME/Applications/PlayCover" ]] &&
+    if [[ "$parent_dir" == "$(mole_playcover_alias_parent_dir)" ]] &&
         mole_playcover_alias_target "$app_path" > /dev/null 2>&1; then
         return 0
     fi
@@ -1027,6 +1052,24 @@ _scan_discover_apps() {
     while IFS= read -r app_dir; do
         [[ -n "$app_dir" ]] && app_dirs+=("$app_dir")
     done < <(uninstall_print_app_search_dirs)
+
+    # F183 · list-only injected per-user roots. Skipped on every non-list scan;
+    # PlayCover alias/container resolution follows the injected roots under this
+    # flag only, and the direct-app dedupe ranking stays $HOME-derived.
+    if [[ "$_MOLE_UNINSTALL_LIST_SCAN" == 1 ]]; then
+        local extra_root base_dir already_extra
+        for extra_root in "${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[@]+${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[@]}}"; do
+            [[ -d "$extra_root" ]] || continue
+            already_extra=false
+            for base_dir in "${app_dirs[@]}"; do
+                if [[ "$base_dir" == "$extra_root" || ( -d "$base_dir" && "$extra_root" -ef "$base_dir" ) ]]; then
+                    already_extra=true
+                    break
+                fi
+            done
+            [[ "$already_extra" == false ]] && app_dirs+=("$extra_root")
+        done
+    fi
 
     # Scan for pkg-installed apps in non-standard locations.
     local pkg_app_path
@@ -2194,6 +2237,9 @@ uninstall_list_json_escape() {
 # existing scanner so the output stays in lockstep with what the destructive
 # path sees.
 uninstall_list_apps() {
+    # F183 · only the list path reads the injected per-user discovery roots.
+    uninstall_list_collect_extra_roots
+    _MOLE_UNINSTALL_LIST_SCAN=1
     local apps_file=""
     if ! apps_file=$(scan_applications); then
         uninstall_abort "could not complete the application scan"

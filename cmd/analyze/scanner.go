@@ -277,7 +277,7 @@ func measureFoldedDirWithLimiter(ctx context.Context, root string, limiter *scan
 }
 
 func scanPathConcurrentAllEntries(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value) (scanResult, error) {
-	return scanPathConcurrentWithOptions(ctx, root, filesScanned, dirsScanned, bytesScanned, currentPath, true, 0)
+	return scanPathConcurrentWithLimiter(ctx, root, filesScanned, dirsScanned, bytesScanned, currentPath, true, 0, nil, homeScanCachePolicy(root), newScanPublication(ctx, nil))
 }
 
 func scanPathConcurrentWithOptions(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value, useSpotlight bool, entryLimit int) (scanResult, error) {
@@ -289,7 +289,23 @@ type scanCachePolicy uint8
 const (
 	scanCacheReuse scanCachePolicy = iota
 	scanCacheBypass
+	// scanCacheReuseDirectoryOnly withdraws reuse of the independent overview
+	// snapshot for a HOME browse, while ordinary per-subdir disk caches stay
+	// reusable. The overview snapshot was measured in its own deduplication
+	// scope; reusing it in a combined HOME report counts hardlinked and
+	// all-blocks-shared clone bytes a second time.
+	scanCacheReuseDirectoryOnly
 )
+
+// homeScanCachePolicy reports the cache policy for a full directory browse of
+// root. A HOME browse uses the directory-only policy; every other target keeps
+// normal reuse.
+func homeScanCachePolicy(root string) scanCachePolicy {
+	if home := os.Getenv("HOME"); home != "" && filepath.Clean(root) == filepath.Clean(home) {
+		return scanCacheReuseDirectoryOnly
+	}
+	return scanCacheReuse
+}
 
 func scanPathConcurrentWithLimiter(ctx context.Context, root string, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value, useSpotlight bool, entryLimit int, limiter *scanLimiter, cachePolicy scanCachePolicy, publication *scanPublication) (scanResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -710,7 +726,7 @@ func scanSubdirWithCache(ctx context.Context, root string, largeFileChan chan<- 
 	if ctx.Err() != nil {
 		return scanResult{}
 	}
-	if cachePolicy == scanCacheReuse {
+	if cachePolicy != scanCacheBypass {
 		if cached, ok := loadCachedSubdirResult(ctx, root, largeFileChan); ok {
 			if ctx.Err() != nil {
 				return scanResult{}

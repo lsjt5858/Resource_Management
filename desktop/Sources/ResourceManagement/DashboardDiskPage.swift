@@ -254,8 +254,9 @@ struct DashboardDiskPage: View {
                                  detail: "\(tree.tiles.count) 个瓦片")
                 distributionStat(title: "0 B 实测", value: "\(tree.excluded.zeroMeasured)", detail: "报告占用为零")
                 distributionStat(title: "部分（下界）", value: "\(tree.excluded.partial)",
-                                 detail: tree.excluded.partialLowerBoundBytes > 0
-                                     ? "至少 \(DashboardFormat.bytes(tree.excluded.partialLowerBoundBytes))" : "未能测量")
+                                 detail: DashboardFormat.partialAggregateDescription(
+                                     partialCount: tree.excluded.partial,
+                                     lowerBoundBytes: tree.excluded.partialLowerBoundBytes))
                 distributionStat(title: "不可用", value: "\(tree.excluded.unavailable)", detail: "未测得占用")
                 distributionStat(title: "状态未知", value: "\(tree.excluded.unknown)", detail: "不计作 0")
             }
@@ -386,7 +387,7 @@ struct DashboardDiskPage: View {
 
                 HStack(spacing: 16) {
                     distributionStat(title: "完整条目", value: "\(distribution.complete.count)", detail: Self.measuredDescription(distribution.complete.isEmpty ? nil : distribution.measuredBytes))
-                    distributionStat(title: "部分测得（下界）", value: "\(distribution.partial.count)", detail: distribution.partialLowerBoundBytes > 0 ? "至少 \(Self.measuredDescription(distribution.partialLowerBoundBytes))" : "未能测量")
+                    distributionStat(title: "部分测得（下界）", value: "\(distribution.partial.count)", detail: DashboardFormat.partialAggregateDescription(partialCount: distribution.partial.count, lowerBoundBytes: distribution.partialLowerBoundBytes))
                     distributionStat(title: "不可用", value: "\(distribution.unavailable.count)", detail: "未测得占用")
                     distributionStat(title: "状态未知", value: "\(distribution.unknown.count)", detail: "不计作 0")
                 }
@@ -500,8 +501,17 @@ struct DashboardDiskPage: View {
     }
 
     private static func sizeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {
-        guard let size = entry.size, size >= 0 else { return "未能测量" }
-        return entry.measurement == .partial ? "至少 \(DashboardFormat.bytes(UInt64(clamping: size)))" : DashboardFormat.bytes(UInt64(clamping: size))
+        switch entry.measurement {
+        case .partial:
+            // classify 保证非 nil 的 partial 下界必 >0；缺正下界时归到同一未核实文案。
+            guard let size = entry.size, size > 0 else { return "扫描不完整，大小未核实" }
+            return "至少 \(DashboardFormat.bytes(UInt64(clamping: size)))"
+        case .complete:
+            guard let size = entry.size, size >= 0 else { return "未能测量" }
+            return DashboardFormat.bytes(UInt64(clamping: size))
+        default:
+            return "未能测量"
+        }
     }
 
     private static func mtimeDescription(_ entry: DiskDistribution.ClassifiedEntry) -> String {

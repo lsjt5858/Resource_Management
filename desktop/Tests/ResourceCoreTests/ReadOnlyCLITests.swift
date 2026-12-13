@@ -150,5 +150,5 @@ private func script(_ body: String, at url: URL) throws {
     let report = try await cli.analyze(sample)
     #expect(report.scan_status == "complete")
     #expect(report.entries?.contains(where: { $0.name == item.lastPathComponent }) == true)
-    #expect(try await cli.applications().isEmpty == false)
+    #expect(try await cli.applications().apps.isEmpty == false)
 }

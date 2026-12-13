@@ -126,13 +126,13 @@ func (m *model) scanCmd(path string) tea.Cmd {
 			return scanResultMsg{id: id, path: path, result: result, err: nil, stale: true}
 		}
 
-		return startLiveScanCmd(id, path, publication, m.filesScanned, m.dirsScanned, m.bytesScanned, m.currentPath, scanCacheReuse)()
+		return startLiveScanCmd(id, path, publication, m.filesScanned, m.dirsScanned, m.bytesScanned, m.currentPath, homeScanCachePolicy(path))()
 	}
 }
 
 func (m *model) scanFreshCmd(path string) tea.Cmd {
 	id, publication := m.newLiveScanRequest()
-	return startLiveScanCmd(id, path, publication, m.filesScanned, m.dirsScanned, m.bytesScanned, m.currentPath, scanCacheReuse)
+	return startLiveScanCmd(id, path, publication, m.filesScanned, m.dirsScanned, m.bytesScanned, m.currentPath, homeScanCachePolicy(path))
 }
 
 func (m *model) scanBypassingCacheCmd(path string) tea.Cmd {

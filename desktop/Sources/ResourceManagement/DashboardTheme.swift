@@ -82,12 +82,29 @@ enum DashboardFormat {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
     }
 
+    /// 部分读取聚合卡口径：
+    /// - 没有任何 partial 条目：不适用，不表述为扫描不完整；
+    /// - 有 partial 条目但拿不到正向下界：精确文案「扫描不完整，大小未核实」；
+    /// - 上界超出 Int64.max：保留既有「超出显示范围」告警；
+    /// - 有正向下界：保留「至少 …」。
+    static func partialAggregateDescription(partialCount: Int, lowerBoundBytes: UInt64) -> String {
+        guard partialCount > 0 else { return "不适用" }
+        guard lowerBoundBytes > 0 else { return "扫描不完整，大小未核实" }
+        if lowerBoundBytes > UInt64(Int64.max) { return "超出显示范围" }
+        return "至少 \(bytes(lowerBoundBytes))"
+    }
+
     static func scanDescription(_ state: String, _ value: Int64) -> String {
-        let size = ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
         switch state {
-        case "complete": return size
-        case "partial": return "至少 \(size)（部分）"
-        default: return "未能测量"
+        case "complete":
+            // 完整实测的真零（0 B）保留，不并入未测得口径。
+            return ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+        case "partial":
+            // 部分读取拿不到正向下界时不显示“至少 0 B”；正向下界原样保留。
+            guard value > 0 else { return "扫描不完整，大小未核实" }
+            return "至少 \(ByteCountFormatter.string(fromByteCount: value, countStyle: .file))（部分）"
+        default:
+            return "未能测量"
         }
     }
 }
