@@ -43,10 +43,20 @@ struct DiskReportPresentation {
     mutating func invalidateReportActions() { reportRevision = UUID() }
 }
 
+#if F039_DESKTOP_VERIFY
+/// Observe the installed view and exercise its actual button callbacks offscreen.
+@MainActor final class DiskDashboardVerification {
+    var onRender: ((DashboardDiskPage, String?) -> Void)?
+}
+#endif
+
 /// Main window owned by the dashboard side. Navigation routes are declared in
 /// `ResourceCore.DesktopPage`; auxiliary surfaces are hosted through
 /// `AuxiliaryPage` provided by the counterpart module.
 struct Dashboard: View {
+#if F039_DESKTOP_VERIFY
+    var diskVerification: DiskDashboardVerification? = nil
+#endif
     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
 
     /// Offscreen / test injection. `preview == true` never launches a real
@@ -69,6 +79,9 @@ struct Dashboard: View {
     // Preserved read-only read state.
     @State private var snapshot: Snapshot?
     @State private var diskPresentation = DiskReportPresentation()
+    @State private var diskSystemUsed: UInt64?
+    @State private var diskUnavailable = false
+    @State private var diskCancelled = false
     @State private var apps: [InstalledApp]?
     @State private var appsDroppedRows: Int = 0
     @State private var appsPartialRows: Int = 0
@@ -342,7 +355,7 @@ struct Dashboard: View {
     }
 
     private var diskPage: some View {
-        DashboardDiskPage(
+        let page = DashboardDiskPage(
             preview: preview,
             busy: busy,
             report: diskPresentation.report,
@@ -356,7 +369,11 @@ struct Dashboard: View {
             previewShowDistribution: previewShowDistribution,
             previewShowTreemap: previewShowTreemap,
             currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
-        )
+        ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
+#if F039_DESKTOP_VERIFY
+        diskVerification?.onRender?(page, issue)
+#endif
+        return page
     }
 
     private var statusPage: some View {
@@ -402,10 +419,16 @@ struct Dashboard: View {
     }
 
     private func pick(_ url: URL) {
-        diskPresentation.report = nil; directory = url; refresh()
+        diskPresentation.report = nil
+        diskSystemUsed = nil
+        diskUnavailable = false
+        diskCancelled = false
+        directory = url
+        refresh()
     }
 
     private func stop() {
+        if visible == .disk, busy { diskCancelled = true }
         generation = UUID()
         if diskPresentation.report != nil {
             diskPresentation.invalidateReportActions()
@@ -437,6 +460,11 @@ struct Dashboard: View {
         let scanRevision = exclusionPreferences.revision
         candidateScanRevision = scanRules == nil ? nil : scanRevision
         if page == .apps { appsFailed = false }
+        if page == .disk {
+            diskCancelled = false
+            diskUnavailable = false
+            diskSystemUsed = nil
+        }
         busy = true
         job = Task {
             defer {
@@ -461,6 +489,12 @@ struct Dashboard: View {
                     candidateSnapshot = UUID()
                     return
                 }
+                if page == .disk, let url {
+                    let systemUsed = await DiskCapacityF039.readInBackground(at: url)
+                    try Task.checkCancellation()
+                    guard generation == ticket else { return }
+                    diskSystemUsed = systemUsed
+                }
                 let cli = try ReadOnlyCLI.locate()
                 switch page {
                 case .status:
@@ -468,7 +502,10 @@ struct Dashboard: View {
                     if generation == ticket { snapshot = result }
                 case .disk:
                     guard let url else { return }; let result = try await cli.analyze(url)
-                    if generation == ticket { diskPresentation.report = result }
+                    if generation == ticket {
+                        diskPresentation.report = result
+                        diskUnavailable = false
+                    }
                 case .apps:
                     let result = try await cli.applications()
                     if generation == ticket {
@@ -484,6 +521,7 @@ struct Dashboard: View {
             catch {
                 if generation == ticket {
                     issue = error.localizedDescription
+                    if page == .disk { diskUnavailable = true }
                     if page == .apps { appsFailed = true }
                 }
             }

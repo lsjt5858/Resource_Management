@@ -19,6 +19,32 @@ struct DashboardDiskPage: View {
     private let currentReportRevision: (() -> UUID?)?
 
     @Binding var showLargeFiles: Bool
+    private var systemUsed: UInt64?
+    private var unavailable = false
+    private var cancelled = false
+
+    func withCapacityEvidence(systemUsed: UInt64?, unavailable: Bool, cancelled: Bool) -> Self {
+        var page = self
+        page.systemUsed = systemUsed
+        page.unavailable = unavailable
+        page.cancelled = cancelled
+        return page
+    }
+
+    var capacitySummary: DiskCapacityF039.Summary {
+        DiskCapacityF039.summary(report: report, systemUsed: systemUsed, busy: busy, unavailable: unavailable, cancelled: cancelled)
+    }
+
+    private var capacityExplanation: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(capacitySummary.systemUsed).monospacedDigit()
+            Text(capacitySummary.fileTotal).monospacedDigit()
+            Text(capacitySummary.explanation)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 
     /// 离屏 / 共享 harness 专用：仅决定初始是否落在「占用分布」视图；目录内容、
     /// 最大文件、占用分布三个视图在生产与预览中同样可见。原有参数的标签、
@@ -89,6 +115,21 @@ struct DashboardDiskPage: View {
         VStack(alignment: .leading, spacing: 12) {
             if let report {
                 reportBody(report)
+            } else if busy || unavailable || cancelled {
+                HStack {
+                    if let directory {
+                        Text(directory.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    Spacer()
+                    if busy {
+                        Button("取消读取", action: onStop).disabled(preview)
+                    } else {
+                        Button("选择目录…", action: onChooseDirectory).disabled(preview)
+                        Button("重试", action: onRefresh).disabled(preview)
+                    }
+                }
+                capacityExplanation
+                Spacer()
             } else {
                 emptyState
             }
@@ -128,16 +169,16 @@ struct DashboardDiskPage: View {
                     .disabled(preview)
                 if !preview {
                     if busy { Button("取消读取", action: onStop) }
-                    else { Button("刷新", action: onRefresh) }
+                    else { Button(unavailable ? "重试" : "刷新", action: onRefresh) }
                 }
             }
+            capacityExplanation
             HStack {
                 if !preview,
                    let directory,
                    directory.deletingLastPathComponent().path != directory.path {
                     Button("上一级", action: directoryAction(directory.deletingLastPathComponent()))
                 }
-                Text(DashboardFormat.scanDescription(report.scan_status, report.total_size))
                 if let files = report.total_files {
                     Text("已统计 \(files) 个文件").foregroundStyle(.secondary)
                 } else if report.scan_status == "complete" {
