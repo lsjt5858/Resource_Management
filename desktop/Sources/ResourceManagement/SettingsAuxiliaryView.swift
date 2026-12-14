@@ -132,6 +132,10 @@ struct SettingsRow: Identifiable {
     let description: String
     let control: Control
 
+    func performNavigation(_ navigate: (DesktopPage) -> Void) {
+        if case .navigation(let destination, _) = control { navigate(destination) }
+    }
+
     enum Control {
         /// A preference toggle with no persisted state; rendered as a neutral
         /// placeholder instead of an on/off value.
@@ -193,7 +197,7 @@ private struct SettingsRowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         case .navigation(let destination, let label):
-            Button(label) { navigate(destination) }
+            Button(label) { row.performNavigation(navigate) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("route.\(destination.rawValue)")

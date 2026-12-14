@@ -28,7 +28,7 @@ struct CandidateExclusionsView: View {
                             HStack {
                                 Text(entry).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                                 Spacer()
-                                Button("撤销") { edit { $0.removePath(entry) } }
+                                Button("撤销") { revokePath(entry) }
                                     .accessibilityLabel("撤销路径规则：\(entry)")
                             }
                         }
@@ -37,7 +37,7 @@ struct CandidateExclusionsView: View {
                         ForEach(CandidateScan.Category.allCases, id: \.self) { category in
                             Toggle("排除\(category.rawValue)", isOn: Binding(
                                 get: { preferences.rules?.categories.contains(category) == true },
-                                set: { excluded in edit { $0.setCategory(category, excluded: excluded) } }
+                                set: { excluded in setCategory(category, excluded: excluded) }
                             ))
                         }
                     }
@@ -57,7 +57,20 @@ struct CandidateExclusionsView: View {
     }
 
     private func addPath() {
-        if edit({ try $0.addPath(path) }) { path = "" }
+        if addManualPath(path) { path = "" }
+    }
+
+    @discardableResult
+    func addManualPath(_ input: String) -> Bool {
+        edit { try $0.addPath(input) }
+    }
+
+    func revokePath(_ input: String) {
+        edit { $0.removePath(input) }
+    }
+
+    func setCategory(_ category: CandidateScan.Category, excluded: Bool) {
+        edit { $0.setCategory(category, excluded: excluded) }
     }
 
     @discardableResult

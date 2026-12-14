@@ -67,6 +67,13 @@ struct Dashboard: View {
 #if F039_DESKTOP_VERIFY
     var diskVerification: DiskDashboardVerification? = nil
 #endif
+#if DEBUG
+    // Observation only: drive the same post-picker action and page callbacks as
+    // production, without opening a native picker or activating a window.
+    var observeClean: ((CleanDashboardPage, @escaping (URL) -> Void) -> Void)? = nil
+    var observeAuxiliary: ((AuxiliaryPage) -> Void)? = nil
+    var observeExclusions: ((CandidateExclusionsView) -> Void)? = nil
+#endif
     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
 
     /// Offscreen / test injection. `preview == true` never launches a real
@@ -192,8 +199,7 @@ struct Dashboard: View {
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url):
-                if visible == .clean { candidateRoot = url; refresh() }
-                else if visible == .disk { showLargeFiles = false; pick(url) }
+                applyPickedFolder(url)
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
             }
@@ -320,14 +326,27 @@ struct Dashboard: View {
         case .ai:
             PlaceholderDashboardPage(page: .ai, preview: preview)
         case let page where Self.auxiliaryRoutes.contains(page):
-            AuxiliaryPage(page: page, snapshot: snapshot, navigate: navigate, preview: preview)
+            auxiliaryPage(page)
         default:
             PlaceholderDashboardPage(page: visible, preview: preview)
         }
     }
 
+    private func auxiliaryPage(_ route: DesktopPage) -> some View {
+        let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview)
+#if DEBUG
+        observeAuxiliary?(page)
+#endif
+        return page
+    }
+
+    private func applyPickedFolder(_ url: URL) {
+        if visible == .clean { candidateRoot = url; refresh() }
+        else if visible == .disk { showLargeFiles = false; pick(url) }
+    }
+
     private var cleanPage: some View {
-        CleanDashboardPage(
+        let page = CleanDashboardPage(
             preview: preview,
             busy: busy,
             candidateRoot: candidateRoot,
@@ -342,9 +361,18 @@ struct Dashboard: View {
             onExcludePath: { path in editExclusions { try $0.addPath(path) } },
             onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
         )
-        .sheet(isPresented: $showingExclusions) {
-            CandidateExclusionsView(preferences: exclusionPreferences)
-        }
+#if DEBUG
+        observeClean?(page, applyPickedFolder)
+#endif
+        return page.sheet(isPresented: $showingExclusions, content: exclusionsPage)
+    }
+
+    private func exclusionsPage() -> CandidateExclusionsView {
+        let page = CandidateExclusionsView(preferences: exclusionPreferences)
+#if DEBUG
+        observeExclusions?(page)
+#endif
+        return page
     }
 
     private var appsPage: some View {

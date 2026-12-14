@@ -18,28 +18,23 @@ struct AppStoreUpdatePage: View {
 
     /// 仅离屏预览使用：标注当前样例已处于「已忽略」状态；不读写偏好存储。
     private let previewIgnored: Bool
-    /// 集成可注入专用偏好封装；非预览时在 onAppear 惰性创建。预览保持为 nil。
-    private let injectedPreferences: AppStoreUpdateIgnorePreferences?
-
-    @State private var local: LocalMASApp?
-    @State private var outcome: AppStoreUpdateOutcome = .notSelected
-    @State private var busy = false
-    @State private var job: Task<Void, Never>?
-    @State private var generation = UUID()
-    @State private var preferences: AppStoreUpdateIgnorePreferences?
-    @State private var ignoredSet = AppStoreUpdateIgnoreSet()
-    @State private var saveMessage: String?
+    /// 可变检测/忽略状态机；可注入以便离屏验收驱动同一生产状态机。
+    @StateObject private var model: AppStoreUpdateCheckModel
 
     init(
         preview: Bool,
         scenario: SoftwarePreviewScenario,
         previewIgnored: Bool = false,
-        preferences: AppStoreUpdateIgnorePreferences? = nil
+        preferences: AppStoreUpdateIgnorePreferences? = nil,
+        transport: AppStoreLookupTransport? = nil,
+        model: AppStoreUpdateCheckModel? = nil,
+        seedLocal: LocalMASApp? = nil
     ) {
         self.preview = preview
         self.scenario = scenario
         self.previewIgnored = previewIgnored
-        self.injectedPreferences = preferences
+        _model = StateObject(wrappedValue: model ?? AppStoreUpdateCheckModel(
+            transport: transport, preferences: preferences, local: seedLocal))
     }
 
     /// 离屏预览样例按场景给出；非预览一律从「未选择」开始。
@@ -60,15 +55,21 @@ struct AppStoreUpdatePage: View {
         }
     }
 
-    private var shown: AppStoreUpdateOutcome { preview ? sample : outcome }
+    private var shown: AppStoreUpdateOutcome { preview ? sample : model.outcome }
 
-    /// 当前命中的忽略规则。预览只按注入的 `previewIgnored` 标注；非预览对照本地规则集。
+    /// 离屏验收回读：当前展示结论、已加载规则集、忙碌态与最近一次保存提示。生产界面不另设入口。
+    internal var displayedOutcome: AppStoreUpdateOutcome { shown }
+    internal var displayedRules: AppStoreUpdateIgnoreSet { model.ignoredSet }
+    internal var isBusy: Bool { model.busy }
+    internal var currentSaveMessage: String? { model.saveMessage }
+
+    /// 当前命中的忽略规则。预览只按注入的 `previewIgnored` 标注；非预览对照状态机规则集。
     internal var ignoredRule: AppStoreUpdateIgnoreRule? {
         if preview {
             guard previewIgnored, case .updateAvailable = sample else { return nil }
             return Self.sampleIgnoreRule
         }
-        return ignoredSet.matchedRule(for: outcome)
+        return model.matchedRule
     }
 
     var body: some View {
@@ -83,11 +84,9 @@ struct AppStoreUpdatePage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .onAppear {
             guard !preview else { return }
-            let store = injectedPreferences ?? AppStoreUpdateIgnorePreferences()
-            preferences = store
-            ignoredSet = store.rules
+            model.ensurePreferences()
         }
-        .onDisappear { stop() }
+        .onDisappear { model.stop() }
     }
 
     private var header: some View {
@@ -96,12 +95,12 @@ struct AppStoreUpdatePage: View {
             PlaceholderBadge(text: "待对图")
             if preview { SampleBadge() }
             Spacer()
-            if busy {
-                Button("取消", action: stop)
+            if model.busy {
+                Button("取消", action: model.stop)
             } else {
                 Button("选择本地 App…", action: chooseApp).disabled(preview)
-                Button("查询中国区 Mac App Store", action: refresh)
-                    .disabled(preview || local == nil)
+                Button("查询中国区 Mac App Store") { _ = model.refresh() }
+                    .disabled(preview || model.local == nil)
             }
         }
     }
@@ -130,7 +129,7 @@ struct AppStoreUpdatePage: View {
         case .selectedLocally(let app), .upToDate(let app, _, _), .updateAvailable(let app, _, _):
             return app.bundleID
         case .notSelected, .unavailable:
-            return local?.bundleID ?? "<所选 Bundle ID>"
+            return model.local?.bundleID ?? "<所选 Bundle ID>"
         }
     }
 
@@ -168,17 +167,17 @@ struct AppStoreUpdatePage: View {
                 Text("仅忽略 \(ignored.remoteVersion)；商店出现其他版本时，提醒不会被旧规则吞掉。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button("撤销当前忽略", action: revokeIgnore)
+                Button("撤销当前忽略", action: model.revokeIgnore)
             } else {
                 Label("发现更高版本", systemImage: "arrow.up.circle")
                     .foregroundStyle(.orange)
                 Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button("忽略此版本", action: ignoreCurrent)
+                Button("忽略此版本", action: model.ignoreCurrent)
                     .disabled(preview)
             }
-            if let saveMessage {
+            if let saveMessage = model.saveMessage {
                 Label(saveMessage, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
                     .font(.caption)
@@ -236,97 +235,16 @@ struct AppStoreUpdatePage: View {
 
     private func chooseApp() {
         guard !preview else { return }
-        stop()
-        let ticket = generation
-        busy = true
-        job = Task {
-            defer {
-                if generation == ticket {
-                    busy = false
-                    job = nil
-                }
-            }
+        model.choose {
             let panel = NSOpenPanel()
             panel.canChooseFiles = true
             panel.canChooseDirectories = false
             panel.allowsMultipleSelection = false
             panel.allowedContentTypes = [.applicationBundle]
             panel.prompt = "选择"
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            let result = AppStoreUpdateBundleReader.read(at: url)
-            // 已取消或期间切换过任务：丢弃本次读取结果。
-            guard generation == ticket else { return }
-            switch result {
-            case .success(let app):
-                local = app
-                outcome = .selectedLocally(app)
-            case .failure(let reason):
-                // 读取失败必须清掉旧条目，禁止再拿上一个 App 发起查询。
-                local = nil
-                outcome = .unavailable(reason)
-            }
+            guard panel.runModal() == .OK, let url = panel.url else { return nil }
+            return AppStoreUpdateBundleReader.read(at: url)
         }
-    }
-
-    private func refresh() {
-        guard !preview, let local else { return }
-        stop()
-        let ticket = generation
-        busy = true
-        saveMessage = nil
-        // 发起重查即清掉旧结果，避免 busy/取消期间页面残留上一次结论被误操作。
-        outcome = .selectedLocally(local)
-        job = Task {
-            let result = await AppStoreUpdateChecker.check(
-                local: local, transport: AppStoreLookupHTTPClient())
-            guard generation == ticket else { return }
-            busy = false
-            job = nil
-            outcome = result
-        }
-    }
-
-    /// 仅在「已确认有更高版本」且当前所选 App 一致、非 busy 时写规则；
-    /// 选择、失败、取消、重查中或过时结果都不走这里。
-    private func ignoreCurrent() {
-        guard !preview, !busy, let current = local,
-              case .updateAvailable(let app, let remote, _) = outcome,
-              app.bundleID == current.bundleID else { return }
-        guard let rule = AppStoreUpdateIgnoreRule(
-            bundleID: app.bundleID,
-            channel: .macAppStoreCN,
-            remoteVersion: remote.version
-        ) else { return }
-        do {
-            try preferences?.add(rule)
-            ignoredSet = preferences?.rules ?? ignoredSet
-            saveMessage = nil
-        } catch {
-            // 持久化失败：不落本地规则，明示原因，仍保留原提醒。
-            saveMessage = error.localizedDescription
-        }
-    }
-
-    /// 撤销当前命中的那一条精确规则；不影响其他 Bundle ID 或版本。
-    private func revokeIgnore() {
-        guard !preview, !busy, let current = local,
-              let rule = ignoredRule,
-              rule.bundleID == current.bundleID else { return }
-        do {
-            try preferences?.remove(rule)
-            ignoredSet = preferences?.rules ?? AppStoreUpdateIgnoreSet()
-            saveMessage = nil
-        } catch {
-            // 持久化失败：保持现有规则不变，明示原因。
-            saveMessage = error.localizedDescription
-        }
-    }
-
-    private func stop() {
-        generation = UUID()
-        job?.cancel()
-        job = nil
-        busy = false
     }
 }
 

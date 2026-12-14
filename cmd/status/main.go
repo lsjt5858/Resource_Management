@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/term"
 )
 
 const (
@@ -40,11 +41,8 @@ func shouldUseJSONOutput(forceJSON bool, stdout *os.File) bool {
 	if stdout == nil {
 		return false
 	}
-	info, err := stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) == 0
+	// A character device (e.g. /dev/null) is not necessarily a terminal.
+	return !term.IsTerminal(stdout.Fd())
 }
 
 type tickMsg struct{}

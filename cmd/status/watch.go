@@ -30,11 +30,18 @@ func runWatchStdout(interval time.Duration) {
 		if result.err != nil {
 			fmt.Fprintf(os.Stderr, "status: collect failed: %v\n", result.err)
 		}
-		if !result.data.CollectedAt.IsZero() {
-			if err := enc.Encode(result.data); err != nil {
-				return // stdout closed; parent died, nothing left to feed.
-			}
+		if err := writeWatchRecord(enc, result.data); err != nil {
+			return // stdout closed; parent died, nothing left to feed.
 		}
 		time.Sleep(delay)
 	}
+}
+
+// A timestamp records a collection attempt, including all-probe failures; do
+// not publish an empty attempt as a measured zero in the NDJSON stream.
+func writeWatchRecord(enc *json.Encoder, data MetricsSnapshot) error {
+	if data.CollectedAt.IsZero() || !hasCoreMetrics(data) {
+		return nil
+	}
+	return enc.Encode(data)
 }

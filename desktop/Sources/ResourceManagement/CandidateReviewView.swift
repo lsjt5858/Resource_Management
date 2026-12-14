@@ -21,6 +21,26 @@ final class CandidateReviewSession: ObservableObject {
         if !review.selected.isEmpty { review.apply(.none) }
     }
 
+    // MARK: F002 页面控制（推荐 / 全选 / 取消 / 按类 / 单项）
+    // The buttons below and the offscreen verification drive the same entry
+    // points; every action only edits this snapshot's selection and never
+    // authorizes a file operation.
+
+    /// 推荐审查：恢复本次完整扫描中的推荐（测试/检查缓存）项。
+    func applyRecommended() { review.apply(.recommended) }
+
+    /// 全选可审查项：选中所有未触发保留条件的可见候选；受保护项不进入。
+    func selectAllReviewable() { review.apply(.all) }
+
+    /// 取消全选：清空本次快照的选择。
+    func clearSelection() { review.apply(.none) }
+
+    /// 选中本类：并入该类别下的可审查项（同类受保护项剔除）。
+    func selectCategory(_ category: CandidateScan.Category) { review.apply(.category(category)) }
+
+    /// 单项勾选 / 取消；受保护项与未知 id 静默无操作。
+    func setItem(withID id: String, selected enabled: Bool) { review.set(id, selected: enabled) }
+
     func applyExclusions(_ rules: CandidateExclusions) throws {
         // A revoked rule can reveal newly measured items only in a fresh report.
         var effective = appliedExclusions
@@ -51,10 +71,10 @@ struct CandidateReviewView: View {
     private var reviewList: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("推荐审查") { session.review.apply(.recommended) }
+                Button("推荐审查") { session.applyRecommended() }
                     .help("只选择本次完整扫描中未触发保留条件的测试或检查缓存")
-                Button("全选可审查项") { session.review.apply(.all) }
-                Button("取消全选") { session.review.apply(.none) }
+                Button("全选可审查项") { session.selectAllReviewable() }
+                Button("取消全选") { session.clearSelection() }
                     .disabled(review.selected.isEmpty)
                 Spacer()
                 Button("查看已选（\(review.selected.count)）") {
@@ -71,7 +91,7 @@ struct CandidateReviewView: View {
                             HStack {
                                 Text(category.rawValue)
                                 Spacer()
-                                Button("选中本类") { session.review.apply(.category(category)) }
+                                Button("选中本类") { session.selectCategory(category) }
                                     .buttonStyle(.borderless)
                                     .disabled(items.allSatisfy { review.risk(for: $0) == .protected })
                                 Button("排除此类") { excludeCategory(category) }
@@ -127,7 +147,7 @@ struct CandidateReviewView: View {
         let risk = review.risk(for: item)
         return HStack(alignment: .top, spacing: 10) {
             Toggle("选择 \(item.url.lastPathComponent) 供审查", isOn: Binding(
-                get: { review.selected.contains(item.id) }, set: { session.review.set(item.id, selected: $0) }
+                get: { review.selected.contains(item.id) }, set: { session.setItem(withID: item.id, selected: $0) }
             )).toggleStyle(.checkbox).labelsHidden().disabled(risk == .protected)
                 .accessibilityLabel("选择 \(item.url.lastPathComponent) 供审查")
             VStack(alignment: .leading, spacing: 3) {
@@ -210,7 +230,7 @@ struct CandidateReviewSummaryView: View {
                 }
             }
             HStack {
-                Button("复制 Markdown", action: copyMarkdown).disabled(items.isEmpty)
+                Button("复制 Markdown", action: { exportSelectedMarkdown() }).disabled(items.isEmpty)
                 if isCurrent, let copyFeedback, copyFeedback.selection == review.selected {
                     Text(copyFeedback.succeeded ? "已复制到本机剪贴板。" : "复制失败，请重试。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -225,15 +245,27 @@ struct CandidateReviewSummaryView: View {
         }
     }
 
-    private func copyMarkdown() {
+    /// Runs the summary sheet's copy action through its injected or local
+    /// sender. Exposed for offscreen verification of the real page callback;
+    /// it still only writes review Markdown and never authorizes removal or an
+    /// external send.
+    @MainActor
+    @discardableResult
+    func exportSelectedMarkdown() -> CandidateReviewCopyOutcome {
         guard session.selectionRevision == selectionRevision else {
+            // The session was reset, rescanned or dismissed after this sheet
+            // was presented: a stale callback must not write the pasteboard.
             copyFeedback = nil
-            return
+            return .nothingToCopy
         }
-        // Resolve the local general pasteboard only on the actual click, not
-        // when the summary view is constructed.
+        // No clipboard access for an empty or now-ineligible selection.
+        guard let markdown = session.review.markdownForSelectedItems() else {
+            copyFeedback = nil
+            return .nothingToCopy
+        }
         let sender = injectedSender ?? CandidateReviewMarkdownPasteboardSender(pasteboard: .general)
-        switch session.review.copyMarkdown(using: sender) {
+        let outcome: CandidateReviewCopyOutcome = sender.copy(markdown) ? .copied : .copyFailed
+        switch outcome {
         case .copied:
             copyFeedback = (session.review.selected, true)
         case .copyFailed:
@@ -241,6 +273,7 @@ struct CandidateReviewSummaryView: View {
         case .nothingToCopy:
             copyFeedback = nil
         }
+        return outcome
     }
 }
 

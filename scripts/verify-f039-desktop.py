@@ -81,7 +81,7 @@ exec "$real" "$@"
     tc = dev / 'Toolchains/XcodeDefault.xctoolchain/usr'
     fe = tc / 'bin/swift-frontend'
     target = platform.machine() + '-apple-macosx14.0'
-    args = ['-target', target, '-swift-version', '6', '-sdk', sdk, '-parse-as-library', '-I', out,
+    args = ['-target', target, '-swift-version', '6', '-package-name', 'ResourceManagement', '-sdk', sdk, '-parse-as-library', '-I', out,
             '-module-cache-path', out / 'ModuleCache', '-Xcc', '-fmodules-prune-interval=0', '-enable-testing']
     def compile_module(name, sources, extra=(), entry=()):
         print('Compile', name, flush=True)

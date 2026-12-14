@@ -42,7 +42,7 @@ import Testing
     // MARK: - 精确匹配
 
     @Test func exactBundleChannelVersionMatchesAndOtherVersionsAreNotSwallowed() {
-        var set = AppStoreUpdateIgnoreSet(rules: [Self.rule(version: "2.4.0")])
+        let set = AppStoreUpdateIgnoreSet(rules: [Self.rule(version: "2.4.0")])
         let channel = AppStoreIgnoreChannel.macAppStoreCN
 
         #expect(set.ignores(bundleID: Self.bundleID, remoteVersion: "2.4.0", channel: channel))
@@ -106,6 +106,18 @@ import Testing
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(AppStoreUpdateIgnoreSet.self, from: data)
         #expect(decoded == original)
+    }
+
+    @Test func ruleDecodesFixedChineseMASChannelAndRejectsOtherChannel() throws {
+        let known = #"{"bundleID":"dev.example.preview.editor","channel":"macAppStoreCN","remoteVersion":"2.4.0"}"#.utf8
+        let rule = try JSONDecoder().decode(AppStoreUpdateIgnoreRule.self, from: Data(known))
+        #expect(rule.channel == .macAppStoreCN)
+
+        // 本功能唯一渠道是中国区 Mac App Store；其他渠道原始值拒绝解码，不静默落地。
+        let unknownChannel = #"{"bundleID":"dev.example.preview.editor","channel":"msStore","remoteVersion":"2.4.0"}"#.utf8
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(AppStoreUpdateIgnoreRule.self, from: Data(unknownChannel))
+        }
     }
 
     @Test func decodingRejectsUnknownFieldAndUnsupportedSchema() {

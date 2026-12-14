@@ -60,10 +60,17 @@ func parseVMStatSample(out string) *vmStatSample {
 			}
 			continue
 		}
-		switch {
-		case strings.Contains(line, "File-backed pages:"):
+		key, _, _ := strings.Cut(line, ":")
+		switch strings.TrimSpace(key) {
+		case "File-backed pages":
 			sample.fileBackedPages, _ = parseVMStatCounter(line)
-		case strings.Contains(line, "Pages occupied by compressor:"):
+		case "Pages occupied by compressor":
+			// A duplicated counter is ambiguous, including when the second
+			// value cannot be parsed. Do not retain a previously valid value.
+			if sample.compressorPresent {
+				sample.compressorOK = false
+				continue
+			}
 			// Footprint: pages the compressed pager occupies to hold the
 			// compressed data (HOST_VM_INFO64.compressor_page_count). The line
 			// is marked present even when its counter is malformed: a present

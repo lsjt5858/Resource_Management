@@ -27,7 +27,8 @@ public struct CandidateReview: Sendable {
 
     public mutating func updateExclusions(_ exclusions: CandidateExclusions) {
         self.exclusions = exclusions
-        selected.formIntersection(visibleItems.map(\.id))
+        let eligible = visibleItems.filter { risk(for: $0) != .protected }.map(\.id)
+        selected.formIntersection(eligible)
     }
 
     public func risk(for item: CandidateScan.Item) -> Risk {

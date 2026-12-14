@@ -1,0 +1,153 @@
+{
+  "scan_status": "partial",
+  "path": "/tmp/f037-family.waqM8D/fixture",
+  "overview": false,
+  "entries": [
+    {
+      "scan_status": "complete",
+      "name": "installer.dmg",
+      "path": "/tmp/f037-family.waqM8D/fixture/installer.dmg",
+      "size": 8192,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "llama.gguf",
+      "path": "/tmp/f037-family.waqM8D/fixture/llama.gguf",
+      "size": 5120,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "archive.zip",
+      "path": "/tmp/f037-family.waqM8D/fixture/archive.zip",
+      "size": 4096,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "disk.iso",
+      "path": "/tmp/f037-family.waqM8D/fixture/disk.iso",
+      "size": 3072,
+      "is_dir": false,
+      "last_access": "2026-09-01T02:00:00Z",
+      "modified_at": "2026-09-01T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "model.safetensors",
+      "path": "/tmp/f037-family.waqM8D/fixture/model.safetensors",
+      "size": 2048,
+      "is_dir": false,
+      "last_access": "2026-09-01T02:00:00Z",
+      "modified_at": "2026-09-01T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "libhelper.dylib",
+      "path": "/tmp/f037-family.waqM8D/fixture/libhelper.dylib",
+      "size": 1024,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "song.mp3",
+      "path": "/tmp/f037-family.waqM8D/fixture/song.mp3",
+      "size": 768,
+      "is_dir": false,
+      "last_access": "2026-09-01T02:00:00Z",
+      "modified_at": "2026-09-01T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "photo.png",
+      "path": "/tmp/f037-family.waqM8D/fixture/photo.png",
+      "size": 512,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "object.o",
+      "path": "/tmp/f037-family.waqM8D/fixture/object.o",
+      "size": 256,
+      "is_dir": false,
+      "last_access": "2026-09-01T02:00:00Z",
+      "modified_at": "2026-09-01T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "notes.bak",
+      "path": "/tmp/f037-family.waqM8D/fixture/notes.bak",
+      "size": 128,
+      "is_dir": false,
+      "last_access": "2026-09-01T02:00:00Z",
+      "modified_at": "2026-09-01T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "readme.md",
+      "path": "/tmp/f037-family.waqM8D/fixture/readme.md",
+      "size": 64,
+      "is_dir": false,
+      "last_access": "2026-12-13T02:00:00Z",
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "src",
+      "path": "/tmp/f037-family.waqM8D/fixture/src",
+      "size": 0,
+      "is_dir": true,
+      "modified_at": "2026-12-13T02:00:00Z"
+    },
+    {
+      "name": "partial.log",
+      "path": "/tmp/f037-family.waqM8D/fixture/partial.log",
+      "scan_status": "partial",
+      "size": 3000,
+      "is_dir": false
+    },
+    {
+      "name": "clip.mp4",
+      "path": "/tmp/f037-family.waqM8D/fixture/clip.mp4",
+      "scan_status": "partial",
+      "size": 9000,
+      "is_dir": false,
+      "modified_at": "2026-10-01T10:00:00Z"
+    },
+    {
+      "name": "restricted",
+      "path": "/tmp/f037-family.waqM8D/fixture/restricted",
+      "scan_status": "unavailable",
+      "size": 0,
+      "is_dir": true
+    },
+    {
+      "name": "mystery.bin",
+      "path": "/tmp/f037-family.waqM8D/fixture/mystery.bin",
+      "scan_status": "weird-status",
+      "size": 0,
+      "is_dir": false
+    },
+    {
+      "name": "negative",
+      "path": "/tmp/f037-family.waqM8D/fixture/negative",
+      "scan_status": "complete",
+      "size": -1,
+      "is_dir": false
+    }
+  ],
+  "total_size": 25280,
+  "total_files": 11,
+  "duration_ms": 132
+}

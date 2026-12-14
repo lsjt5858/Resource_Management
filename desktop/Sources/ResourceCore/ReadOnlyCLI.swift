@@ -61,10 +61,14 @@ public struct Snapshot: Decodable, Sendable {
 
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
-            total = try values.decodeIfPresent(UInt64.self, forKey: .total)
-            used = try values.decodeIfPresent(UInt64.self, forKey: .used)
-            available = try values.decodeIfPresent(UInt64.self, forKey: .available)
-            used_percent = try values.decodeIfPresent(Double.self, forKey: .used_percent)
+            // A bad optional count is not evidence against independent pressure,
+            // compression, swap, or accessory readings in the same snapshot.
+            total = try? values.decodeIfPresent(UInt64.self, forKey: .total)
+            used = try? values.decodeIfPresent(UInt64.self, forKey: .used)
+            available = try? values.decodeIfPresent(UInt64.self, forKey: .available)
+            if let percent = try? values.decode(Double.self, forKey: .used_percent),
+               percent.isFinite, (0...100).contains(percent) { used_percent = percent }
+            else { used_percent = nil }
             swap_used = try? values.decodeIfPresent(UInt64.self, forKey: .swap_used)
             swap_total = try? values.decodeIfPresent(UInt64.self, forKey: .swap_total)
             swap_available = try? values.decodeIfPresent(Bool.self, forKey: .swap_available)
@@ -94,8 +98,10 @@ public struct Snapshot: Decodable, Sendable {
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         cpu = try values.decodeIfPresent(CPU.self, forKey: .cpu)
-        memory = try values.decodeIfPresent(Memory.self, forKey: .memory)
-        disks = try values.decodeIfPresent([Disk].self, forKey: .disks)
+        memory = try? values.decodeIfPresent(Memory.self, forKey: .memory)
+        // Discard the disk section as a unit: skipping bad rows could conceal
+        // a conflicting second root. Independent accessory alerts remain usable.
+        disks = try? values.decodeIfPresent([Disk].self, forKey: .disks)
         health_score = try values.decodeIfPresent(Double.self, forKey: .health_score)
         health_score_msg = try? values.decodeIfPresent(String.self, forKey: .health_score_msg)
         health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)

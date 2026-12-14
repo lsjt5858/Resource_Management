@@ -1,0 +1,72 @@
+F037 类型 / 大小 / 修改时间分布 · 隔离验证证据（lxx @ 483cabc）
+=================================================================
+
+范围判定
+--------
+- 分布只消费 CLI 直接返回的直属条目 `DiskReport.entries`：不递归子目录、不扩大
+  扫描、不补 stat；`large_files` 递归榜单不进入分布。
+- 本次只落模型层：互斥文件族分组在 `DiskDistribution` 内部计算，正式 UI 未新增
+  文案、分区或交互。`DashboardDiskPage.swift` 改动已回退（零 diff）。
+- 未拿 F038（历史增长）、F039（APFS 容量解释）验收抵扣 F037。
+
+源码与工具链
+------------
+- HEAD：483cabc257c4a0b177c093c3de295fc505c7c7ab
+- Go：go1.26.10 darwin/arm64，
+  /Users/bytedance/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.darwin-arm64/bin/go
+  环境：GOTOOLCHAIN=local GOPROXY=off GOMAXPROCS=2 GODEBUG=asyncpreemptoff=1
+- Swift：Apple Swift 6.2.4（XcodeDefault 工具链），target arm64-macosx14.0，
+  SDK MacOSX26.2；ResourceCore 35 个源文件整模块编译。
+- 仓库内 `bin/analyze-go`（12-10 16:10）早于 HEAD 之后的三次 analyze 源码提交，
+  版本无法对当前源码核实，故未采用；helper 从当前源码编译到 /tmp 隔离目录，
+  未替换、未污染日用 `bin/analyze-go`。
+
+复现命令（输出目录为仓库外 mktemp，本目录仅留存下列轻量证据）
+------------------------------------------------------------
+1. GOROOT=<toolchain> GOTOOLCHAIN=local GOPROXY=off go build -o <OUT>/bin/analyze-go ./cmd/analyze
+2. HOME=<OUT>/fakehome MOLE_TEST_NO_AUTH=1 <OUT>/bin/analyze-go --json <OUT>/fixture > cli-scan.json
+3. swiftc 编译 ResourceCore 源 + F037Verify.swift，运行 verify 解码 cli-scan.json / cli-mixed.json
+
+夹具（直属条目，固定 mtime：2026-12-13 或 2026-09-01）
+----------------------------------------------------
+- 模型：llama.gguf 5120 B，model.safetensors 2048 B
+- 开发产物：libhelper.dylib 1024 B，object.o 256 B
+- 媒体：photo.png 512 B，song.mp3 768 B
+- 备份：archive.zip 4096 B，notes.bak 128 B
+- 映像：installer.dmg 8192 B，disk.iso 3072 B
+- 其他：readme.md 64 B；目录 src/
+- 注：首轮夹具为稀疏文件（alloc 块 0）被 Go 侧记为 0 B，已改为实写内容重建；
+  稀疏分配口径属 Go 计量行为，不在本次 Swift 分组改动内。
+
+实扫结果 cli-scan.json（scan_status=complete，12 条目：11 文件 + 1 目录）
+----------------------------------------------------------------------
+- model 模型 2 项 / 7168 B；devArtifact 开发产物 2 / 1280 B；media 媒体 2 / 1280 B；
+  backup 备份 2 / 4224 B；image 映像 2 / 11264 B；other 其他 1 / 64 B
+- measuredBytes=25280；partialLowerBound=0；mtimeCollected=true；mtimeMeasured=12；missing=0
+- 族计数之和 = 文件数 11；每条路径只入一族；目录不入族。
+
+混合覆盖 cli-mixed.json（在实扫结果上注入反例行，scan_status=partial，17 条目：15 文件 + 2 目录）
+-------------------------------------------------------------------------------------------
+- 注入：partial.log（partial, 下界 3000）、clip.mp4（partial, 下界 9000）、
+  restricted（unavailable 目录）、mystery.bin（未知状态）、negative（complete 但 size=-1 → unknown）
+- complete=12，partial=2，unavailable=1，unknown=2
+- model 2/7168；devArtifact 2/1280；media 3/1280（clip.mp4 只计数、不计实测）；
+  backup 2/4224；image 2/11264；other 4/64
+- measuredBytes=25280（不含 partial 下界、不含未知）；partialLowerBound=12000
+- mtime missing=5（partial 2 + unavailable 1 + unknown 2）；非完整条目不携带实测修改时间
+- modified_at 与 last_access 是两个字段；生产解码只读 modified_at，不把访问时间当修改时间。
+
+测试
+----
+- 首次 `swift test --filter DiskDistribution`：21 项 / 3 套件通过
+  （DiskDistributionTests 既有、DiskDistributionFamilyF037Tests 新增、
+  DiskDistributionPageTests 既有离屏页面契约）。后续重跑被并发在途批次半写的
+  AppStoreUpdatePage.swift 阻断（`busy` 未在作用域），非本次 F037 代码；记录见
+  swift-test.log。
+- 未运行 Go / Bats / Swift 全量套件；未前台启动 App；未提权；未做真实清理；
+  未提交、未推送、未触发钩子。
+
+待确认的可见接线（未实施）
+------------------------
+现有扩展名表内二选一：A. 增「类型」列显示互斥族标签；B. 表上方加一行互斥族汇总。
+族分组数据已在模型内就绪，接线方案需维护者确认后再落到正式 UI。

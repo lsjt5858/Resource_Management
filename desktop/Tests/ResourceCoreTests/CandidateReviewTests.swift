@@ -59,6 +59,20 @@ private func item(_ name: String, _ category: CandidateScan.Category, _ bytes: I
     #expect(review.selectedEstimatedBytes == 4096)
 }
 
+@Test func exclusionsClearSelectionWhenOnlyAProtectedRowWithTheSameIDRemains() {
+    let reviewable = item("cache", .testCache)
+    let protectedCopy = item("cache", .dependencies, limitations: [.budget])
+    var review = CandidateReview(report: .init(items: [reviewable, protectedCopy], complete: false))
+    review.apply(.all)
+    #expect(review.selected == [reviewable.id])
+    var exclusions = CandidateExclusions()
+    exclusions.setCategory(.testCache, excluded: true)
+    review.updateExclusions(exclusions)
+    #expect(review.visibleItems.map(\.id) == [protectedCopy.id])
+    #expect(review.selected.isEmpty)
+    #expect(review.selectedItems.isEmpty)
+}
+
 @Test func reviewSummaryDoesNotOverflow() {
     let a = item("a", .testCache, Int64.max)
     let b = item("b", .testCache, 1)
