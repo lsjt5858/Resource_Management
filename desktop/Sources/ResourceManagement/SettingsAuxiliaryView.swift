@@ -7,6 +7,7 @@ struct SettingsAuxiliaryView: View {
     let active: DesktopPage
     let navigate: (DesktopPage) -> Void
     var preview = false
+    var statusNotifications: StatusNotificationCoordinatorF070? = nil
 
     @AppStorage(MenuPanelCustomization.preferenceKey) private var customization = MenuPanelCustomization.standard
 
@@ -22,6 +23,7 @@ struct SettingsAuxiliaryView: View {
                     if active == .preferencesMenu {
                         statusPanelSettings
                         StatusAlertSettingsF070(preview: preview)
+                        if let statusNotifications { StatusNotificationSettingsF070(coordinator: statusNotifications) }
                     } else if active == .preferencesGeneral {
                         PermissionStatusF074View(preview: preview)
                     }

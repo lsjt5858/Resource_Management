@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"sort"
 	"time"
 )
@@ -61,6 +62,12 @@ func (o ProcessWatchOptions) SnapshotConfig() ProcessWatchConfig {
 	}
 }
 
+// thresholdUsable excludes negative and non-finite thresholds. A non-finite
+// threshold cannot be represented in the JSON snapshot either.
+func (o ProcessWatchOptions) thresholdUsable() bool {
+	return o.CPUThreshold >= 0 && !math.IsInf(o.CPUThreshold, 0)
+}
+
 func (w *ProcessWatcher) Update(now time.Time, processes []ProcessInfo) []ProcessAlert {
 	if w == nil || !w.options.Enabled {
 		return nil
@@ -85,7 +92,7 @@ func (w *ProcessWatcher) Update(now time.Time, processes []ProcessInfo) []Proces
 		}
 
 		track.info = proc
-		track.currentAbove = proc.CPU >= w.options.CPUThreshold
+		track.currentAbove = w.options.thresholdUsable() && proc.CPU >= w.options.CPUThreshold
 
 		if track.currentAbove {
 			if track.firstAbove.IsZero() {

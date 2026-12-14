@@ -62,6 +62,9 @@ struct AppStoreUpdatePage: View {
     internal var displayedRules: AppStoreUpdateIgnoreSet { model.ignoredSet }
     internal var isBusy: Bool { model.busy }
     internal var currentSaveMessage: String? { model.saveMessage }
+    /// 列表回读：非预览为状态机内全部已隐藏规则；预览恒为空，不渲染也不写偏好。
+    internal var hiddenRules: [AppStoreUpdateIgnoreRule] { preview ? [] : model.allRules }
+    internal var isHiddenListExpanded: Bool { hiddenListExpanded }
 
     /// 当前命中的忽略规则。预览只按注入的 `previewIgnored` 标注；非预览对照状态机规则集。
     internal var ignoredRule: AppStoreUpdateIgnoreRule? {
@@ -72,12 +75,16 @@ struct AppStoreUpdatePage: View {
         return model.matchedRule
     }
 
+    /// 已隐藏列表默认折叠；展开后按 App 标识、渠道、版本逐条列出，可逐条恢复。
+    @State private var hiddenListExpanded = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             scopeNote
             requestSummary
             content
+            hiddenListSection
             limitationNote
         }
         .padding(24)
@@ -224,6 +231,49 @@ struct AppStoreUpdatePage: View {
             return "\(required)不满足（本机低于商店要求）"
         case .unknown:
             return "未知（缺少可核实的版本字段）"
+        }
+    }
+
+    @ViewBuilder private var hiddenListSection: some View {
+        if !preview, !model.allRules.isEmpty {
+            DisclosureGroup(isExpanded: $hiddenListExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.allRules, id: \.self) { rule in
+                        hiddenRuleRow(rule)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("已隐藏版本").font(.subheadline)
+                    Text("\(model.allRules.count) 条").font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(14)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func hiddenRuleRow(_ rule: AppStoreUpdateIgnoreRule) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(rule.bundleID).font(.callout).monospacedDigit()
+                HStack(spacing: 8) {
+                    Text(channelLabel(rule.channel))
+                    Text("版本 \(rule.remoteVersion)")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("恢复") { model.restoreRule(rule) }
+        }
+    }
+
+    private func channelLabel(_ channel: AppStoreIgnoreChannel) -> String {
+        switch channel {
+        case .macAppStoreCN: "中国区 Mac App Store"
         }
     }
 

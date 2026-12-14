@@ -6,10 +6,11 @@ import UniformTypeIdentifiers
 @main struct ResourceManagementApp: App {
     @NSApplicationDelegateAdaptor(ResourceManagementAppDelegate.self) private var appDelegate
     @StateObject private var exclusionPreferences = CandidateExclusionPreferences()
+    private let statusNotifications = StatusNotificationCoordinatorF070()
 
     var body: some Scene {
         WindowGroup("资源管理") {
-            Dashboard(exclusionPreferences: exclusionPreferences).frame(minWidth: 820, minHeight: 530)
+            Dashboard(exclusionPreferences: exclusionPreferences, statusNotifications: statusNotifications).frame(minWidth: 820, minHeight: 530)
         }
         .commands { DashboardCommandsF077() }
     }
@@ -71,10 +72,15 @@ struct Dashboard: View {
     // Observation only: drive the same post-picker action and page callbacks as
     // production, without opening a native picker or activating a window.
     var observeClean: ((CleanDashboardPage, @escaping (URL) -> Void) -> Void)? = nil
+    var observeDisk: ((DashboardDiskPage, @escaping (URL) -> Void) -> Void)? = nil
+    var observeDiskDistribution: (() -> Void)? = nil
+    var observeDiskDistributionControl: ((@escaping () -> Void) -> Void)? = nil
     var observeAuxiliary: ((AuxiliaryPage) -> Void)? = nil
+    var readOnlyCLIOverride: ReadOnlyCLI? = nil
     var observeExclusions: ((CandidateExclusionsView) -> Void)? = nil
 #endif
     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
+    private let statusNotifications: StatusNotificationCoordinatorF070?
 
     /// Offscreen / test injection. `preview == true` never launches a real
     /// machine read, file picker, host-data read or system prompt; any data
@@ -138,7 +144,9 @@ struct Dashboard: View {
          softwareScenario: SoftwarePreviewScenario = .initial,
          previewUpdateIgnored: Bool = false,
          previewSnapshot: Snapshot? = nil,
-         previewHealthExpanded: Bool = false) {
+         previewHealthExpanded: Bool = false,
+         statusNotifications: StatusNotificationCoordinatorF070? = nil) {
+        self.statusNotifications = preview ? nil : statusNotifications
         self.previewHealthExpanded = preview && previewHealthExpanded
         self.previewUpdateIgnored = preview && previewUpdateIgnored
         self.previewSizeFilter = preview ? previewSizeFilter : nil
@@ -333,7 +341,7 @@ struct Dashboard: View {
     }
 
     private func auxiliaryPage(_ route: DesktopPage) -> some View {
-        let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview)
+        let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview, statusNotifications: statusNotifications)
 #if DEBUG
         observeAuxiliary?(page)
 #endif
@@ -397,7 +405,7 @@ struct Dashboard: View {
     }
 
     private var diskPage: some View {
-        let page = DashboardDiskPage(
+        var page = DashboardDiskPage(
             preview: preview,
             busy: busy,
             report: diskPresentation.report,
@@ -413,6 +421,11 @@ struct Dashboard: View {
             currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
             .withGrowth(diskPresentation.growth)
+#if DEBUG
+        page.didShowDistributionForVerification = observeDiskDistribution
+        page.distributionControlForVerification = observeDiskDistributionControl
+        observeDisk?(page, applyPickedFolder)
+#endif
 #if F039_DESKTOP_VERIFY
         diskVerification?.onRender?(page, issue)
 #endif
@@ -546,11 +559,17 @@ struct Dashboard: View {
                     guard generation == ticket else { return }
                     diskSystemUsed = systemUsed
                 }
+#if DEBUG
+                let cli = try readOnlyCLIOverride ?? ReadOnlyCLI.locate()
+#else
                 let cli = try ReadOnlyCLI.locate()
+#endif
                 switch page {
                 case .status:
                     let result = try await cli.status()
-                    if generation == ticket { snapshot = result }
+                    guard generation == ticket else { return }
+                    snapshot = result
+                    await statusNotifications?.consume(result)
                 case .disk:
                     guard let url else { return }
                     let selectedPath = try ReadOnlyCLI.selectedDirectoryPath(url)

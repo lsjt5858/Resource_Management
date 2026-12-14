@@ -56,8 +56,12 @@ public struct Snapshot: Decodable, Sendable {
         public let pressure: String?
         public let compressed_bytes: UInt64?
         public let compression_status: String?
+        public let wired_bytes, app_estimate_bytes: UInt64?
 
-        private enum CodingKeys: String, CodingKey { case total, used, available, used_percent, swap_used, swap_total, swap_available, pressure, compressed_bytes, compression_status }
+        private enum CodingKeys: String, CodingKey {
+            case total, used, available, used_percent, swap_used, swap_total, swap_available
+            case pressure, compressed_bytes, compression_status, wired_bytes, app_estimate_bytes
+        }
 
         public init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -75,6 +79,13 @@ public struct Snapshot: Decodable, Sendable {
             pressure = try? values.decodeIfPresent(String.self, forKey: .pressure)
             compressed_bytes = try? values.decodeIfPresent(UInt64.self, forKey: .compressed_bytes)
             compression_status = try? values.decodeIfPresent(String.self, forKey: .compression_status)
+            func verifiedBytes(_ key: CodingKeys) -> UInt64? {
+                guard let total = try? values.decode(UInt64.self, forKey: .total), total > 0,
+                      let bytes = try? values.decode(UInt64.self, forKey: key), bytes <= total else { return nil }
+                return bytes
+            }
+            wired_bytes = verifiedBytes(.wired_bytes)
+            app_estimate_bytes = verifiedBytes(.app_estimate_bytes)
         }
     }
     public struct Disk: Decodable, Sendable { public let mount, device: String; public let used, total: UInt64; public let used_percent: Double? }

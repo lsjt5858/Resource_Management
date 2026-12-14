@@ -7,8 +7,10 @@ struct AuxiliaryPage: View {
     let snapshot: Snapshot?
     let navigate: (DesktopPage) -> Void
     let preview: Bool
+    let statusNotifications: StatusNotificationCoordinatorF070?
 
-    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false) {
+    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false, statusNotifications: StatusNotificationCoordinatorF070? = nil) {
+        self.statusNotifications = statusNotifications
         self.page = page
         self.snapshot = snapshot
         self.navigate = navigate
@@ -18,7 +20,7 @@ struct AuxiliaryPage: View {
     var body: some View {
         switch page {
         case .preferencesGeneral, .preferencesTools, .preferencesMenu:
-            SettingsAuxiliaryView(active: page, navigate: navigate, preview: preview)
+            SettingsAuxiliaryView(active: page, navigate: navigate, preview: preview, statusNotifications: statusNotifications)
         case .network, .speed:
             NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate)
         case .menuPanel:

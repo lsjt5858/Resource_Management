@@ -667,7 +667,12 @@ history_load_operations() {
 
     history_reset_sessions
 
-    [[ -f "$log_file" || -f "$log_file.old" ]] || return 0
+    # Mirror the deletions reader: only a regular, non-symlinked, openable
+    # audit log is read. A symlink must not escape the isolated log location,
+    # and an unreadable part degrades to empty without dropping the other one.
+    if [[ ! ( -f "$log_file" && ! -L "$log_file" ) && ! ( -f "$log_file.old" && ! -L "$log_file.old" ) ]]; then
+        return 0
+    fi
 
     # rotate_log_once moves the log to .old once it passes 5 MB, so the
     # recent sessions, and the start of one still running, are read from
@@ -677,8 +682,9 @@ history_load_operations() {
     local part
     condensed=$(
         for part in "$log_file.old" "$log_file"; do
-            [[ -f "$part" ]] || continue
-            awk 1 "$part" || true
+            [[ -f "$part" && ! -L "$part" ]] || continue
+            mole_file_openable "$part" || continue
+            awk 1 "$part" 2> /dev/null || true
         done | history_condense_operations_log
     ) || condensed=""
     while IFS= read -r line; do

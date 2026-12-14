@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -337,6 +338,165 @@ import Testing
             return
         }
         #expect(model.matchedRule == nil)
+    }
+}
+
+// MARK: - 已隐藏列表离屏挂载验收
+//
+// 正式页面以无边框窗口离屏挂载：不激活前台、不访问商店、不写个人资料。
+// 隔离 UserDefaults suite；桩传输仅返回去敏受控 fixture，非官方实时响应。
+
+@MainActor
+@Suite struct AppStoreUpdateHiddenListTests {
+    private static let bundleID = "dev.example.preview.editor"
+    private static let otherBundleID = "dev.example.other.editor"
+
+    private static func rule(_ bundleID: String, version: String) -> AppStoreUpdateIgnoreRule {
+        AppStoreUpdateIgnoreRule(
+            bundleID: bundleID, channel: .macAppStoreCN, remoteVersion: version)!
+    }
+
+    private static func sampleLocal() -> LocalMASApp {
+        LocalMASApp(
+            bundlePath: "/Applications/预览样例编辑器.app",
+            bundleID: bundleID,
+            marketingVersion: "1.8.2",
+            masReceiptPresent: true
+        )
+    }
+
+    private func isolatedDefaults() throws -> UserDefaults {
+        try #require(UserDefaults(suiteName: "ResourceManagement.HiddenList.\(UUID())"))
+    }
+
+    /// 无边框离屏挂载；返回窗口与宿主视图，断言保持未可见、未激活。
+    private func mountOffscreen<V: View>(_ view: V) -> (host: NSWindow, root: NSHostingView<V>) {
+        let app = NSApplication.shared
+        if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
+        let host = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1000, height: 676),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let root = NSHostingView(rootView: view)
+        root.frame = CGRect(x: 0, y: 0, width: 1000, height: 676)
+        host.contentView = root
+        root.layoutSubtreeIfNeeded()
+        return (host, root)
+    }
+
+    @Test func listRendersPersistedRulesAndStaysCollapsed() throws {
+        let defaults = try isolatedDefaults()
+        let prefs = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        let ruleA = Self.rule(Self.bundleID, version: "2.4.0")
+        let ruleB = Self.rule(Self.otherBundleID, version: "3.1.2")
+        try prefs.add(ruleA)
+        try prefs.add(ruleB)
+
+        let model = AppStoreUpdateCheckModel(preferences: prefs, local: Self.sampleLocal())
+        let page = AppStoreUpdatePage(preview: false, scenario: .initial, model: model)
+        let (host, _) = mountOffscreen(page)
+        defer { host.contentView = nil }
+
+        #expect(appActivationProhibited())
+        #expect(!host.isVisible && !NSApp.isActive)
+
+        let listed = page.hiddenRules
+        #expect(listed.count == 2)
+        #expect(listed.contains(ruleA))
+        #expect(listed.contains(ruleB))
+        #expect(listed.allSatisfy { $0.channel == .macAppStoreCN })
+        // 默认折叠：不展开行内细节。
+        #expect(page.isHiddenListExpanded == false)
+
+        // 规则持久化在隔离 suite，不依赖页面缓存。
+        let reloaded = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        #expect(reloaded.rules.ignores(bundleID: Self.bundleID, remoteVersion: "2.4.0", channel: .macAppStoreCN))
+        #expect(reloaded.rules.ignores(bundleID: Self.otherBundleID, remoteVersion: "3.1.2", channel: .macAppStoreCN))
+    }
+
+    @Test func rowRestoreRemovesExactRuleKeepsOthersWithoutAutoRefresh() throws {
+        let defaults = try isolatedDefaults()
+        let prefs = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        let ruleA = Self.rule(Self.bundleID, version: "2.4.0")
+        let ruleB = Self.rule(Self.otherBundleID, version: "3.1.2")
+        try prefs.add(ruleA)
+        try prefs.add(ruleB)
+
+        let model = AppStoreUpdateCheckModel(preferences: prefs, local: Self.sampleLocal())
+        let page = AppStoreUpdatePage(preview: false, scenario: .initial, model: model)
+        let (host, _) = mountOffscreen(page)
+        defer { host.contentView = nil }
+
+        // 列表「恢复」按钮回调的就是 model.restoreRule(rule)；不经过第二条路径。
+        model.restoreRule(ruleA)
+
+        let listed = page.hiddenRules
+        #expect(listed == [ruleB])
+        #expect(!prefs.rules.ignores(bundleID: Self.bundleID, remoteVersion: "2.4.0", channel: .macAppStoreCN))
+        #expect(prefs.rules.ignores(bundleID: Self.otherBundleID, remoteVersion: "3.1.2", channel: .macAppStoreCN))
+
+        // 恢复不自动联网：结论仍停留在已选本地 App，忙碌态清空，未触发查询。
+        guard case .selectedLocally = model.outcome else {
+            Issue.record("恢复后不应自动重检，实际：\(model.outcome)")
+            return
+        }
+        #expect(!model.busy)
+
+        let reloaded = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        #expect(!reloaded.rules.ignores(bundleID: Self.bundleID, remoteVersion: "2.4.0", channel: .macAppStoreCN))
+        #expect(reloaded.rules.ignores(bundleID: Self.otherBundleID, remoteVersion: "3.1.2", channel: .macAppStoreCN))
+    }
+
+    @Test func restoreAbsentRuleIsNoOp() throws {
+        let defaults = try isolatedDefaults()
+        let prefs = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        let present = Self.rule(Self.bundleID, version: "2.4.0")
+        try prefs.add(present)
+
+        let model = AppStoreUpdateCheckModel(preferences: prefs, local: Self.sampleLocal())
+        let absent = Self.rule(Self.bundleID, version: "2.4.9")
+        model.restoreRule(absent)
+
+        #expect(pageRules(model) == [present])
+        #expect(prefs.rules.ignores(bundleID: Self.bundleID, remoteVersion: "2.4.0", channel: .macAppStoreCN))
+        #expect(model.saveMessage == nil)
+    }
+
+    @Test func corruptPayloadRefusesRowRestoreAndKeepsBytes() throws {
+        let defaults = try isolatedDefaults()
+        let raw = Data("not-json".utf8)
+        defaults.set(raw, forKey: AppStoreUpdateIgnorePreferences.key)
+
+        let prefs = AppStoreUpdateIgnorePreferences(defaults: defaults)
+        #expect(prefs.rules.rules.isEmpty)
+        let model = AppStoreUpdateCheckModel(preferences: prefs, local: Self.sampleLocal())
+        let page = AppStoreUpdatePage(preview: false, scenario: .initial, model: model)
+        let (host, _) = mountOffscreen(page)
+        defer { host.contentView = nil }
+
+        // 损坏载荷下逐条恢复被拒写：保留原字节，提示原因，镜像仍为空。
+        model.restoreRule(Self.rule(Self.bundleID, version: "2.4.0"))
+        #expect(page.currentSaveMessage != nil)
+        #expect(model.ignoredSet.rules.isEmpty)
+        #expect(defaults.data(forKey: AppStoreUpdateIgnorePreferences.key) == raw)
+    }
+
+    @Test func previewMountsWithoutListAndWritesNoPreferences() {
+        let page = AppStoreUpdatePage(preview: true, scenario: .result, previewIgnored: true)
+        let (host, _) = mountOffscreen(page)
+        defer { host.contentView = nil }
+
+        // 预览不渲染隐藏列表，也不读写偏好存储。
+        #expect(page.hiddenRules.isEmpty)
+        #expect(page.ignoredRule != nil)
+    }
+
+    private func pageRules(_ model: AppStoreUpdateCheckModel) -> [AppStoreUpdateIgnoreRule] {
+        model.allRules
+    }
+
+    private func appActivationProhibited() -> Bool {
+        NSApplication.shared.activationPolicy() == .prohibited && !NSApp.isActive
     }
 }
 

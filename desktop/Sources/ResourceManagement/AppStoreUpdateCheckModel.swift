@@ -54,6 +54,9 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
         ignoredSet.matchedRule(for: outcome)
     }
 
+    /// 全部已隐藏规则（列表展示用）；顺序与持久化集合一致。
+    var allRules: [AppStoreUpdateIgnoreRule] { ignoredSet.rules }
+
     /// 显式「查询」按钮的唯一查询入口；不存在第二条并行查询路径。
     /// 发起即 `stop()` 取消旧任务，以代次票据 `ticket` 丢弃忙期/取消后的过时结果。
     /// 恢复忽略规则后不会自动调用本方法，重检测只能由用户再次点击查询发起。
@@ -136,6 +139,13 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
         guard !busy, let current = local,
               let rule = matchedRule,
               rule.bundleID == current.bundleID else { return }
+        restoreRule(rule)
+    }
+
+    /// 列表内逐条恢复：按精确三元组删除对应规则，不限制必须是当前所选 App。
+    /// 仅 busy 守卫；删除后不自动联网，重检只能由用户再次显式查询。
+    func restoreRule(_ rule: AppStoreUpdateIgnoreRule) {
+        guard !busy else { return }
         do {
             try preferences?.remove(rule)
             ignoredSet = preferences?.rules ?? AppStoreUpdateIgnoreSet()

@@ -283,6 +283,25 @@ func TestSummarizeZombiesCountsAndRanksKnownParents(t *testing.T) {
 	}
 }
 
+func TestSummarizeZombiesKeepsAttributionForEmptyCommParent(t *testing.T) {
+	processes := []ProcessInfo{
+		{PID: 10, Name: ""},
+		{PID: 101, PPID: 10, State: "Z", Name: "child"},
+		{PID: 102, PPID: 999, State: "Z", Name: "orphan"},
+	}
+
+	count, parents, complete := summarizeZombies(processes, 3, true)
+	if count != 2 {
+		t.Fatalf("zombie count = %d, want 2", count)
+	}
+	if len(parents) != 1 || parents[0].PID != 10 || parents[0].Count != 1 {
+		t.Fatalf("parents = %#v, want attributed parent 10 with 1 zombie", parents)
+	}
+	if complete {
+		t.Fatal("missing parent 999 must mark attribution incomplete")
+	}
+}
+
 func TestSummarizeZombiesHealthySample(t *testing.T) {
 	processes := []ProcessInfo{{PID: 1, State: "S", Name: "parent"}}
 	count, parents, complete := summarizeZombies(processes, zombieParentLimit, true)
@@ -397,6 +416,20 @@ func TestProcessWatcherResetsWhenUsageDrops(t *testing.T) {
 	}
 	if alerts := watcher.Update(base.Add(14*time.Minute), high); len(alerts) != 1 {
 		t.Fatalf("expected alert after second full window, got %+v", alerts)
+	}
+}
+
+func TestProcessWatcherNegativeThresholdNeverMatches(t *testing.T) {
+	base := time.Date(2026, 3, 19, 10, 0, 0, 0, time.UTC)
+	watcher := NewProcessWatcher(ProcessWatchOptions{
+		Enabled:      true,
+		CPUThreshold: -1,
+		Window:       time.Minute,
+	})
+
+	watcher.Update(base, []ProcessInfo{{PID: 42, Name: "stress", CPU: 140}})
+	if alerts := watcher.Snapshot(); len(alerts) != 0 {
+		t.Fatalf("negative threshold must not match any process: %+v", alerts)
 	}
 }
 

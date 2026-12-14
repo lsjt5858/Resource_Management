@@ -60,7 +60,10 @@ func collectMemoryWithOptions(includeSlowAnnotations bool) (MemoryStatus, error)
 		compressedBytes, compressionStatus = compressedFromSample(sample)
 	}
 
+	wired, appEstimate := memoryBreakdown(sample, vm.Total)
 	return MemoryStatus{
+		WiredBytes:        wired,
+		AppEstimateBytes:  appEstimate,
 		Used:              vm.Used,
 		Total:             vm.Total,
 		Available:         vm.Available,

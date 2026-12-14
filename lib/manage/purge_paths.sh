@@ -12,8 +12,10 @@ if [[ -z "${PURGE_TARGETS:-}" ]]; then
     source "$_MOLE_MANAGE_DIR/../clean/project.sh"
 fi
 
-# Config file path (prefer the shared project constant when available)
-PURGE_PATHS_CONFIG="${PURGE_PATHS_CONFIG:-${PURGE_CONFIG_FILE:-$HOME/.config/mole/purge_paths}}"
+# Config file path: share the read-only project constant used by
+# load_purge_config / write_purge_config, so the editor UI and the scanner
+# read and write one file. No environment override is exposed.
+PURGE_PATHS_CONFIG="${PURGE_CONFIG_FILE:-$HOME/.config/mole/purge_paths}"
 
 # Ensure config file exists with helpful template
 ensure_config_template() {

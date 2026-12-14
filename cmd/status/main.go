@@ -117,7 +117,7 @@ func processWatchOptionsFromFlags() ProcessWatchOptions {
 }
 
 func validateFlags() error {
-	if *procCPUThreshold < 0 {
+	if !processWatchOptionsFromFlags().thresholdUsable() {
 		return fmt.Errorf("--proc-cpu-threshold must be >= 0")
 	}
 	if *procCPUWindow <= 0 {

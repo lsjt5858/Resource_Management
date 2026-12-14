@@ -16,6 +16,10 @@ import (
 
 var ioCountersFunc = net.IOCounters
 
+// interfaceIPsFunc is the seam for per-interface IPv4 lookup; tests may replace
+// it so a fixture collector never leaks the real machine's addresses.
+var interfaceIPsFunc = getInterfaceIPs
+
 const (
 	minNetworkSampleInterval = 100 * time.Millisecond
 	networkIPCacheTTL        = 10 * time.Second
@@ -149,10 +153,19 @@ func defaultRouteInterface() string {
 		return ""
 	}
 	for line := range strings.Lines(out) {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if ok && key == "interface" {
-			return strings.TrimSpace(value)
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(key) != "interface" {
+			continue
+		}
+		iface := strings.TrimSpace(value)
+		if iface == "" {
+			continue
+		}
+		return iface
 	}
 	return ""
 }
@@ -168,11 +181,15 @@ func isTunnelInterface(name string) bool {
 
 // Tunnel and carrier counters describe overlapping traffic. Keep both as
 // interface rows, but use the routed tunnel for the card and history totals.
+// Two passes: pick the routed tunnel first, so a physical carrier listed
+// before the tunnel row cannot be folded into the totals alongside it.
 func networkTotals(stats []NetworkStatus) (rx, tx float64) {
 	for _, n := range stats {
 		if n.defaultTunnel {
 			return n.RxRateMBs, n.TxRateMBs
 		}
+	}
+	for _, n := range stats {
 		rx += n.RxRateMBs
 		tx += n.TxRateMBs
 	}
@@ -183,7 +200,7 @@ func (c *Collector) getInterfaceIPsCached(now time.Time) map[string]string {
 	if c.cachedNetIPs != nil && now.Sub(c.lastNetIPAt) < networkIPCacheTTL {
 		return c.cachedNetIPs
 	}
-	c.cachedNetIPs = getInterfaceIPs()
+	c.cachedNetIPs = interfaceIPsFunc()
 	c.lastNetIPAt = now
 	return c.cachedNetIPs
 }

@@ -21,6 +21,9 @@ import Testing
     let memory = try #require(snapshot.memory)
     #expect((memory.total ?? 0) > 0)
     #expect(memory.compression_status == "ok" && memory.compressed_bytes != nil)
+    #expect(memory.wired_bytes != nil && memory.app_estimate_bytes != nil)
+    let breakdown = MemoryBreakdownF046(memory: memory)
+    #expect(!breakdown.wiredText.contains("未核实") && !breakdown.appText.contains("未核实"))
     #expect(["normal", "warn", "critical"].contains(memory.pressure ?? ""))
     #expect(memory.swap_available == true && memory.swap_used != nil && memory.swap_total != nil)
     let app = NSApplication.shared
@@ -31,7 +34,9 @@ import Testing
     let frame = CGRect(x: 0, y: 0, width: 900, height: 650)
     let host = NSHostingView(rootView: page.defaultAppStorage(defaults).frame(width: frame.width, height: frame.height))
     let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
     window.contentView = host
+    defer { window.contentView = nil }
     host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
     #expect(!window.isVisible && !app.isActive && host.fittingSize.width >= 900)
 }

@@ -379,6 +379,43 @@ func TestNetworkCardShowsRoutedInterfaceIP(t *testing.T) {
 	}
 }
 
+func TestNetworkTotalsPrefersTunnelBeforeCarrier(t *testing.T) {
+	carrier := NetworkStatus{Name: "en0", RxRateMBs: 30, TxRateMBs: 10}
+	tunnel := NetworkStatus{Name: "utun4", RxRateMBs: 2, TxRateMBs: 1, defaultTunnel: true, defaultRoute: true}
+
+	rx, tx := networkTotals([]NetworkStatus{carrier, tunnel})
+	if rx != 2 || tx != 1 {
+		t.Fatalf("totals = %.1f/%.1f, want tunnel-only 2/1 (carrier must not fold in)", rx, tx)
+	}
+}
+
+func TestDefaultRouteInterfaceParsesRoutedInterface(t *testing.T) {
+	original := runCmd
+	t.Cleanup(func() { runCmd = original })
+	runCmd = func(_ context.Context, _ string, _ ...string) (string, error) {
+		return "   route to: default\n  interface: utun4\n      flags: <UP,GATEWAY>\n", nil
+	}
+	if got := defaultRouteInterface(); got != "utun4" {
+		t.Fatalf("defaultRouteInterface = %q, want utun4", got)
+	}
+}
+
+func TestDefaultRouteInterfaceRejectsEmptyAndGarbled(t *testing.T) {
+	original := runCmd
+	t.Cleanup(func() { runCmd = original })
+	cases := map[string]string{
+		"empty":             "",
+		"no interface line": "destination: default\ngateway: 192.0.2.1\n",
+		"blank token":       "interface:   \n",
+	}
+	for name, out := range cases {
+		runCmd = func(_ context.Context, _ string, _ ...string) (string, error) { return out, nil }
+		if got := defaultRouteInterface(); got != "" {
+			t.Errorf("%s: defaultRouteInterface = %q, want empty", name, got)
+		}
+	}
+}
+
 func TestCollectNetworkMarksRoutedInterface(t *testing.T) {
 	original := ioCountersFunc
 	t.Cleanup(func() { ioCountersFunc = original })

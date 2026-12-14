@@ -30,6 +30,42 @@ type vmStatSample struct {
 	pageSizeOK        bool
 	compressorPresent bool // compressor counter line exists in the output
 	compressorOK      bool // that line's counter parsed successfully
+	wired, anonymous  vmPageCounter
+}
+
+type vmPageCounter struct {
+	pages uint64
+	seen  bool
+	valid bool
+}
+
+func (c *vmPageCounter) read(line string) {
+	if c.seen {
+		c.valid = false
+		return
+	}
+	c.seen = true
+	c.pages, c.valid = parseVMStatCounter(line)
+}
+
+func (c vmPageCounter) bytes(sample *vmStatSample, total uint64) *uint64 {
+	if !sample.pageSizeOK || !c.valid || total == 0 {
+		return nil
+	}
+	value, overflow := pagesToBytes(c.pages, sample.pageSize)
+	if overflow || value > total {
+		return nil
+	}
+	return &value
+}
+
+func memoryBreakdown(sample *vmStatSample, total uint64) (wired, appEstimate *uint64) {
+	if sample == nil {
+		return nil, nil
+	}
+	// Anonymous pages are a resident proxy, not Activity Monitor's app attribution.
+	// Never infer app memory by subtracting counters from the system's used total.
+	return sample.wired.bytes(sample, total), sample.anonymous.bytes(sample, total)
 }
 
 // readVMStatSample performs the single slow-path vm_stat read. It returns nil
@@ -64,6 +100,10 @@ func parseVMStatSample(out string) *vmStatSample {
 		switch strings.TrimSpace(key) {
 		case "File-backed pages":
 			sample.fileBackedPages, _ = parseVMStatCounter(line)
+		case "Pages wired down":
+			sample.wired.read(line)
+		case "Anonymous pages":
+			sample.anonymous.read(line)
 		case "Pages occupied by compressor":
 			// A duplicated counter is ambiguous, including when the second
 			// value cannot be parsed. Do not retain a previously valid value.

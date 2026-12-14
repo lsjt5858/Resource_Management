@@ -142,6 +142,7 @@ func isZombieState(state string) bool {
 
 func summarizeZombies(processes []ProcessInfo, limit int, parentsAvailable bool) (int, []ZombieParent, bool) {
 	var namesByPID map[int]string
+	var parentExists map[int]bool
 	count := 0
 	complete := parentsAvailable
 	byParent := make(map[int]int)
@@ -160,11 +161,15 @@ func summarizeZombies(processes []ProcessInfo, limit int, parentsAvailable bool)
 		if namesByPID == nil {
 			// Only build the index when a zombie needs a parent lookup.
 			namesByPID = make(map[int]string, len(processes))
+			parentExists = make(map[int]bool, len(processes))
 			for _, candidate := range processes {
 				namesByPID[candidate.PID] = candidate.Name
+				parentExists[candidate.PID] = true
 			}
 		}
-		if namesByPID[proc.PPID] == "" {
+		// A missing parent PID is unattributable; a live parent with an empty
+		// comm is still attributable (the label falls back to its PID).
+		if !parentExists[proc.PPID] {
 			complete = false
 			continue
 		}

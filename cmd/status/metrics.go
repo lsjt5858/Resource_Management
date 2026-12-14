@@ -165,6 +165,8 @@ type MemoryStatus struct {
 	SwapAvailable     *bool   `json:"swap_available,omitempty"`
 	CompressedBytes   *uint64 `json:"compressed_bytes,omitempty"` // Physical pages occupied by the compressor.
 	CompressionStatus string  `json:"compression_status,omitempty"`
+	WiredBytes        *uint64 `json:"wired_bytes,omitempty"`
+	AppEstimateBytes  *uint64 `json:"app_estimate_bytes,omitempty"`
 	Cached            uint64  `json:"cached"`   // File cache that can be freed if needed
 	Pressure          string  `json:"pressure"` // macOS memory pressure: normal/warn/critical
 }
@@ -305,23 +307,24 @@ type collectedMetrics struct {
 type snapshotEnrichment struct {
 	// When adding MetricsSnapshot fields, update
 	// TestMetricsSnapshotFieldsHaveCollectionClassifications.
-	hardware          HardwareInfo
-	cpuPCores         int
-	cpuECores         int
-	memoryCached      uint64
-	memoryPressure    string
-	compressedBytes   *uint64
-	compressionStatus string
-	disks             []DiskStatus
-	hasDisks          bool
-	gpu               []GPUStatus
-	trashSize         uint64
-	trashApprox       bool
-	proxy             ProxyStatus
-	batteries         []BatteryStatus
-	thermal           ThermalStatus
-	sensors           []SensorReading
-	bluetooth         []BluetoothDevice
+	hardware                     HardwareInfo
+	cpuPCores                    int
+	cpuECores                    int
+	memoryCached                 uint64
+	memoryPressure               string
+	compressedBytes              *uint64
+	compressionStatus            string
+	wiredBytes, appEstimateBytes *uint64
+	disks                        []DiskStatus
+	hasDisks                     bool
+	gpu                          []GPUStatus
+	trashSize                    uint64
+	trashApprox                  bool
+	proxy                        ProxyStatus
+	batteries                    []BatteryStatus
+	thermal                      ThermalStatus
+	sensors                      []SensorReading
+	bluetooth                    []BluetoothDevice
 }
 
 type processEnrichment struct {
@@ -443,6 +446,9 @@ func (c *Collector) Collect() (MetricsSnapshot, error) {
 var (
 	collectCPUFunc    = collectCPU
 	collectMemoryFunc = collectMemory
+	// collectProxyFunc is the seam for proxy/tunnel detection; tests may replace
+	// it so a fixture collector does not probe the real machine's proxy state.
+	collectProxyFunc = collectProxy
 )
 
 func (c *Collector) collectFull() (MetricsSnapshot, error) {
@@ -478,10 +484,14 @@ func (c *Collector) collectFull() (MetricsSnapshot, error) {
 				next.memoryPressure = collected.memStats.Pressure
 				next.compressedBytes = collected.memStats.CompressedBytes
 				next.compressionStatus = collected.memStats.CompressionStatus
+				next.wiredBytes = collected.memStats.WiredBytes
+				next.appEstimateBytes = collected.memStats.AppEstimateBytes
 			} else {
 				// A failed full refresh must not report a previous footprint as current.
 				next.compressedBytes = nil
 				next.compressionStatus = compressionStatusUnavailable
+				next.wiredBytes = nil
+				next.appEstimateBytes = nil
 			}
 			return
 		},
@@ -497,7 +507,7 @@ func (c *Collector) collectFull() (MetricsSnapshot, error) {
 		func() (err error) { collected.diskIO = c.collectDiskIO(now); return nil },
 		func() (err error) { collected.netStats = c.collectNetworkFull(now); return nil },
 		func() error {
-			collected.proxyStats = collectProxy()
+			collected.proxyStats = collectProxyFunc()
 			next.proxy = collected.proxyStats
 			return nil
 		},
@@ -737,6 +747,8 @@ func (e snapshotEnrichment) apply(snapshot *MetricsSnapshot) {
 	snapshot.Memory.Pressure = e.memoryPressure
 	snapshot.Memory.CompressedBytes = e.compressedBytes
 	snapshot.Memory.CompressionStatus = e.compressionStatus
+	snapshot.Memory.WiredBytes = e.wiredBytes
+	snapshot.Memory.AppEstimateBytes = e.appEstimateBytes
 	// Disk capacity is slow-changing and the corrections (APFS purgeable,
 	// diskutil, Finder) are expensive, so the fast path collects raw statfs
 	// values and we overwrite them with the last full-refresh corrected

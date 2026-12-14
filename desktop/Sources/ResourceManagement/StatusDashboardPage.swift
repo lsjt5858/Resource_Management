@@ -114,6 +114,7 @@ struct StatusDashboardPage: View {
             if let used = snapshot?.memory?.used {
                 Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
             }
+            MemoryBreakdownF046(memory: snapshot?.memory)
             Text(MemoryCompressionSummary(memory: snapshot?.memory).text)
                 .font(.caption).foregroundStyle(.secondary)
             Text(MemorySwapSummary(memory: snapshot?.memory).text)

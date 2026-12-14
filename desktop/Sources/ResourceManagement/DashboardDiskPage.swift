@@ -69,6 +69,10 @@ struct DashboardDiskPage: View {
 
     /// 测试可见：当前是否选中分布视图。
     var distributionIsSelected: Bool { showDistribution }
+#if DEBUG
+    var distributionControlForVerification: ((@escaping () -> Void) -> Void)? = nil
+    var didShowDistributionForVerification: (() -> Void)? = nil
+#endif
 
     /// 测试可见：当前是否选中面积图视图。
     var treemapIsSelected: Bool { showTreemap }
@@ -208,11 +212,21 @@ struct DashboardDiskPage: View {
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 520)
+#if DEBUG
+            .onAppear {
+                let binding = viewBinding
+                distributionControlForVerification? { binding.wrappedValue = .distribution }
+            }
+#endif
 
             switch localView {
             case .directory: entries(report)
             case .largeFiles: largeFiles(report)
-            case .distribution: distribution(report)
+            case .distribution:
+                distribution(report)
+#if DEBUG
+                    .onAppear { didShowDistributionForVerification?() }
+#endif
             case .treemap: treemap(report)
             }
         }
@@ -449,6 +463,7 @@ struct DashboardDiskPage: View {
                     bucketTable(distribution)
                     extensionTable(distribution)
                 }
+                DiskFileFamilySection(distribution: distribution)
 
                 if report.scan_status != "complete" {
                     Text("目录结果不完整；以下只覆盖本次返回的条目。")
