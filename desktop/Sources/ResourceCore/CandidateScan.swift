@@ -53,6 +53,24 @@ public enum CandidateScan {
 
     private static let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .isPackageKey, .isUbiquitousItemKey, .volumeIsLocalKey, .volumeIdentifierKey, .volumeURLKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
 
+    /// F040 · 与正式候选扫描使用同一套项目标记规则，只读取标记的元信息。
+    public static func projectMarkerExists(forDirectoryNamed directoryName: String, at projectRoot: URL) -> Bool {
+        guard let rule = rules.first(where: { $0.name == directoryName }) else { return false }
+        return !projectMarkers(for: rule, at: projectRoot).isEmpty
+    }
+
+    private static func projectMarkers(for rule: Rule, at projectRoot: URL) -> [String] {
+        func isRegularMarker(_ name: String) -> Bool {
+            let values = try? projectRoot.appendingPathComponent(name)
+                .resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return values?.isRegularFile == true && values?.isSymbolicLink != true
+        }
+        let markers = rule.matches.filter(isRegularMarker)
+        guard !markers.isEmpty else { return [] }
+        if rule.category == .testCache { return markers }
+        return isRegularMarker("package.json") ? ["package.json"] + markers : []
+    }
+
     @concurrent public static func scan(_ chosen: URL, excluding exclusions: CandidateExclusions = CandidateExclusions()) async throws -> Report {
         try Task.checkCancellation()
         guard chosen.isFileURL else { throw ScanError.unsupportedDirectory }
@@ -85,10 +103,6 @@ public enum CandidateScan {
             visited += 1
             return true
         }
-        func marker(_ name: String, at dir: URL) -> Bool {
-            let v = try? dir.appendingPathComponent(name).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            return v?.isRegularFile == true && v?.isSymbolicLink != true
-        }
         for rule in rules {
             let candidate = resolved.appendingPathComponent(rule.name, isDirectory: true)
             if exclusions.excludesCandidate(candidate, category: rule.category) {
@@ -96,9 +110,8 @@ public enum CandidateScan {
                 continue
             }
             guard try budget() else { break }
-            var markers = rule.matches.filter { marker($0, at: resolved) }
-            guard !markers.isEmpty, (rule.category == .testCache || marker("package.json", at: resolved)) else { continue }
-            if rule.category != .testCache { markers.insert("package.json", at: 0) }
+            let markers = projectMarkers(for: rule, at: resolved)
+            guard !markers.isEmpty else { continue }
             guard let v = try? candidate.resourceValues(forKeys: keys), v.isDirectory == true else { continue }
             guard v.isSymbolicLink != true, v.isPackage != true, v.isUbiquitousItem != true,
                   (v.volumeIdentifier as? NSObject) == volume,

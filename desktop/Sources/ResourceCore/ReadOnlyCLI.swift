@@ -114,18 +114,35 @@ public struct Snapshot: Decodable, Sendable {
             app_estimate_bytes = verifiedBytes(.app_estimate_bytes)
         }
     }
-    public struct Disk: Decodable, Sendable {
+    public struct Disk: Decodable, Sendable, Equatable {
         public let mount, device: String
         public let used, total: UInt64
         public let used_percent: Double?
+        /// Filesystem idle blocks (statfs bfree), excluding reclaimable
+        /// purgeable space. Independent reading; nil when absent/out of range.
+        public let free: UInt64?
+        /// Space macOS can hand out, including reclaimable purgeable
+        /// caches/snapshots. nil means no independent available reading; the
+        /// view must not estimate it as total-used.
+        public let available: UInt64?
         /// Finder/APFS reclaimable purgeable bytes. Absent or 0 is unverified and
         /// decoded as nil; a value larger than the remaining free space is a
         /// contradictory measurement and is also rejected. The value is
         /// informational only and is never added into used or free totals.
         public let purgeable: UInt64?
+        /// Filesystem label as reported by the collector; empty or wrong type
+        /// stays nil. Decode-only today: no view row is wired without approval.
+        public let fstype: String?
+        /// True only when the collector positively classifies the volume as
+        /// external. An absent or wrong-type marker is nil, not "internal".
+        public let external: Bool?
+        /// Raw SMART classification (`verified` / `failing` / `unsupported` /
+        /// `unknown`). Kept as the collector published it; empty stays nil.
+        public let smartStatus: String?
 
         private enum CodingKeys: String, CodingKey {
-            case mount, device, used, total, used_percent, purgeable
+            case mount, device, used, total, used_percent, free, available, purgeable
+            case fstype, external, smartStatus = "smart_status"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -135,13 +152,89 @@ public struct Snapshot: Decodable, Sendable {
             used = try values.decode(UInt64.self, forKey: .used)
             total = try values.decode(UInt64.self, forKey: .total)
             used_percent = try? values.decodeIfPresent(Double.self, forKey: .used_percent)
+            func verifiedBytes(_ key: CodingKeys, total: UInt64) -> UInt64? {
+                guard let bytes = try? values.decodeIfPresent(UInt64.self, forKey: key),
+                      bytes <= total else { return nil }
+                return bytes
+            }
+            free = verifiedBytes(.free, total: total)
+            available = verifiedBytes(.available, total: total)
             let reported: UInt64? = (try? values.decodeIfPresent(UInt64.self, forKey: .purgeable)).flatMap { $0 }
-            let free = total >= used ? total - used : 0
-            if let reported, reported > 0, reported <= free {
+            // Bound purgeable by an independent free/available reading. The
+            // total-used arithmetic is only a last-resort sanity bound here; it
+            // is never published as a free/available reading.
+            let estimatedRemaining = total >= used ? total - used : 0
+            let bound = available ?? free ?? estimatedRemaining
+            if let reported, reported > 0, reported <= bound {
                 purgeable = reported
             } else {
                 purgeable = nil
             }
+            fstype = Self.nonEmptyString(try? values.decodeIfPresent(String.self, forKey: .fstype))
+            external = try? values.decodeIfPresent(Bool.self, forKey: .external)
+            smartStatus = Self.nonEmptyString(try? values.decodeIfPresent(String.self, forKey: .smartStatus))
+        }
+
+        private static func nonEmptyString(_ raw: String?) -> String? {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }
+    }
+
+    /// F045 · One GPU row from the Go `gpu` array. Only fields the existing
+    /// contract publishes are decoded; usage `-1` (non-root powermetrics) and
+    /// zero memory figures are unverified and decode as nil. GPU frequency,
+    /// GPU package power and GPU temperature are not in the JSON contract and
+    /// are never synthesized here.
+    public struct GPU: Sendable, Equatable {
+        public let name: String?
+        /// Active residency percent, valid only in 0...100.
+        public let usagePercent: Double?
+        public let memoryUsed: Double?
+        public let memoryTotal: Double?
+        public let coreCount: Int?
+        public let note: String?
+
+        fileprivate init(name: String?, usagePercent: Double?, memoryUsed: Double?,
+                         memoryTotal: Double?, coreCount: Int?, note: String?) {
+            self.name = name
+            self.usagePercent = usagePercent
+            self.memoryUsed = memoryUsed
+            self.memoryTotal = memoryTotal
+            self.coreCount = coreCount
+            self.note = note
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, usage = "usage", memoryUsed = "memory_used",
+                 memoryTotal = "memory_total", coreCount = "core_count", note
+        }
+
+        fileprivate static func decode(from decoder: any Decoder) -> GPU? {
+            guard let fields = try? decoder.container(keyedBy: CodingKeys.self) else { return nil }
+            let name = nonEmptyString(try? fields.decodeIfPresent(String.self, forKey: .name))
+            let usage = try? fields.decodeIfPresent(Double.self, forKey: .usage)
+            let usagePercent: Double? = if let usage, usage.isFinite, (0...100).contains(usage) { usage } else { nil }
+            let memoryUsed = positive(try? fields.decodeIfPresent(Double.self, forKey: .memoryUsed))
+            let memoryTotal = positive(try? fields.decodeIfPresent(Double.self, forKey: .memoryTotal))
+            let coreCount: Int? = if let cores = try? fields.decodeIfPresent(Int.self, forKey: .coreCount), cores > 0 { cores } else { nil }
+            let note = nonEmptyString(try? fields.decodeIfPresent(String.self, forKey: .note))
+            if name == nil && usagePercent == nil && memoryUsed == nil &&
+                memoryTotal == nil && coreCount == nil && note == nil {
+                return nil
+            }
+            return GPU(name: name, usagePercent: usagePercent, memoryUsed: memoryUsed,
+                       memoryTotal: memoryTotal, coreCount: coreCount, note: note)
+        }
+
+        private static func positive(_ value: Double?) -> Double? {
+            guard let value, value.isFinite, value > 0 else { return nil }
+            return value
+        }
+
+        private static func nonEmptyString(_ raw: String?) -> String? {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
         }
     }
 
@@ -172,6 +265,7 @@ public struct Snapshot: Decodable, Sendable {
     public let memory: Memory?
     public let disks: [Disk]?
     public let diskIO: DiskIO?
+    public let gpu: [GPU]?
     public let health_score: Double?
     public let health_score_msg: String?
     public let health_explanation: HealthExplanation?
@@ -184,7 +278,7 @@ public struct Snapshot: Decodable, Sendable {
 
     public var doctorPreview: String { DoctorPreview.text(for: self) }
 
-    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, disk_io, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
+    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, disk_io, gpu, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -194,6 +288,7 @@ public struct Snapshot: Decodable, Sendable {
         // a conflicting second root. Independent accessory alerts remain usable.
         disks = try? values.decodeIfPresent([Disk].self, forKey: .disks)
         diskIO = try? values.decodeIfPresent(DiskIO.self, forKey: .disk_io)
+        gpu = Self.decodeGPUList(values)
         health_score = try values.decodeIfPresent(Double.self, forKey: .health_score)
         health_score_msg = try? values.decodeIfPresent(String.self, forKey: .health_score_msg)
         health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)
@@ -204,6 +299,16 @@ public struct Snapshot: Decodable, Sendable {
         batteryEvidence = try BatteryEvidence(from: decoder)
         networkDetail = try NetworkDetail(from: decoder)
         thermalEvidence = try ThermalEvidence(from: decoder)
+    }
+
+    private static func decodeGPUList(_ values: KeyedDecodingContainer<CodingKeys>) -> [GPU]? {
+        guard var list = try? values.nestedUnkeyedContainer(forKey: .gpu) else { return nil }
+        if list.isAtEnd { return [] }
+        var rows: [GPU] = []
+        while !list.isAtEnd, let element = try? list.superDecoder() {
+            if let row = GPU.decode(from: element) { rows.append(row) }
+        }
+        return rows.isEmpty ? nil : rows
     }
 
     public var healthBreakdown: HealthBreakdown {
@@ -223,8 +328,15 @@ public struct DiskReport: Decodable, Sendable {
         public let size: Int64
         public let is_dir: Bool
         public let modified_at: String?
+        /// 上游标记：可手动删除的项目依赖/构建目录；缺省或错类型按 false 保留行。
+        public let cleanable: Bool
+        /// 上游标记：概览页的洞察条目；缺省或错类型按 false 保留行。
+        public let insight: Bool
 
-        private enum CodingKeys: String, CodingKey { case name, path, scan_status, size, is_dir, modified_at }
+        private enum CodingKeys: String, CodingKey {
+            case name, path, scan_status, size, is_dir, modified_at
+            case cleanable, insight
+        }
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -235,6 +347,8 @@ public struct DiskReport: Decodable, Sendable {
             is_dir = try fields.decode(Bool.self, forKey: .is_dir)
             // Optional metadata must not hide an otherwise valid directory row.
             modified_at = try? fields.decodeIfPresent(String.self, forKey: .modified_at)
+            cleanable = (try? fields.decodeIfPresent(Bool.self, forKey: .cleanable)) ?? false
+            insight = (try? fields.decodeIfPresent(Bool.self, forKey: .insight)) ?? false
         }
     }
     // The Go CLI intentionally uses a smaller schema for this list.
@@ -425,7 +539,7 @@ public struct AppInventory: Decodable, Sendable, Equatable {
 }
 
 public enum ReadRequest: Sendable {
-    case status, directory(URL), applications
+    case status, directory(URL), overview, applications
 
     // filepath.Abs on the Go side collapses '..' lexically, even after a symlink.
     // Reject that ambiguous spelling rather than checking one directory and scanning another.
@@ -458,6 +572,8 @@ public enum ReadRequest: Sendable {
         switch self {
         case .status: ("bin/status-go", ["--json"], 35)
         case .directory(let url): ("bin/analyze-go", ["--json", "--", url.path], 90)
+        // 无参概览：不传路径，由上游返回机器概览条目；桌面侧不把该口径当作整盘精确遍历。
+        case .overview: ("bin/analyze-go", ["--json"], 90)
         case .applications: ("mole", ["uninstall", "--list"], 120)
         }
     }
@@ -509,6 +625,8 @@ public struct ReadOnlyCLI: Sendable {
         try ReadRequest.normalizedDirectoryURL(url).path
     }
     public func analyze(_ url: URL) async throws -> DiskReport { try await decode(ReadRequest.selectedDirectory(url)) }
+    /// 无参机器概览：仅在用户显式点按入口后发起；概览条目不等于整盘精确遍历。
+    public func overview() async throws -> DiskReport { try await decode(.overview) }
     public func applications() async throws -> AppInventory { try await decode(.applications) }
 
     private func decode<T: Decodable & Sendable>(_ request: ReadRequest) async throws -> T {

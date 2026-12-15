@@ -52,11 +52,21 @@ public struct BatteryRow: Sendable, Equatable {
     public let cycleCount: Int?
     /// 最大容量百分比；Go 以 0 表示未取到，保留 1...100。
     public let capacity: Int?
+    /// 带符号电流（mA）；Go 仅在注册表给出有效读数时写入，经核验的 0 mA
+    /// 按实测 0 保留。nil 表示传感器缺失/不可解析，绝不把「未充电」当作 0 mA。
+    public let currentMA: Double?
+    /// 是否外接电源；Go 仅在 Yes/No 标志核验后写入。nil 表示标志未读到，
+    /// 不等同于未接入。
+    public let externalConnected: Bool?
+    /// 外接口是否可充电；口径同上，nil 为未读到。
+    public let externalChargeCapable: Bool?
 
     /// 该行是否携带至少一项可用读数；全为占位/无效时不入列。
     public var hasEvidence: Bool {
         percent != nil || status != nil || timeLeft != nil ||
-            health != nil || cycleCount != nil || capacity != nil
+            health != nil || cycleCount != nil || capacity != nil ||
+            currentMA != nil || externalConnected != nil ||
+            externalChargeCapable != nil
     }
 }
 
@@ -183,6 +193,16 @@ public struct BatteryEvidence: Decodable, Sendable, Equatable {
         let dropped: Int?
     }
 
+    /// 辅助供电判定（当前保持未知 false）。批准口径要求三证据齐备：明确外接 +
+    /// 电池放电 + 独立可信的供电证据；仅「外接标志 true + 电池放电」不证明外接正
+    /// 功率。现有快照中没有语义独立、可核验的适配器侧正输入佐证：`system_power`
+    /// 来源口径未指认（可能是适配器侧输入，也可能是整机消耗），`adapter_power` 是
+    /// 铭牌额定值，均不构成供电证据。来源标注字段获批前，本判定一律返回
+    /// false=未知；`system_power` 的解码与展示口径维持不变，不据此反推补足。
+    public var isAssistingWithExternalPower: Bool {
+        return false
+    }
+
     private static func decodeBatteries(_ fields: KeyedDecodingContainer<CodingKeys>) -> DecodedList {
         guard var list = try? fields.nestedUnkeyedContainer(forKey: .batteries) else {
             return DecodedList(rows: nil, state: .unavailable, listed: nil, dropped: nil)
@@ -221,12 +241,17 @@ extension BatteryRow {
             timeLeft: Self.timeLeft(try? fields.decodeIfPresent(String.self, forKey: .timeLeft)),
             health: Self.health(try? fields.decodeIfPresent(String.self, forKey: .health)),
             cycleCount: Self.cycleCount(try? fields.decodeIfPresent(Int.self, forKey: .cycleCount)),
-            capacity: Self.capacity(try? fields.decodeIfPresent(Int.self, forKey: .capacity))
+            capacity: Self.capacity(try? fields.decodeIfPresent(Int.self, forKey: .capacity)),
+            currentMA: Self.currentMA(try? fields.decodeIfPresent(Double.self, forKey: .currentMA)),
+            externalConnected: try? fields.decodeIfPresent(Bool.self, forKey: .externalConnected),
+            externalChargeCapable: try? fields.decodeIfPresent(Bool.self, forKey: .externalChargeCapable)
         )
     }
 
     private enum CodingKeys: String, CodingKey {
         case percent, status, timeLeft = "time_left", health, cycleCount = "cycle_count", capacity
+        case currentMA = "current_ma", externalConnected = "external_connected",
+             externalChargeCapable = "external_charge_capable"
     }
 
     private static func percent(_ value: Double?) -> Double? {
@@ -271,6 +296,14 @@ extension BatteryRow {
 
     private static func capacity(_ value: Int?) -> Int? {
         guard let value, value >= 1, value <= 100 else { return nil }
+        return value
+    }
+
+    // Signed milliamps: retain a verified 0, reject non-finite and out-of-range
+    // readings. The sign (discharge/charge direction) is read by the power-flow
+    // section, not inferred here.
+    private static func currentMA(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value > -100_000, value < 100_000 else { return nil }
         return value
     }
 }

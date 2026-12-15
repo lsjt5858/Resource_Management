@@ -225,8 +225,12 @@ type deleteProgressMsg struct {
 }
 
 type model struct {
-	scanState           scanState
-	scanTransient       bool // scanState != scanComplete because of a transient failure
+	scanState     scanState
+	scanTransient bool // scanState != scanComplete because of a transient failure
+	// refreshBypass marks an R-initiated cache-bypassing refresh in flight. On
+	// failure its persisted good cache/snapshot is kept for transient
+	// (timeout, cancel, I/O) errors; permission/vanish failures still drop it.
+	refreshBypass       bool
 	path                string
 	history             []historyEntry
 	entries             []dirEntry
@@ -247,6 +251,8 @@ type model struct {
 	isOverview          bool
 	deleteConfirm       bool
 	deleteTarget        *dirEntry
+	deleteIdentities    map[string]trashIdentity
+	trashRoutes         []trashRoute // nil selects the unchanged macOS route order
 	deleting            bool
 	deleteCount         *int64
 	deleteNotice        string
@@ -329,6 +335,14 @@ func (m model) selectedEntryMeasurement() (int64, scanState) {
 }
 
 func (m *model) hydrateOverviewEntries() {
+	m.hydrateOverviewEntriesFromPersisted(true)
+}
+
+// hydrateOverviewEntriesFromPersisted builds the fixed overview rows. When
+// usePersisted is false (an R-initiated refresh), rows are left pending and
+// neither the in-memory map nor the persisted snapshot is consulted: a
+// refresh that has not measured yet must not paint or fold back an old size.
+func (m *model) hydrateOverviewEntriesFromPersisted(usePersisted bool) {
 	m.entries = createOverviewEntries()
 	if m.overviewSizeCache == nil {
 		m.overviewSizeCache = make(map[string]int64)
@@ -341,6 +355,9 @@ func (m *model) hydrateOverviewEntries() {
 			if size, ok := m.oldDownloadsSize[path]; ok {
 				m.entries[i].Size = size
 			}
+			continue
+		}
+		if !usePersisted {
 			continue
 		}
 		if size, ok := m.overviewSizeCache[path]; ok {

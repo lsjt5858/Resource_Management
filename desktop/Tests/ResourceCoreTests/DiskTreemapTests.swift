@@ -122,8 +122,27 @@ private func entryJSON(_ name: String, _ path: String, _ status: String, _ size:
         #expect(visiblePaths == ["/x/f0", "/x/f1", "/x/f2"])
     }
 
-    @Test func aggregateTileMarksOverflowInsteadOfShowingSaturatedBytes() throws {
+    @Test func hiddenMembersRetainAggregatedEntriesInMeasuredOrder() throws {
         var rows: [String] = []
+        for i in 0..<10 {
+            rows.append(entryJSON("f\(i)", "/x/f\(i)", "complete", Int64(1000 - i * 100), false))
+        }
+        let tree = try DiskTreemap(entries: decodeEntries("[" + rows.joined(separator: ",") + "]"),
+                                   tileLimit: 3)
+
+        #expect(tree.hiddenMembers.count == 7)
+        #expect(tree.hiddenMembers.map(\.path) == ["/x/f3", "/x/f4", "/x/f5", "/x/f6", "/x/f7", "/x/f8", "/x/f9"])
+        #expect(tree.hiddenMembers.map(\.bytes) == [700, 600, 500, 400, 300, 200, 100].map(UInt64.init))
+        #expect(tree.hiddenMembers.allSatisfy { !$0.isDirectory })
+        #expect(tree.hiddenMembers.map(\.name) == (3...9).map { "f\($0)" })
+        // 未超限时成员明细为空。
+        let small = try DiskTreemap(entries: decodeEntries("[" + [
+            entryJSON("a", "/x/a", "complete", 500, true)
+        ].joined(separator: ",") + "]"))
+        #expect(small.hiddenMembers.isEmpty)
+    }
+
+    @Test func aggregateTileMarksOverflowInsteadOfShowingSaturatedBytes() throws {        var rows: [String] = []
         for i in 0..<10 {
             rows.append(entryJSON("f\(i)", "/x/f\(i)", "complete", Int64.max, false))
         }

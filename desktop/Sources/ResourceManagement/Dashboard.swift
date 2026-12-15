@@ -114,6 +114,8 @@ struct Dashboard: View {
     @State private var appsFailed: Bool = false
     @State private var directory: URL?
     @State private var diskRoot: URL?
+    /// 显式点按后的机器概览口径；无 picked 目录，不复用目录容量与增长对比。
+    @State private var diskOverview = false
     @State private var showingPicker = false
     @State private var search = ""
     @State private var source = "全部来源"
@@ -424,13 +426,23 @@ struct Dashboard: View {
             onChooseDirectory: { showingPicker = true },
             onRefresh: refresh,
             onStop: stop,
-            onPick: pick,
+            onPick: { url in
+                if diskRoot == nil, url.standardizedFileURL.path == "/" { showOverview() }
+                else { pick(url) }
+            },
             onReveal: reveal,
             showLargeFiles: $showLargeFiles,
             previewShowDistribution: previewShowDistribution,
             previewShowTreemap: previewShowTreemap,
             currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil },
             rootDirectory: diskRoot,
+            isOverview: diskOverview,
+            onOpenOverview: { showOverview() },
+            onReviewCleanable: { parent in
+                discardCandidates()
+                candidateRoot = parent
+                navigate(.clean)
+            },
             onOpenCleanReview: { navigate(.clean) },
             commandSender: diskCommandSender
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
@@ -502,6 +514,21 @@ struct Dashboard: View {
         diskUnavailable = false
         diskCancelled = false
         directory = url
+        diskOverview = false
+        refresh()
+    }
+
+    /// 概览入口只能由用户显式点按触发；进入后清空目录边界与增长对比，
+    /// 上一次所选根目录的面包屑边界不得泄漏到概览。
+    private func showOverview() {
+        diskPresentation.clearGrowth()
+        diskPresentation.report = nil
+        diskSystemUsed = nil
+        diskUnavailable = false
+        diskCancelled = false
+        directory = nil
+        diskRoot = nil
+        diskOverview = true
         refresh()
     }
 
@@ -530,7 +557,7 @@ struct Dashboard: View {
         guard !preview else { return }
         stop(); issue = nil
         let page = visible, url = directory, project = candidateRoot, ticket = generation
-        guard page == .status || page == .apps || (page == .disk && url != nil) || (page == .clean && project != nil) else { return }
+        guard page == .status || page == .apps || (page == .disk && (url != nil || diskOverview)) || (page == .clean && project != nil) else { return }
         let scanRules: CandidateExclusions?
         if page == .clean {
             discardCandidates()
@@ -591,12 +618,19 @@ struct Dashboard: View {
                     snapshot = result
                     await statusNotifications?.consume(result)
                 case .disk:
-                    guard let url else { return }
-                    let selectedPath = try ReadOnlyCLI.selectedDirectoryPath(url)
-                    let result = try await cli.analyze(url)
-                    if generation == ticket {
-                        diskPresentation.acceptScan(result, selectedPath: selectedPath)
-                        diskUnavailable = false
+                    if let url {
+                        let selectedPath = try ReadOnlyCLI.selectedDirectoryPath(url)
+                        let result = try await cli.analyze(url)
+                        if generation == ticket {
+                            diskPresentation.acceptScan(result, selectedPath: selectedPath)
+                            diskUnavailable = false
+                        }
+                    } else if diskOverview {
+                        let result = try await cli.overview()
+                        if generation == ticket {
+                            diskPresentation.acceptScan(result, selectedPath: "/")
+                            diskUnavailable = false
+                        }
                     }
                 case .apps:
                     let result = try await cli.applications()

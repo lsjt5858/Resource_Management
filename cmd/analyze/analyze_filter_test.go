@@ -141,6 +141,16 @@ func TestLargeFilterClampsSelection(t *testing.T) {
 
 func TestLargeFilterDeleteTargetsVisibleMatch(t *testing.T) {
 	m := topFilesFixture()
+	m.path = t.TempDir()
+	path := filepath.Join(m.path, "beta.mp4")
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range m.largeFilesAll {
+		if m.largeFilesAll[i].Name == "beta.mp4" {
+			m.largeFilesAll[i].Path = path
+		}
+	}
 
 	m, _ = filterRune(t, m, '/')
 	m = filterType(t, m, "beta") // single visible match: beta.mp4 (hidden in full list at index 2)
@@ -151,7 +161,7 @@ func TestLargeFilterDeleteTargetsVisibleMatch(t *testing.T) {
 	if !m.deleteConfirm {
 		t.Fatalf("expected delete confirmation to open")
 	}
-	if m.deleteTarget == nil || m.deleteTarget.Path != "/tmp/p/beta.mp4" {
+	if m.deleteTarget == nil || m.deleteTarget.Path != path {
 		t.Fatalf("delete must target the visible match, got %+v", m.deleteTarget)
 	}
 }

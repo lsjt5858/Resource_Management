@@ -109,9 +109,20 @@ func collectDisksWithCorrections(useCorrections bool) ([]DiskStatus, error) {
 		rawUsed, usedPercent := rawDiskUsage(runtime.GOOS, usage)
 		used := rawUsed
 		purgeable := uint64(0)
+		freeBytes := uint64(0)
+		availableBytes := uint64(0)
+		availableOK := false
+		if usage.Free <= usage.Total {
+			freeBytes = usage.Free
+		}
 		if useCorrections && runtime.GOOS == "darwin" && strings.ToLower(part.Fstype) == "apfs" {
-			used, usedPercent, purgeable = correctAPFSDiskUsageWithProbe(
+			used, usedPercent, purgeable, availableBytes, availableOK = correctAPFSDiskUsageWithProbe(
 				part.Mountpoint, total, rawUsed, usage.Free, plistProbe)
+		}
+
+		var available *uint64
+		if availableOK && availableBytes <= total {
+			available = &availableBytes
 		}
 
 		disks = append(disks, DiskStatus{
@@ -123,6 +134,8 @@ func collectDisksWithCorrections(useCorrections bool) ([]DiskStatus, error) {
 			Fstype:      part.Fstype,
 			External:    !useCorrections && strings.HasPrefix(part.Mountpoint, "/Volumes/"),
 			SmartStatus: smartStatusUnknown,
+			Free:        freeBytes,
+			Available:   available,
 			Purgeable:   purgeable,
 		})
 		probes = append(probes, plistProbe)
@@ -437,25 +450,31 @@ func correctDiskTotalBytesWithProbe(rawTotal uint64, probe *diskPlistProbe) uint
 	return rawTotal
 }
 
-// correctAPFSDiskUsageWithProbe returns Finder-accurate used bytes, percent, and the
-// purgeable bytes Finder counts as free, for an APFS volume. It accounts for
-// purgeable caches and APFS local snapshots that statfs incorrectly counts as
-// "used". Uses a three-tier fallback:
-//  1. Finder via osascript (startup disk only), exact match with macOS Finder
-//  2. diskutil APFSContainerFree, corrects APFS snapshot space
+// correctAPFSDiskUsageWithProbe returns corrected used bytes, percent, the
+// purgeable bytes Finder counts as free, and an independent available figure.
+// Only Tier 1 (Finder free) is promoted to Available; Tier 2's
+// APFSContainerFree corrects snapshot space in the used figure but is a
+// container-level reading, not a Finder-grade available value, so it is not
+// published as Available (availableOK=false). The raw fallback likewise
+// reports availableOK=false. Available is never estimated as total-used.
+// Three-tier fallback:
+//  1. Finder via osascript (startup disk only)
+//  2. diskutil APFSContainerFree, corrects APFS snapshot space in used only
 //  3. Raw gopsutil values, original statfs-based calculation
-func correctAPFSDiskUsageWithProbe(mountpoint string, total, rawUsed, rawFree uint64, probe *diskPlistProbe) (used uint64, usedPercent float64, purgeable uint64) {
+func correctAPFSDiskUsageWithProbe(mountpoint string, total, rawUsed, rawFree uint64, probe *diskPlistProbe) (used uint64, usedPercent float64, purgeable uint64, available uint64, availableOK bool) {
 	// Tier 1: Finder via osascript (startup disk at "/" only).
 	if mountpoint == "/" && commandExists("osascript") {
 		if finderFree, finderTotal, err := getFinderStartupDiskFreeBytes(); err == nil &&
 			finderTotal > 0 && finderFree <= finderTotal {
 			used = finderTotal - finderFree
 			usedPercent = float64(used) / float64(finderTotal) * 100.0
-			return used, usedPercent, finderPurgeableBytes(rawFree, finderFree)
+			return used, usedPercent, finderPurgeableBytes(rawFree, finderFree), finderFree, true
 		}
 	}
 
-	// Tier 2: diskutil APFSContainerFree (corrects APFS local snapshots).
+	// Tier 2: diskutil APFSContainerFree (corrects APFS local snapshots in the
+	// used figure). Container free is not promoted to Available: it is not a
+	// Finder reading and must not be presented as Finder available space.
 	if commandExists("diskutil") {
 		if containerFree, err := probe.containerFreeBytes(); err == nil && containerFree <= total {
 			corrected := total - containerFree
@@ -463,13 +482,13 @@ func correctAPFSDiskUsageWithProbe(mountpoint string, total, rawUsed, rawFree ui
 			if rawUsed > corrected && rawUsed-corrected > 1<<30 {
 				used = corrected
 				usedPercent = float64(used) / float64(total) * 100.0
-				return used, usedPercent, 0
+				return used, usedPercent, 0, 0, false
 			}
 		}
 	}
 
 	// Tier 3: fall back to raw gopsutil values.
-	return rawUsed, float64(rawUsed) / float64(total) * 100.0, 0
+	return rawUsed, float64(rawUsed) / float64(total) * 100.0, 0, 0, false
 }
 
 // finderPurgeableBytes returns the purgeable portion of Finder's free space:
@@ -614,6 +633,17 @@ func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
 	result := c.recordDiskIO(now, counters, err)
 	result.sample = c.collectDiskIOSample()
 	return result
+}
+
+// statusJSONDiskPairInterval is the gap between the baseline observation and
+// the snapshot observation for the single-process --json disk-IO delta.
+const statusJSONDiskPairInterval = 250 * time.Millisecond
+
+// warmupDiskIO records a baseline disk-IO sample without publishing rates.
+// The second observation inside the same process then computes a real
+// driver delta; watch mode keeps its existing per-frame warmup behaviour.
+func (c *Collector) warmupDiskIO() {
+	_ = c.collectDiskIO(time.Now())
 }
 
 func (c *Collector) recordDiskIO(now time.Time, counters map[string]disk.IOCountersStat, err error) DiskIOStatus {

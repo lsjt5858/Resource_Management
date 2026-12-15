@@ -216,3 +216,71 @@ func f049UnavailableListStaysUnavailable(_ json: String) throws {
     let rows = try #require(evidence.batteries)
     #expect(rows.map(\.timeLeft) == ["4:30", "12:05", nil, nil, nil, nil])
 }
+
+// Round4 · 可选电流/外接标志解码：经核验的 0 mA 保留，缺失仍为 nil。
+@Test func f049CurrentAndConnectorFlagsDecodeOnlyVerifiedReadings() throws {
+    let evidence = try f049Evidence(#"""
+        {"batteries":[{"percent":100,"current_ma":0,"external_connected":true,
+                       "external_charge_capable":true}]}
+        """#)
+    let row = try #require(evidence.batteries?.first)
+    #expect(row.currentMA == 0)
+    #expect(row.externalConnected == true)
+    #expect(row.externalChargeCapable == true)
+
+    let absent = try f049Evidence(#"""
+        {"batteries":[{"percent":50}]}
+        """#)
+    let absentRow = try #require(absent.batteries?.first)
+    #expect(absentRow.currentMA == nil)
+    #expect(absentRow.externalConnected == nil)
+    #expect(absentRow.externalChargeCapable == nil)
+}
+
+// Round4d · 辅助供电在独立可信供电证据落地前保持未知（false）。批准口径要求
+// 外接 + 放电 + 供电证据三者齐备；system_power 口径未指认、adapter_power 是铭牌
+// 值，都不构成供电证据。外接标志 + 放电本身不证明外接正功率。
+@Test func f049AssistingStaysUnknownWithoutSupplyEvidence() throws {
+    // 反例：外接 true + 17W 电池放电 + 无独立输入/供电佐证 → 仍不判辅助。
+    let noSupply = #"""
+        {"batteries":[{"percent":62,"external_connected":true}],
+         "thermal":{"adapter_power":90,"battery_power":17.0}}
+        """#
+    let counterexample = try f049Evidence(noSupply)
+    #expect(counterexample.isAssistingWithExternalPower == false)
+
+    // system_power 存在但来源口径未指认，也不充当供电证据。
+    let ambiguousSystem = try f049Evidence(#"""
+        {"batteries":[{"external_connected":true}],
+         "thermal":{"system_power":20.0,"adapter_power":90,"battery_power":17.0}}
+        """#)
+    #expect(ambiguousSystem.isAssistingWithExternalPower == false)
+
+    // 插电但在充电（负电池瓦），方向不是放电。
+    let charging = try f049Evidence(#"""
+        {"batteries":[{"external_connected":true}],
+         "thermal":{"system_power":12.4,"adapter_power":96,"battery_power":-8.2}}
+        """#)
+    #expect(charging.isAssistingWithExternalPower == false)
+
+    // 外接标志缺失，即便有放电功率也不判辅助。
+    let noConnector = try f049Evidence(#"""
+        {"batteries":[{"percent":50}],
+         "thermal":{"system_power":12.0,"battery_power":5.0}}
+        """#)
+    #expect(noConnector.isAssistingWithExternalPower == false)
+
+    // 未外接，即便整机功耗大于放电也不判辅助供电。
+    let onBattery = try f049Evidence(#"""
+        {"batteries":[{"external_connected":false}],
+         "thermal":{"system_power":12.0,"battery_power":5.0}}
+        """#)
+    #expect(onBattery.isAssistingWithExternalPower == false)
+
+    // 外接但电池功率缺失（方向未知），不冒充放电辅助。
+    let noDischarge = try f049Evidence(#"""
+        {"batteries":[{"external_connected":true}],
+         "thermal":{"adapter_power":90}}
+        """#)
+    #expect(noDischarge.isAssistingWithExternalPower == false)
+}

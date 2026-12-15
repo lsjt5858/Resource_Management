@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -296,6 +298,12 @@ func TestF096SpaceTogglesMultiSelection(t *testing.T) {
 func TestF097EscCancelsConfirmAndClearsPendingEntrySelection(t *testing.T) {
 	runner := &recordingActionRunner{}
 	m := actionEntryFixture(runner, 1)
+	m.path = t.TempDir()
+	target := filepath.Join(m.path, m.entries[0].Name)
+	if err := os.WriteFile(target, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.entries[0].Path = target
 
 	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
 	m = updated.(model)
@@ -325,7 +333,7 @@ func TestF097EscCancelsConfirmAndClearsPendingEntrySelection(t *testing.T) {
 	if len(m.multiSelected) != 0 {
 		t.Fatalf("post-cancel Delete leaked pending selection: %v", m.multiSelected)
 	}
-	if m.deleteConfirm && (m.deleteTarget == nil || m.deleteTarget.Path != "/tmp/p/file_0.txt") {
+	if m.deleteConfirm && (m.deleteTarget == nil || m.deleteTarget.Path != target) {
 		t.Fatalf("post-cancel confirm target = %+v, want cursor row only", m.deleteTarget)
 	}
 	opens, previews := runner.snapshot()
@@ -337,6 +345,12 @@ func TestF097EscCancelsConfirmAndClearsPendingEntrySelection(t *testing.T) {
 func TestF097EscCancelsConfirmAndClearsPendingLargeSelection(t *testing.T) {
 	runner := &recordingActionRunner{}
 	m := actionLargeFixture(runner)
+	m.path = t.TempDir()
+	target := filepath.Join(m.path, m.largeFiles[0].Name)
+	if err := os.WriteFile(target, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.largeFiles[0].Path = target
 
 	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
 	m = updated.(model)

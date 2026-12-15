@@ -180,6 +180,14 @@ type DiskStatus struct {
 	Fstype      string  `json:"fstype"`
 	External    bool    `json:"external"`
 	SmartStatus string  `json:"smart_status"`
+	// Free is the filesystem idle blocks (statfs bfree), excluding reclaimable
+	// purgeable space. It is an independent reading, not total-used.
+	Free uint64 `json:"free,omitempty"`
+	// Available is the space macOS can hand out, including reclaimable purgeable
+	// caches/snapshots. Only a Finder-grade free reading is promoted here; an
+	// APFS container-free figure is not. nil means no independent available
+	// reading; it must not be estimated as total-used.
+	Available *uint64 `json:"available,omitempty"`
 	// Purgeable is the reclaimable purgeable bytes Finder counts as free on
 	// macOS APFS. Zero when unknown.
 	Purgeable uint64 `json:"purgeable,omitempty"`
@@ -220,6 +228,14 @@ type BatteryStatus struct {
 	Health     string  `json:"health"`
 	CycleCount int     `json:"cycle_count"`
 	Capacity   int     `json:"capacity"` // Maximum capacity percentage (e.g., 85 means 85% of original)
+	// CurrentMA is signed milliamps when the registry exposes a verified
+	// reading; a legitimate 0 mA on a charged AC battery is kept as 0. nil
+	// means the sensor was absent/unparseable, never "not charging = 0 mA".
+	CurrentMA *float64 `json:"current_ma,omitempty"`
+	// ExternalConnected / ExternalChargeCapable are verified Yes/No registry
+	// flags; nil means the flag was not read, not disconnected.
+	ExternalConnected     *bool `json:"external_connected,omitempty"`
+	ExternalChargeCapable *bool `json:"external_charge_capable,omitempty"`
 }
 
 type ThermalStatus struct {

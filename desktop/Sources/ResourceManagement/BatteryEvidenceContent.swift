@@ -34,6 +34,9 @@ struct BatteryEvidenceContent: View {
             if evidence.listState == .retained || powerHasReading {
                 BatteryPowerSection(power: evidence.power)
             }
+            if evidence.isAssistingWithExternalPower {
+                Text("外接供电 · 电池补电").font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 
@@ -64,6 +67,10 @@ enum BatteryEvidenceLabels {
         guard let percent = value else { return "电量未读取" }
         return "\(percent.formatted(.number.precision(.fractionLength(0...1))))%"
     }
+
+    static func milliamps(_ value: Double) -> String {
+        "\(value.formatted(.number.precision(.fractionLength(0)))) mA"
+    }
 }
 
 private struct BatteryRowView: View {
@@ -75,6 +82,9 @@ private struct BatteryRowView: View {
         if let health = row.health { items.append(health) }
         if let cycle = row.cycleCount { items.append("循环 \(cycle)") }
         if let capacity = row.capacity { items.append("容量 \(capacity)%") }
+        if let current = row.currentMA { items.append("电流 \(BatteryEvidenceLabels.milliamps(current))") }
+        if let connected = row.externalConnected { items.append(connected ? "外接电源" : "电池供电") }
+        if row.externalChargeCapable == true { items.append("可外接充电") }
         return items
     }
 

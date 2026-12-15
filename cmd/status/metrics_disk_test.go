@@ -640,7 +640,7 @@ func TestCorrectAPFSDiskUsageReportsFinderPurgeable(t *testing.T) {
 	total := uint64(1889700000000)
 	rawFree := uint64(522700000000)
 	rawUsed := total - rawFree
-	used, usedPercent, purgeable := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
+	used, usedPercent, purgeable, _, _ := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
 
 	if want := total - uint64(663700000000); used != want {
 		t.Fatalf("used = %d, want %d", used, want)
@@ -684,7 +684,7 @@ func TestCorrectAPFSDiskUsageClampsPurgeableToZero(t *testing.T) {
 	total := uint64(1889700000000)
 	rawFree := uint64(522700000000)
 	rawUsed := total - rawFree
-	_, _, purgeable := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
+	_, _, purgeable, _, _ := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
 	if purgeable != 0 {
 		t.Fatalf("purgeable = %d, want 0", purgeable)
 	}
@@ -727,7 +727,7 @@ func TestCorrectAPFSDiskUsageSkipsFinderUnderTestMode(t *testing.T) {
 			total := uint64(1889700000000)
 			rawFree := uint64(522700000000)
 			rawUsed := total - rawFree
-			used, _, purgeable := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
+			used, _, purgeable, _, _ := correctAPFSDiskUsage("/", total, rawUsed, rawFree)
 
 			for _, name := range ran {
 				if name == "osascript" {
@@ -764,7 +764,7 @@ func correctDiskTotalBytes(mountpoint string, rawTotal uint64) uint64 {
 	return correctDiskTotalBytesWithProbe(rawTotal, newDiskPlistProbe(mountpoint))
 }
 
-func correctAPFSDiskUsage(mountpoint string, total, rawUsed, rawFree uint64) (used uint64, usedPercent float64, purgeable uint64) {
+func correctAPFSDiskUsage(mountpoint string, total, rawUsed, rawFree uint64) (used uint64, usedPercent float64, purgeable uint64, available uint64, availableOK bool) {
 	return correctAPFSDiskUsageWithProbe(mountpoint, total, rawUsed, rawFree, newDiskPlistProbe(mountpoint))
 }
 

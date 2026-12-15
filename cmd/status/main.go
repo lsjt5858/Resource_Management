@@ -321,6 +321,13 @@ func animTickWithSpeed(gen uint64, cpuUsage float64) tea.Cmd {
 func runJSONMode() {
 	collector := NewCollector(processWatchOptionsFromFlags())
 
+	// Pair two observations inside this one process: a baseline disk-IO
+	// sample, a short gap, then the snapshot sweep. Rates are the delta over
+	// that gap; cold start with no baseline still reads as unknown. No flag,
+	// no background resident process.
+	collector.warmupDiskIO()
+	time.Sleep(statusJSONDiskPairInterval)
+
 	data, err := collector.Collect()
 	if code := writeJSONSnapshot(os.Stdout, os.Stderr, data, err); code != 0 {
 		os.Exit(code)

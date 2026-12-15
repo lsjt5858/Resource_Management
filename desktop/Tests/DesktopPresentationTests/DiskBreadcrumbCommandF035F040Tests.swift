@@ -137,6 +137,152 @@ private final class RecordingCommandSender: DiskCommandSending {
         #expect(jumped == true)
     }
 
+    @Test func overviewEntryRecordsExplicitOpenCallback() {
+        var opened = false
+        let sender = RecordingCommandSender()
+        let page = DashboardDiskPage(
+            preview: false, busy: false, report: nil, directory: nil,
+            onChooseDirectory: {}, onRefresh: {}, onStop: {},
+            onPick: { _ in }, onReveal: { _, _ in },
+            showLargeFiles: .constant(false),
+            currentReportRevision: { nil },
+            rootDirectory: nil,
+            onOpenOverview: { opened = true },
+            onReviewCleanable: { _ in },
+            onOpenCleanReview: {},
+            commandSender: sender
+        )
+        // 入口只由显式点按触发；离屏直接调用闭包验证接线，不发起真实读取。
+        page.onOpenOverview?()
+        #expect(opened == true)
+        #expect(sender.commands.isEmpty)
+    }
+
+    @Test func aggregateExpandTogglesAndPicksOnlyVerifiedDirectoryMembers() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("f035-aggregate-\(UUID().uuidString)")
+        var dirs: [URL] = []
+        for i in 0..<5 {
+            let dir = root.appendingPathComponent("d\(i)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            dirs.append(dir)
+        }
+        defer { try? fm.removeItem(at: root) }
+
+        let rows = dirs.enumerated().map { index, dir in
+            ["name": "d\(index)", "path": dir.path, "scan_status": "complete",
+             "size": 1000 - index * 100, "is_dir": true]
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "path": root.path, "scan_status": "complete", "total_size": 1, "entries": rows
+        ])
+        let report = try JSONDecoder().decode(DiskReport.self, from: data)
+        let fixture = Fixture(report: report, root: root)
+        let page = fixture.makePage(report: report)
+
+        let tree = DiskTreemap(entries: report.entries ?? [], tileLimit: 3)
+        let aggregate = try #require(tree.tiles.first(where: { $0.isAggregate }))
+        let opened = DashboardDiskPage.nextAggregatePath(current: nil, tile: aggregate)
+        #expect(opened == aggregate.path)
+
+        let member = try #require(tree.hiddenMembers.first(where: { $0.isDirectory }))
+        page.aggregateMemberPick(member, report: report)
+        #expect(fixture.choices == [member.path])
+
+        let closed = DashboardDiskPage.nextAggregatePath(current: opened, tile: aggregate)
+        #expect(closed == nil)
+    }
+
+    @Test func cleanableReviewPreselectsParentOnlyForWhitelistedVerifiedDirs() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("f040-clean-\(UUID().uuidString)")
+        let node = root.appendingPathComponent("node_modules")
+        let derived = root.appendingPathComponent("DerivedData")
+        let plain = root.appendingPathComponent("plain")
+        for dir in [node, derived, plain] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        // 正规项目标记：node_modules 同目录存在 package.json 和依赖锁文件。
+        try Data("{}".utf8).write(to: root.appendingPathComponent("package.json"))
+        try Data("{}".utf8).write(to: root.appendingPathComponent("package-lock.json"))
+        defer { try? fm.removeItem(at: root) }
+
+        let data = try JSONSerialization.data(withJSONObject: [
+            "path": root.path, "scan_status": "complete", "total_size": 1,
+            "entries": [
+                ["name": "node_modules", "path": node.path, "scan_status": "complete", "size": 100, "is_dir": true, "cleanable": true],
+                ["name": "DerivedData", "path": derived.path, "scan_status": "complete", "size": 80, "is_dir": true, "cleanable": true],
+                ["name": "plain", "path": plain.path, "scan_status": "complete", "size": 60, "is_dir": true, "cleanable": false]
+            ]
+        ])
+        let report = try JSONDecoder().decode(DiskReport.self, from: data)
+        let fixture = Fixture(report: report, root: root)
+        let page = fixture.makePage(report: report)
+        let byName = Dictionary(uniqueKeysWithValues: (report.entries ?? []).map { ($0.name, $0) })
+
+        page.reviewCleanableAction(byName["node_modules"]!, report: report)()
+        #expect(fixture.reviewParents == [root.path])
+        // 白名单外的 cleanable 目录与普通目录不提供审查入口，也不预选父目录。
+        page.reviewCleanableAction(byName["DerivedData"]!, report: report)()
+        page.reviewCleanableAction(byName["plain"]!, report: report)()
+        #expect(fixture.reviewParents == [root.path])
+    }
+
+    @Test func cleanableReviewRejectsDirectoryWithoutProjectMarker() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("f040-nomarker-\(UUID().uuidString)")
+        let node = root.appendingPathComponent("node_modules")
+        try fm.createDirectory(at: node, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        // 同目录无 package.json / 锁文件等正规标记。
+
+        let data = try JSONSerialization.data(withJSONObject: [
+            "path": root.path, "scan_status": "complete", "total_size": 1,
+            "entries": [[
+                "name": "node_modules", "path": node.path, "scan_status": "complete",
+                "size": 100, "is_dir": true, "cleanable": true
+            ]]
+        ])
+        let report = try JSONDecoder().decode(DiskReport.self, from: data)
+        let fixture = Fixture(report: report, root: root)
+        let page = fixture.makePage(report: report)
+        let entry = try #require(report.entries?.first)
+
+        #expect(page.cleanableReviewParent(entry, report: report) == nil)
+        page.reviewCleanableAction(entry, report: report)()
+        #expect(fixture.reviewParents.isEmpty)
+
+        // A recognized lock alone does not satisfy CandidateScan's Node rule.
+        try Data("{}".utf8).write(to: root.appendingPathComponent("package-lock.json"))
+        #expect(page.cleanableReviewParent(entry, report: report) == nil)
+        page.reviewCleanableAction(entry, report: report)()
+        #expect(fixture.reviewParents.isEmpty)
+    }
+
+    @Test func cleanableReviewRejectsDirectorySwappedToFile() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("f040-swap-\(UUID().uuidString)")
+        let swapped = root.appendingPathComponent("node_modules")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: swapped)
+        defer { try? fm.removeItem(at: root) }
+
+        let data = try JSONSerialization.data(withJSONObject: [
+            "path": root.path, "scan_status": "complete", "total_size": 1,
+            "entries": [[
+                "name": "node_modules", "path": swapped.path, "scan_status": "complete",
+                "size": 100, "is_dir": true, "cleanable": true
+            ]]
+        ])
+        let report = try JSONDecoder().decode(DiskReport.self, from: data)
+        let fixture = Fixture(report: report, root: root)
+        let page = fixture.makePage(report: report)
+        let entry = try #require(report.entries?.first)
+
+        page.reviewCleanableAction(entry, report: report)()
+        #expect(fixture.reviewParents.isEmpty)
+    }
+
     // MARK: - Fixture
 
     private func reportData(root: URL, child: URL) throws -> Data {
@@ -157,6 +303,7 @@ private final class RecordingCommandSender: DiskCommandSending {
         let sender = RecordingCommandSender()
         private(set) var choices: [String] = []
         private(set) var revealed: [String] = []
+        private(set) var reviewParents: [String] = []
 
         init(report: DiskReport, root: URL) {
             presentation = DiskReportPresentation(report: report)
@@ -172,6 +319,8 @@ private final class RecordingCommandSender: DiskCommandSending {
                 showLargeFiles: .constant(false),
                 currentReportRevision: { self.presentation.reportRevision },
                 rootDirectory: root,
+                onOpenOverview: {},
+                onReviewCleanable: { self.reviewParents.append($0.path) },
                 onOpenCleanReview: {},
                 commandSender: sender
             )

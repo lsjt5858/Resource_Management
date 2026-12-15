@@ -25,7 +25,7 @@ struct StatusDashboardPage: View {
                 LazyVGrid(columns: columns, spacing: 12) {
                     healthCard
                     cpuCard
-                    PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
+                    GPUEvidenceCard(gpus: snapshot?.gpu)
                     memoryCard
                     batteryCard
                     diskCard
@@ -128,15 +128,21 @@ struct StatusDashboardPage: View {
         StatusCard(title: "可用空间", trailing: nil) {
             if let disks = snapshot?.disks, !disks.isEmpty {
                 ForEach(Array(disks.enumerated()), id: \.offset) { _, disk in
-                    let free = disk.total >= disk.used ? disk.total - disk.used : 0
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(DashboardFormat.bytes(free)).font(.title2.monospacedDigit())
+                            if let available = disk.available {
+                                Text(DashboardFormat.bytes(available)).font(.title2.monospacedDigit())
+                            } else {
+                                Text("可用未取得").font(.title2).foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Text(disk.mount).lineLimit(1).font(.caption).foregroundStyle(.secondary)
                         }
                         Text("已用 \(DashboardFormat.bytes(disk.used)) · \(DashboardFormat.percent(disk.used_percent))")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let free = disk.free {
+                            Text("空闲 \(DashboardFormat.bytes(free))").font(.caption).foregroundStyle(.secondary)
+                        }
                         if let purgeable = disk.purgeable {
                             Text("可清除 \(DashboardFormat.bytes(purgeable))（已计入可用空间）")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -308,6 +314,40 @@ private struct DiskIORatesRow: View {
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Text("读写速率：未取得有效读数").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// F045 · GPU 证据卡。只渲染快照已有的名称、核心数、负载与在役内存；频率、
+/// 封装功耗与温度无已验证的非提权来源，不出数，也不把分配量当成显存总量。
+private struct GPUEvidenceCard: View {
+    let gpus: [Snapshot.GPU]?
+
+    private var row: Snapshot.GPU? { gpus?.first }
+    private var hasReading: Bool {
+        row?.name != nil || row?.usagePercent != nil || row?.memoryUsed != nil || row?.coreCount != nil
+    }
+
+    var body: some View {
+        if let row, hasReading {
+            StatusCard(title: "GPU", trailing: nil) {
+                if let name = row.name {
+                    Text(name).font(.callout)
+                }
+                if let usage = row.usagePercent {
+                    Text(DashboardFormat.percent(usage))
+                        .font(.title2.monospacedDigit())
+                }
+                if let cores = row.coreCount {
+                    Text("\(cores) 个核心").font(.caption).foregroundStyle(.secondary)
+                }
+                if let memory = row.memoryUsed {
+                    Text("在役内存 \(memory.formatted(.number.precision(.fractionLength(0...1)))) MiB")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
         }
     }
 }

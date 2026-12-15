@@ -1018,7 +1018,7 @@ func measureOverviewSizeWithPublication(ctx context.Context, path string, public
 	}
 
 	if _, err := os.Stat(path); err != nil {
-		return 0, fmt.Errorf("cannot access path: %v", err)
+		return 0, fmt.Errorf("cannot access path: %w", err)
 	}
 
 	// Determine if we should exclude ~/Library (when scanning Home)

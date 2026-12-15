@@ -344,12 +344,26 @@ func safeOpen(path string, reveal bool) error {
 	return exec.CommandContext(ctx, "open", args...).Run()
 }
 
-// safePreview opens the file with the default macOS application.
-func safePreview(path string) error {
+// quickLookCommand only previews a validated regular file. qlmanage owns the
+// preview window, so use its actual lifetime rather than the open timeout.
+func quickLookCommand(path string) (*exec.Cmd, error) {
 	if err := validatePath(path); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("Quick Look requires a regular file: %s", path)
+	}
+	return exec.Command("/usr/bin/qlmanage", "-p", path), nil
+}
+
+func safePreview(path string) error {
+	cmd, err := quickLookCommand(path)
+	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), openCommandTimeout)
-	defer cancel()
-	return exec.CommandContext(ctx, "open", path).Run()
+	return cmd.Run()
 }

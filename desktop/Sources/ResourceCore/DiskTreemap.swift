@@ -32,6 +32,16 @@ public struct DiskTreemap: Sendable {
         public let isAggregate: Bool
     }
 
+    /// 被并入聚合余量瓦片的成员明细（纯模型，不参与布局）。排序与 `measured`
+    /// 一致：字节降序、同字节路径升序；供批准后的就地展开复用，当前不渲染。
+    public struct HiddenMember: Equatable, Sendable, Identifiable {
+        public var id: String { path }
+        public let name: String
+        public let path: String
+        public let isDirectory: Bool
+        public let bytes: UInt64
+    }
+
     /// 未参与面积的分组计数与下界合计。
     public struct Excluded: Equatable, Sendable {
         public var zeroMeasured: Int = 0
@@ -52,6 +62,8 @@ public struct DiskTreemap: Sendable {
     public private(set) var hiddenCount: Int
     /// 被并入聚合余量瓦片的字节合计（饱和值，仅作展示上限）。
     public private(set) var hiddenBytes: UInt64
+    /// 被并入聚合余量瓦片的成员明细；顺序与聚合前的实测排序一致。
+    public private(set) var hiddenMembers: [HiddenMember]
     public let tileLimit: Int
 
     /// - Parameters:
@@ -104,6 +116,10 @@ public struct DiskTreemap: Sendable {
         let limit = max(1, tileLimit)
         let visible = Array(measured.prefix(limit))
         let hidden = Array(measured.dropFirst(limit))
+        let hiddenMembers = hidden.map {
+            HiddenMember(name: $0.name, path: $0.path,
+                         isDirectory: $0.isDirectory, bytes: $0.bytes)
+        }
         var hiddenBytes: UInt64 = 0
         var hiddenWeight: Double = 0
         var hiddenOverflowed = false
@@ -141,6 +157,7 @@ public struct DiskTreemap: Sendable {
         self.excluded = excluded
         self.hiddenCount = hidden.count
         self.hiddenBytes = hiddenBytes
+        self.hiddenMembers = hiddenMembers
         self.tileLimit = limit
     }
 

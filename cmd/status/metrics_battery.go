@@ -45,6 +45,7 @@ func collectBatteriesWith(sb *smartBatteryReader) (batts []BatteryStatus, err er
 			// Health/cycles/capacity from AppleSmartBattery and cached system_profiler.
 			health, cycles, capacity := getCachedPowerData(sb)
 			if batts := parsePMSet(out, health, cycles, capacity); len(batts) > 0 {
+				attachBatteryPowerReading(sb, batts)
 				return batts, nil
 			}
 		}
@@ -453,7 +454,14 @@ func parseAppleSmartBatteryThermal(out string) ThermalStatus {
 			}
 		}
 
-		// System power consumption (mW -> W).
+		// System power reading. NOTE: the available keys live inside
+		// PowerTelemetryData: SystemPowerIn / SystemVoltageIn×SystemCurrentIn are
+		// adapter/input-side measurements (wall/charger feed), while
+		// SystemEnergyConsumed is the actual whole-system draw. The source is not
+		// yet tagged per-provenance, so the legacy system_power field keeps its
+		// historical display semantics but must NOT be cited as verified
+		// whole-system consumption, adapter output, or external supply evidence
+		// until a provenance-tagged field is approved.
 		if powerMW, found := parseIORegFloatValue(line, "SystemPowerIn"); found {
 			setSystemPowerMW(&thermal, powerMW)
 		}
@@ -471,7 +479,9 @@ func parseAppleSmartBatteryThermal(out string) ThermalStatus {
 		}
 
 		// Battery power (mW -> W, positive = discharging, negative = charging).
-		if powerMW, found := parseIORegSignedNumber(line, "BatteryPower"); found {
+		// Top-level strict source only: a nested BatteryPower entry inside
+		// PowerTelemetryData must not become primary evidence.
+		if powerMW, found := topLevelIORegSignedNumber(line, "BatteryPower"); found {
 			setBatteryPowerMW(&thermal, powerMW)
 		}
 
@@ -481,16 +491,17 @@ func parseAppleSmartBatteryThermal(out string) ThermalStatus {
 		if voltage, found := parseIORegFloatValue(line, "AppleRawBatteryVoltage"); found && voltage > 0 {
 			voltageMV = voltage
 		}
-		if amperage, found := parseIORegSignedNumber(line, "InstantAmperage"); found && amperage != 0 {
+		if amperage, found := topLevelIORegSignedNumber(line, "InstantAmperage"); found && amperage != 0 {
 			amperageMA = amperage
 		}
-		if amperage, found := parseIORegSignedNumber(line, "Amperage"); found && amperage != 0 && amperageMA == 0 {
+		if amperage, found := topLevelIORegSignedNumber(line, "Amperage"); found && amperage != 0 && amperageMA == 0 {
 			amperageMA = amperage
 		}
 	}
 
 	// On batteryless desktops, prefer a fresh SMC reading on each snapshot
-	// when there is no direct wattage. Keep the registry V/I as a fallback.
+	// when there is no direct wattage. Keep the registry V/I as a fallback; this
+	// V×I product is also input-side and inherits the provenance caveat above.
 	thermal.probeDesktopPower = batteryAbsent && thermal.SystemPower == 0
 	if thermal.SystemPower == 0 && inputVoltageMV > 0 && inputCurrentMA > 0 {
 		setSystemPowerMW(&thermal, inputVoltageMV*inputCurrentMA/1000.0)
@@ -519,6 +530,97 @@ func setBatteryPowerMW(thermal *ThermalStatus, powerMW float64) {
 	if powerMW > -200000 && powerMW < 200000 {
 		thermal.BatteryPower = powerMW / 1000.0
 	}
+}
+
+// batteryCurrentReading is the signed-current and connector evidence parsed
+// from the AppleSmartBattery registry. currentPresent separates a verified
+// reading (including a legitimate 0 mA on a charged AC battery) from a
+// missing/unparseable sensor; "not charging" must never be reported as a
+// missing current.
+type batteryCurrentReading struct {
+	currentMA              float64
+	currentPresent         bool
+	externalConnected      bool
+	externalConnectedOK    bool
+	externalChargeCapable  bool
+	externalChargeCapableOK bool
+}
+
+// attachBatteryPowerReading backfills the optional current and connector
+// fields on each battery row from the shared cached registry read. Absence
+// stays nil: a missing sensor must not be coerced to 0 mA or "disconnected".
+func attachBatteryPowerReading(sb *smartBatteryReader, batts []BatteryStatus) {
+	if runtime.GOOS != "darwin" || !commandExists("ioreg") {
+		return
+	}
+	out, err := sb.read()
+	if err != nil {
+		return
+	}
+	reading := parseBatteryCurrentReading(out)
+	for i := range batts {
+		if reading.currentPresent {
+			current := reading.currentMA
+			batts[i].CurrentMA = &current
+		}
+		if reading.externalConnectedOK {
+			connected := reading.externalConnected
+			batts[i].ExternalConnected = &connected
+		}
+		if reading.externalChargeCapableOK {
+			capable := reading.externalChargeCapable
+			batts[i].ExternalChargeCapable = &capable
+		}
+	}
+}
+
+func parseBatteryCurrentReading(out string) batteryCurrentReading {
+	var reading batteryCurrentReading
+	var instantMA, amperageMA float64
+	var instantFound, amperageFound bool
+	for line := range strings.Lines(out) {
+		// Top-level strict matching only: a nested dictionary occurrence of
+		// the same key (e.g. Amperage inside BatteryData) must not become
+		// primary current evidence.
+		if value, ok := topLevelIORegSignedNumber(line, "InstantAmperage"); ok {
+			instantMA, instantFound = value, true
+		}
+		if value, ok := topLevelIORegSignedNumber(line, "Amperage"); ok {
+			amperageMA, amperageFound = value, true
+		}
+		if value, ok := topLevelIORegBool(line, "ExternalConnected"); ok {
+			reading.externalConnected, reading.externalConnectedOK = value, true
+		}
+		if value, ok := topLevelIORegBool(line, "ExternalChargeCapable"); ok {
+			reading.externalChargeCapable, reading.externalChargeCapableOK = value, true
+		}
+	}
+	switch {
+	case instantFound:
+		reading.currentMA, reading.currentPresent = instantMA, true
+	case amperageFound:
+		reading.currentMA, reading.currentPresent = amperageMA, true
+	}
+	return reading
+}
+
+// topLevelIORegBool reads a Yes/No registry flag only from a top-level entry.
+// Non Yes/No whole tokens stay unverified.
+func topLevelIORegBool(line string, key string) (bool, bool) {
+	trimmed := strings.TrimLeft(line, " |\t")
+	marker := `"` + key + `"`
+	if !strings.HasPrefix(trimmed, marker) {
+		return false, false
+	}
+	rest := strings.TrimLeft(trimmed[len(marker):], "= \t")
+	rest = strings.TrimSuffix(strings.TrimSpace(rest), ",")
+	switch rest {
+	case "Yes":
+		return true, true
+	case "No":
+		return false, true
+	}
+	return false, false
 }
 
 func parseIORegFloatValue(line string, key string) (float64, bool) {
@@ -562,6 +664,28 @@ func parseIORegSignedInteger(raw string) (int64, bool) {
 		return 0, false
 	}
 	return -int64(negMag), true
+}
+
+// topLevelIORegSignedNumber reads a signed registry number only when the line
+// itself begins with the key. Nested dictionary occurrences (e.g. the
+// BatteryPower entry inside PowerTelemetryData) are ignored. Leading ioreg
+// tree-drawing characters (|, spaces) are stripped before the key match.
+func topLevelIORegSignedNumber(line string, key string) (float64, bool) {
+	trimmed := strings.TrimLeft(line, " |\t")
+	marker := `"` + key + `"`
+	if !strings.HasPrefix(trimmed, marker) {
+		return 0, false
+	}
+	rest := strings.TrimLeft(trimmed[len(marker):], "= \t")
+	rest = strings.TrimSuffix(strings.TrimSpace(rest), ",")
+	if rest == "" {
+		return 0, false
+	}
+	val, ok := parseIORegSignedInteger(rest)
+	if !ok {
+		return 0, false
+	}
+	return float64(val), true
 }
 
 func ioRegValueForKey(line string, key string) (string, bool) {

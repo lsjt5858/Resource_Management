@@ -446,3 +446,105 @@ func TestSharedSmartBatteryReaderRunsIoregOnce(t *testing.T) {
 		t.Fatalf("nil reader should call ioreg once more, before=%d after=%d", before, got)
 	}
 }
+
+func TestParseBatteryCurrentReadingChargedACKeepsVerifiedZero(t *testing.T) {
+	out := `
+      "BatteryInstalled" = Yes
+      "ExternalConnected" = Yes
+      "ExternalChargeCapable" = Yes
+      "InstantAmperage" = 0
+      "Amperage" = 0
+      "Voltage" = 12562
+`
+	reading := parseBatteryCurrentReading(out)
+	if !reading.currentPresent || reading.currentMA != 0 {
+		t.Errorf("current = %v/%v, want verified 0 mA", reading.currentMA, reading.currentPresent)
+	}
+	if !reading.externalConnectedOK || !reading.externalConnected {
+		t.Errorf("externalConnected = %v/%v", reading.externalConnected, reading.externalConnectedOK)
+	}
+	if !reading.externalChargeCapableOK || !reading.externalChargeCapable {
+		t.Errorf("externalChargeCapable = %v/%v", reading.externalChargeCapable, reading.externalChargeCapableOK)
+	}
+}
+
+func TestParseBatteryCurrentReadingRetainsSignedDischarge(t *testing.T) {
+	reading := parseBatteryCurrentReading(`"InstantAmperage" = -4500`)
+	if !reading.currentPresent || reading.currentMA != -4500 {
+		t.Errorf("current = %v/%v, want -4500 mA", reading.currentMA, reading.currentPresent)
+	}
+}
+
+func TestParseBatteryCurrentReadingAmperageFallback(t *testing.T) {
+	reading := parseBatteryCurrentReading(`"Amperage" = 120`)
+	if !reading.currentPresent || reading.currentMA != 120 {
+		t.Errorf("current = %v/%v, want 120 mA", reading.currentMA, reading.currentPresent)
+	}
+}
+
+func TestParseBatteryCurrentReadingMissingStaysAbsent(t *testing.T) {
+	reading := parseBatteryCurrentReading(`"Voltage" = 12562`)
+	if reading.currentPresent {
+		t.Errorf("currentPresent = %v, want absent", reading.currentPresent)
+	}
+	if reading.externalConnectedOK || reading.externalChargeCapableOK {
+		t.Errorf("connector flags leaked: %+v", reading)
+	}
+}
+
+// Strict helper pending approval: these cases target topLevelIORegSignedNumber
+// directly. The production battery-power wiring keeps the original parser.
+
+func TestTopLevelSignedNumberAcceptsTopLevelWholeToken(t *testing.T) {
+	value, ok := topLevelIORegSignedNumber(`"BatteryPower" = 12345`, "BatteryPower")
+	if !ok || value != 12345 {
+		t.Errorf("top-level = %v/%v, want 12345", value, ok)
+	}
+	value, ok = topLevelIORegSignedNumber(`  | |   "InstantAmperage" = -4500`, "InstantAmperage")
+	if !ok || value != -4500 {
+		t.Errorf("prefixed top-level = %v/%v, want -4500", value, ok)
+	}
+}
+
+func TestTopLevelSignedNumberRejectsNestedJunkAndSuffix(t *testing.T) {
+	cases := []struct {
+		line string
+		key  string
+	}{
+		{`"PowerTelemetryData" = {"BatteryPower"=0}`, "BatteryPower"},
+		{`"BatteryData" = {"Amperage"=120}`, "Amperage"},
+		{`"InstantAmperage" = 12junk`, "InstantAmperage"},
+		{`"Amperage" = 12.5`, "Amperage"},
+	}
+	for _, tc := range cases {
+		if value, ok := topLevelIORegSignedNumber(tc.line, tc.key); ok {
+			t.Errorf("%q matched %q = %v, want absent", tc.line, tc.key, value)
+		}
+	}
+}
+
+func TestTopLevelIORegBoolStrictWholeToken(t *testing.T) {
+	if v, ok := topLevelIORegBool(`"ExternalConnected" = Yes`, "ExternalConnected"); !ok || !v {
+		t.Errorf("Yes = %v/%v", v, ok)
+	}
+	if v, ok := topLevelIORegBool(`"ExternalChargeCapable" = No`, "ExternalChargeCapable"); !ok || v {
+		t.Errorf("No = %v/%v", v, ok)
+	}
+	if _, ok := topLevelIORegBool(`"BatteryData" = {"ExternalConnected"=Yes}`, "ExternalConnected"); ok {
+		t.Error("nested connector flag promoted")
+	}
+	if _, ok := topLevelIORegBool(`"ExternalConnected" = Maybe`, "ExternalConnected"); ok {
+		t.Error("non Yes/No token accepted")
+	}
+}
+
+func TestParseBatteryCurrentReadingIgnoresNestedSameName(t *testing.T) {
+	reading := parseBatteryCurrentReading(
+		`"BatteryData" = {"Amperage"=120,"InstantAmperage"=300,"ExternalConnected"=Yes}`)
+	if reading.currentPresent {
+		t.Errorf("nested current promoted = %v", reading.currentMA)
+	}
+	if reading.externalConnectedOK || reading.externalChargeCapableOK {
+		t.Errorf("nested connector flags leaked: %+v", reading)
+	}
+}

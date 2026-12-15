@@ -18,6 +18,12 @@ struct DashboardDiskPage: View {
     let onReveal: (String, DiskReport) -> Void
     /// F035 · 本次所选根目录（面包屑边界）。 drilling 下钻时保留，新选目录才重置。
     let rootDirectory: URL?
+    /// F035 · 当前是否为显式点按进入的机器概览口径；概览不参与目录增长对比。
+    let isOverview: Bool
+    /// F035 · 显式点按的无参机器概览入口回调；nil 时不显示。
+    let onOpenOverview: (() -> Void)?
+    /// F040 · 把受控工具目录的项目父目录预选入既有清理审查；不自动清理。
+    let onReviewCleanable: (URL) -> Void
     /// F040 · 跳转到既有清理审查页；nil 时不显示入口。
     let onOpenCleanReview: (() -> Void)?
     /// F040 · 命令发送边界注入；生产注入通用粘贴板发送方，测试注入自持粘贴板。
@@ -27,6 +33,8 @@ struct DashboardDiskPage: View {
 
     @Binding var showLargeFiles: Bool
     @State private var commandFeedback: String?
+    /// F035 · 当前就地展开的聚合余量瓦片路径；nil 表示收起。
+    @State private var expandedAggregate: String?
     private var systemUsed: UInt64?
     private var unavailable = false
     private var cancelled = false
@@ -113,6 +121,9 @@ struct DashboardDiskPage: View {
          previewShowTreemap: Bool = false,
          currentReportRevision: (() -> UUID?)? = nil,
          rootDirectory: URL? = nil,
+         isOverview: Bool = false,
+         onOpenOverview: (() -> Void)? = nil,
+         onReviewCleanable: @escaping (URL) -> Void = { _ in },
          onOpenCleanReview: (() -> Void)? = nil,
          commandSender: (any DiskCommandSending)? = nil) {
         self.preview = preview
@@ -125,6 +136,9 @@ struct DashboardDiskPage: View {
         self.onPick = onPick
         self.onReveal = onReveal
         self.rootDirectory = rootDirectory
+        self.isOverview = isOverview
+        self.onOpenOverview = onOpenOverview
+        self.onReviewCleanable = onReviewCleanable
         self.onOpenCleanReview = onOpenCleanReview
         self.injectedCommandSender = commandSender
         self.renderedReportRevision = currentReportRevision?()
@@ -172,6 +186,10 @@ struct DashboardDiskPage: View {
             HStack(spacing: 12) {
                 Button("查看空间去向", action: onChooseDirectory)
                     .disabled(preview)
+                if let onOpenOverview, !preview {
+                    Button("查看整盘概览", action: onOpenOverview)
+                        .help("仅在点按后读取无参机器概览；概览条目不是整盘精确遍历")
+                }
                 if preview { SampleBadge() }
             }
             if preview {
@@ -207,8 +225,9 @@ struct DashboardDiskPage: View {
                 }
                 if !preview,
                    let directory,
+                   directory.standardizedFileURL.path != rootDirectory?.standardizedFileURL.path,
                    directory.deletingLastPathComponent().path != directory.path {
-                    Button("上一级", action: directoryAction(directory.deletingLastPathComponent()))
+                    Button("上一级", action: breadcrumbAction(directory.deletingLastPathComponent()))
                 }
                 if let files = report.total_files {
                     Text("已统计 \(files) 个文件").foregroundStyle(.secondary)
@@ -319,9 +338,12 @@ struct DashboardDiskPage: View {
                             revealButton(row.path, report: report)
                             if row.is_dir {
                                 commandButton(row.path, report: report)
+                                if cleanableReviewParent(row, report: report) != nil {
+                                    reviewCleanableButton(row, report: report)
+                                }
                             }
                         }
-                    }.width(150)
+                    }.width(170)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -367,6 +389,7 @@ struct DashboardDiskPage: View {
                 )
             } else {
                 treemapCanvas(tree, report: report)
+                aggregateMembers(tree, report: report)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -405,6 +428,14 @@ struct DashboardDiskPage: View {
                     .buttonStyle(.plain)
                     .disabled(preview)
                     .help("进入目录")
+            } else if tile.isAggregate {
+                // 聚合余量瓦片：同页展开/收起被并入的成员明细；不因展开补扫。
+                Button {
+                    expandedAggregate = Self.nextAggregatePath(current: expandedAggregate, tile: tile)
+                } label: { label }
+                .buttonStyle(.plain)
+                .disabled(preview)
+                .help(expandedAggregate == tile.path ? "收起其余成员" : "展开其余成员")
             } else {
                 label
             }
@@ -453,6 +484,53 @@ struct DashboardDiskPage: View {
         guard canActOnReport,
               let url = Self.safeDirectChildURL(path: tile.path, report: report) else { return }
         onPick(url)
+    }
+
+    /// 聚合余量就地展开：成员取自本次报告已返回的直接条目，不递归、不补扫。
+    /// 目录成员复用与面积图瓦片相同的直接子级守卫；文件只展示，不下钻。
+    @ViewBuilder
+    private func aggregateMembers(_ tree: DiskTreemap, report: DiskReport) -> some View {
+        if let expanded = expandedAggregate,
+           let aggregate = tree.tiles.first(where: \.isAggregate),
+           aggregate.path == expanded,
+           !tree.hiddenMembers.isEmpty {
+            let members = tree.hiddenMembers
+            VStack(alignment: .leading, spacing: 6) {
+                Text("其余 \(members.count) 项（按占用降序）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Table(members) {
+                    TableColumn("名称") { member in
+                        if member.isDirectory {
+                            Button { aggregateMemberPick(member, report: report) } label: {
+                                Label(member.name, systemImage: "folder")
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(preview)
+                            .help("进入目录")
+                        } else {
+                            Label(member.name, systemImage: "doc")
+                        }
+                    }
+                    TableColumn("占用") {
+                        Text(DashboardFormat.bytes($0.bytes)).monospacedDigit()
+                    }.width(120)
+                }
+                .frame(maxHeight: 180)
+            }
+        }
+    }
+
+    /// internal 仅供离屏契约测试复用：展开成员中的目录走直接子级守卫。
+    func aggregateMemberPick(_ member: DiskTreemap.HiddenMember, report: DiskReport) {
+        guard canActOnReport,
+              let url = Self.safeDirectChildURL(path: member.path, report: report) else { return }
+        onPick(url)
+    }
+
+    /// internal 仅供离屏契约测试复用：纯函数计算展开/收起后的路径，不依赖离屏状态持久化。
+    static func nextAggregatePath(current: String?, tile: DiskTreemap.Tile) -> String? {
+        current == tile.path ? nil : tile.path
     }
 
     private static func tileColor(index: Int, count: Int) -> Color {
@@ -681,6 +759,17 @@ struct DashboardDiskPage: View {
 
     // MARK: - F040 · Read-only command copy
 
+    /// 仅这些现有 CandidateScan 规则覆盖的受控工具目录提供审查入口；其他 cleanable
+    /// 目录不冒充有专属处理命令。
+    private static let cleanableReviewNames: Set<String> = [
+        "node_modules", ".next", ".pytest_cache", ".mypy_cache", ".ruff_cache"
+    ]
+
+    private func showsCleanableReview(_ entry: DiskReport.Entry) -> Bool {
+        guard entry.is_dir, entry.cleanable else { return false }
+        return Self.cleanableReviewNames.contains(URL(fileURLWithPath: entry.path).lastPathComponent)
+    }
+
     private func commandButton(_ path: String, report: DiskReport) -> some View {
         Button("复制命令", action: copyCommandAction(path, report: report))
             .buttonStyle(.link)
@@ -706,5 +795,35 @@ struct DashboardDiskPage: View {
         }
         let sender = injectedCommandSender ?? DiskCommandPasteboardSender(pasteboard: .general)
         commandFeedback = sender.copy(command) ? "命令已复制（仅复制，未运行）" : "无法复制命令，请重试。"
+    }
+
+    private func reviewCleanableButton(_ entry: DiskReport.Entry, report: DiskReport) -> some View {
+        Button("前往清理审查", action: reviewCleanableAction(entry, report: report))
+            .buttonStyle(.link)
+            .disabled(preview)
+            .help("把项目父目录预选入只读审查；不自动清理、不默认选中候选")
+    }
+
+    func reviewCleanableAction(_ entry: DiskReport.Entry, report: DiskReport) -> () -> Void {
+        { reviewCleanable(entry, report: report) }
+    }
+
+    /// 进入审查前复核：仍是本次报告列出的直接目录、非链接置换、解析后仍在范围内，
+    /// 且项目父目录存在现有规则认可的正规标记文件。通过后只把项目父目录交给既有
+    /// 审查页预选；不运行清理、不选默认候选。
+    func cleanableReviewParent(_ entry: DiskReport.Entry, report: DiskReport) -> URL? {
+        guard canActOnReport, showsCleanableReview(entry),
+              Self.safeDirectChildURL(path: entry.path, report: report) != nil,
+              let resolved = report.verifiedDirectoryURL(for: entry.path) else { return nil }
+        let parent = resolved.deletingLastPathComponent()
+        guard CandidateScan.projectMarkerExists(
+            forDirectoryNamed: resolved.lastPathComponent, at: parent
+        ) else { return nil }
+        return parent
+    }
+
+    private func reviewCleanable(_ entry: DiskReport.Entry, report: DiskReport) {
+        guard let parent = cleanableReviewParent(entry, report: report) else { return }
+        onReviewCleanable(parent)
     }
 }

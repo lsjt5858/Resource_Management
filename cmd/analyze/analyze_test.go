@@ -4606,6 +4606,9 @@ func TestUnavailableEntryCannotBeSelectedForDeletion(t *testing.T) {
 	root := t.TempDir()
 	locked := filepath.Join(root, "locked")
 	readable := filepath.Join(root, "readable")
+	if err := os.WriteFile(readable, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m := model{path: root, width: 100, height: 24, entries: []dirEntry{
 		{Name: "locked", Path: locked, IsDir: true, State: scanUnavailable},
 		{Name: "readable", Path: readable, Size: 4096},
@@ -5206,8 +5209,13 @@ func TestDirectoryRefreshCancelsEarlierOverviewRequest(t *testing.T) {
 	if _, ok := m.overviewSizeCache[root]; ok {
 		t.Fatal("old message restored the refreshed size")
 	}
-	if _, err := loadStoredOverviewSize(root); err == nil {
-		t.Fatal("old snapshot survived refresh")
+	// The finished snapshot predates R and must remain on disk until the new
+	// result is known. A canceled producer must not replace it after R.
+	if err := oldPublication.commit(func() error { return storeOverviewSize(root, old.Size+1) }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("old request was allowed to publish after refresh: %v", err)
+	}
+	if got, err := loadStoredOverviewSize(root); err != nil || got != old.Size {
+		t.Fatalf("persisted complete snapshot changed before the refresh result: %d, %v", got, err)
 	}
 	if m.overviewScanningSet[sibling] != otherPublication || otherPublication.ctx.Err() != nil {
 		t.Fatal("refresh canceled an unrelated request")

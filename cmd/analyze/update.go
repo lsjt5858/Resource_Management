@@ -280,11 +280,18 @@ func (m *model) applyScanFailure(err error) {
 	m.largeOffset = 0
 	m.multiSelected = make(map[string]bool)
 	m.largeMultiSelected = make(map[string]bool)
-	m.deleteConfirm = false
-	m.deleteTarget = nil
+	m.clearTrashConfirmation()
 	m.viewNeedsRefresh = false
 	m.scanTransient = isTransientFailure(err)
 	delete(m.cache, m.path)
+	if m.refreshBypass {
+		// Transient refresh failures keep the persisted good tree cache and
+		// overview snapshot; hard failures still invalidate them as before.
+		if !refreshFailureKeepsPersistedCache(err) {
+			invalidateCacheTree(m.path)
+		}
+		m.refreshBypass = false
+	}
 	m.scanState = scanUnavailable
 }
 
@@ -299,6 +306,7 @@ func (m *model) finishLiveScan(result scanResult) {
 	m.liveEntryIndex = nil
 	m.liveEntriesDirty = false
 	m.autoSortLiveEntries = false
+	m.refreshBypass = false
 
 	filteredEntries := filterNonEmptyEntries(result.Entries)
 	result.Entries = filteredEntries
@@ -439,6 +447,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// m.path is an ancestor of every removed path, so this also
 				// covers the current view.
 				m.cancelLiveScan()
+				m.refreshBypass = false
 				m.cancelOverviewScans(removedPaths)
 				m.cancelBackgroundCacheWrites(removedPaths)
 				invalidateCacheAncestry(removedPaths)
@@ -519,12 +528,14 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.id == 0 || msg.id != m.liveScanID || msg.path != m.path {
 			return m, nil
 		}
-		m.cancelLiveScan()
-		m.scanning = false
 		if msg.err != nil {
 			m.applyScanFailure(msg.err)
+			m.cancelLiveScan()
+			m.scanning = false
 			return m, nil
 		}
+		m.cancelLiveScan()
+		m.scanning = false
 		m.scanErr = ""
 		filteredEntries := filterNonEmptyEntries(msg.result.Entries)
 		result := msg.result
@@ -583,9 +594,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
+			m.applyScanFailure(msg.err)
 			m.cancelLiveScan()
 			m.scanning = false
-			m.applyScanFailure(msg.err)
 			return m, nil
 		}
 		m.scanErr = ""
@@ -643,6 +654,14 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		delete(m.overviewScanningSet, msg.Path)
 
+		if msg.Err != nil && m.refreshBypass {
+			// Transient overview refresh failures keep the snapshot; hard
+			// failures invalidate that row's persisted entry and snapshot.
+			if !refreshFailureKeepsPersistedCache(msg.Err) {
+				invalidateCache(msg.Path)
+			}
+		}
+
 		if msg.Err == nil {
 			if isOldDownloadsOverviewPath(msg.Path) {
 				if m.oldDownloadsSize == nil {
@@ -672,6 +691,13 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.totalSize = sumKnownEntrySizes(m.entries)
 			m.scanState = entryScanState(m.entries)
 			m.ensureVisibleOverviewSelection()
+
+			// Clear the refresh flag only after this row's new size/state is
+			// applied: keep it set while earlier rows are still pending (-1),
+			// so a later hard failure still invalidates that row's snapshot.
+			if m.refreshBypass && len(m.overviewScanningSet) == 0 && !hasPendingOverviewEntries(m.entries) {
+				m.refreshBypass = false
+			}
 
 			if msg.Err != nil {
 				label := "Size unavailable"
@@ -742,61 +768,41 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.deleteConfirm {
 		switch msg.String() {
 		case "enter":
-			m.deleteConfirm = false
-			m.deleting = true
-			var deleteCount int64
-			m.deleteCount = &deleteCount
-
-			// Collect paths (safer than indices), restricted to visible rows.
-			var pathsToDelete []string
-			if m.showLargeFiles {
-				if len(m.largeMultiSelected) > 0 {
-					for _, file := range m.largeFiles {
-						if m.largeMultiSelected[file.Path] {
-							pathsToDelete = append(pathsToDelete, file.Path)
-						}
-					}
-				} else if m.deleteTarget != nil {
-					pathsToDelete = append(pathsToDelete, m.deleteTarget.Path)
-				}
-			} else {
-				if len(m.multiSelected) > 0 {
-					for _, entry := range m.entries {
-						if m.multiSelected[entry.Path] && entry.State != scanUnavailable {
-							pathsToDelete = append(pathsToDelete, entry.Path)
-						}
-					}
-				} else if m.deleteTarget != nil {
-					pathsToDelete = append(pathsToDelete, m.deleteTarget.Path)
-				}
-			}
-
-			m.deleteTarget = nil
+			pathsToDelete := m.visibleTrashPaths()
+			identities, routes := m.deleteIdentities, m.trashRoutes
+			m.clearTrashConfirmation()
 			m.deleteNotice = ""
-			if len(pathsToDelete) == 0 {
-				m.deleting = false
+			if !verifyTrashConfirmation(pathsToDelete, identities) {
+				m.multiSelected = make(map[string]bool)
+				m.largeMultiSelected = make(map[string]bool)
 				m.status = "Nothing to move to Trash"
 				return m, nil
 			}
 
+			m.deleting = true
+			var deleteCount int64
+			m.deleteCount = &deleteCount
+			move := func(path string) error {
+				expected := identities[path]
+				return runTrashRoutes(path, func() error { return expected.verify(path) }, routes)
+			}
 			audit := newDeleteAudit(m.selectedPathSizes(pathsToDelete))
 			if len(pathsToDelete) == 1 {
 				targetPath := pathsToDelete[0]
 				m.status = fmt.Sprintf("Moving %s to Trash...", filepath.Base(targetPath))
-				cmd := tea.Batch(deletePathCmd(targetPath, m.deleteCount, audit), m.startTick())
+				cmd := tea.Batch(deletePathCmd(targetPath, m.deleteCount, audit, move), m.startTick())
 				return m, cmd
 			}
 
 			m.status = fmt.Sprintf("Moving %d items to Trash...", len(pathsToDelete))
-			cmd := tea.Batch(deleteMultiplePathsCmd(pathsToDelete, m.deleteCount, audit), m.startTick())
+			cmd := tea.Batch(deleteMultiplePathsCmd(pathsToDelete, m.deleteCount, audit, move), m.startTick())
 			return m, cmd
 		case "esc", "q":
 			// Cancelling the confirm dialog also drops the pending selection, so a
 			// dismissed confirm cannot leave rows armed for the next accidental
 			// Delete/Open/Reveal.
 			m.status = "Cancelled"
-			m.deleteConfirm = false
-			m.deleteTarget = nil
+			m.clearTrashConfirmation()
 			m.multiSelected = make(map[string]bool)
 			m.largeMultiSelected = make(map[string]bool)
 			return m, nil
@@ -903,15 +909,15 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.inOverviewMode() {
 			m.cancelOverviewScans(nil)
 			m.cancelBackgroundCacheWrites(nil)
-			// Explicitly invalidate cache for all overview entries to force re-scan
-			for _, entry := range m.entries {
-				invalidateCache(entry.Path)
-			}
+			// Persisted overview snapshots are not dropped up front: transient
+			// refresh failures keep them; hard failures invalidate per row in
+			// the overviewSizeMsg handler.
+			m.refreshBypass = true
 
 			m.overviewSizeCache = make(map[string]int64)
 			m.oldDownloadsSize = nil
 			m.overviewScanningSet = make(map[string]*scanPublication)
-			m.hydrateOverviewEntries() // Reset sizes to pending
+			m.hydrateOverviewEntriesFromPersisted(false) // R refresh: do not paint old persisted sizes
 			m.selected = 0
 			m.offset = 0
 
@@ -929,7 +935,9 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		m.cancelOverviewScans([]string{m.path})
 		m.cancelBackgroundCacheWrites([]string{m.path})
-		invalidateCacheTree(m.path)
+		// Do not drop the persisted tree up front: a transient refresh failure
+		// keeps the good cache; hard failures invalidate it in applyScanFailure.
+		m.refreshBypass = true
 		delete(m.cache, m.path)
 		for path := range m.oldDownloadsSize {
 			if pathTouchesRemoved(path, []string{m.path}) {
@@ -1175,8 +1183,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.deleteConfirm = true
 					m.deleteTarget = target
 				} else {
-					m.deleteConfirm = false
-					m.deleteTarget = nil
+					m.clearTrashConfirmation()
 					m.status = scanSummary(m.totalSize, m.scanState)
 				}
 			} else if len(m.largeFiles) > 0 && m.largeSelected >= 0 && m.largeSelected < len(m.largeFiles) {
@@ -1209,8 +1216,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.deleteConfirm = true
 					m.deleteTarget = target
 				} else {
-					m.deleteConfirm = false
-					m.deleteTarget = nil
+					m.clearTrashConfirmation()
 					m.status = scanSummary(m.totalSize, m.scanState)
 				}
 			} else if len(m.entries) > 0 && m.selected >= 0 && m.selected < len(m.entries) {
@@ -1222,6 +1228,9 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.deleteConfirm = true
 				m.deleteTarget = &selected
 			}
+		}
+		if m.deleteConfirm {
+			m.captureTrashConfirmation()
 		}
 	}
 	return m, nil
@@ -1317,10 +1326,10 @@ func (m model) updateEntryFilterInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) goBack() (tea.Model, tea.Cmd) {
 	m.cancelLiveScan()
+	m.refreshBypass = false
 	m.multiSelected = make(map[string]bool)
 	m.largeMultiSelected = make(map[string]bool)
-	m.deleteConfirm = false
-	m.deleteTarget = nil
+	m.clearTrashConfirmation()
 	if len(m.history) == 0 {
 		if !m.inOverviewMode() {
 			return m, m.switchToOverviewMode()
@@ -1401,6 +1410,7 @@ func (m model) goBack() (tea.Model, tea.Cmd) {
 
 func (m *model) switchToOverviewMode() tea.Cmd {
 	m.cancelLiveScan()
+	m.refreshBypass = false
 	m.isOverview = true
 	m.path = "/"
 	m.scanning = false
@@ -1415,8 +1425,7 @@ func (m *model) switchToOverviewMode() tea.Cmd {
 	m.largeOffset = 0
 	m.multiSelected = make(map[string]bool)
 	m.largeMultiSelected = make(map[string]bool)
-	m.deleteConfirm = false
-	m.deleteTarget = nil
+	m.clearTrashConfirmation()
 	m.scanErr = ""
 	m.selected = 0
 	m.offset = 0
@@ -1444,6 +1453,7 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
 	}
 	if selected.IsDir {
 		m.cancelLiveScan()
+		m.refreshBypass = false
 		// Drilling in commits and drops any active directory filter so the parent
 		// is snapshotted in full. Remap the selection onto the unfiltered list so
 		// the entry we enter stays highlighted when we navigate back.
@@ -1471,8 +1481,7 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
 		m.viewNeedsRefresh = false
 		m.multiSelected = make(map[string]bool)
 		m.largeMultiSelected = make(map[string]bool)
-		m.deleteConfirm = false
-		m.deleteTarget = nil
+		m.clearTrashConfirmation()
 
 		atomic.StoreInt64(m.filesScanned, 0)
 		atomic.StoreInt64(m.dirsScanned, 0)
@@ -1575,6 +1584,7 @@ func (m *model) stopMeasurementsForExit() {
 		m.simulatorCancel()
 	}
 	m.cancelLiveScan()
+	m.refreshBypass = false
 	m.cancelOverviewScans(nil)
 	m.cancelBackgroundCacheWrites(nil)
 	for deadline := time.Now().Add(duExitWait); (activeDu.Load() > 0 || activeSimulatorCommands.Load() > 0) && time.Now().Before(deadline); {

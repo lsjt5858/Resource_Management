@@ -182,9 +182,49 @@ import Testing
     }
 }
 
-@Suite struct DiskReadOnlyCommandModelTests {
+@Suite struct DiskReportEntryFlagTests {
 
-    @Test func plainAbsolutePathBuildsQuotedAnalyzeCommand() {
+    private func decodeReport(_ json: String) throws -> DiskReport {
+        try JSONDecoder().decode(DiskReport.self, from: Data(json.utf8))
+    }
+
+    @Test func entryFlagsDefaultFalseAndDecodeTrue() throws {
+        let report = try decodeReport("""
+        {"path":"/x","scan_status":"complete","total_size":1,"entries":[
+          {"name":"a","path":"/x/a","scan_status":"complete","size":1,"is_dir":true},
+          {"name":"b","path":"/x/b","scan_status":"complete","size":1,"is_dir":true,"cleanable":true,"insight":true}
+        ]}
+        """)
+        let entries = try #require(report.entries)
+        #expect(entries[0].cleanable == false)
+        #expect(entries[0].insight == false)
+        #expect(entries[1].cleanable == true)
+        #expect(entries[1].insight == true)
+    }
+
+    @Test func entryWrongTypeFlagsStayFalseAndRowKept() throws {
+        let report = try decodeReport("""
+        {"path":"/x","scan_status":"complete","total_size":1,"entries":[
+          {"name":"c","path":"/x/c","scan_status":"complete","size":1,"is_dir":true,"cleanable":"yes","insight":1}
+        ]}
+        """)
+        let entry = try #require(report.entries?.first)
+        #expect(entry.cleanable == false)
+        #expect(entry.insight == false)
+    }
+}
+
+@Suite struct ReadRequestOverviewTests {
+    @Test func overviewInvocationCarriesNoPathArgument() {
+        let invocation = ReadRequest.overview.invocation
+        #expect(invocation.file == "bin/analyze-go")
+        // 无参概览：不拼目录参数，避免把概览口径当作某条目录的精确遍历。
+        #expect(invocation.arguments == ["--json"])
+        #expect(invocation.seconds == 90)
+    }
+}
+
+@Suite struct DiskReadOnlyCommandModelTests {    @Test func plainAbsolutePathBuildsQuotedAnalyzeCommand() {
         #expect(DiskReadOnlyCommand.analyzeCommand(for: "/Users/me/Projects/App") == "mo analyze '/Users/me/Projects/App'")
     }
 

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -42,6 +43,11 @@ func TestDeletingCannotDispatchHiddenConfirmation(t *testing.T) {
 			m.entries = []dirEntry{
 				{Name: "first", Path: filepath.Join(m.path, "first"), Size: 1},
 				{Name: "second", Path: filepath.Join(m.path, "second"), Size: 2},
+			}
+			for _, entry := range m.entries {
+				if err := os.WriteFile(entry.Path, []byte("fixture"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, key := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyBackspace}, {Type: tea.KeyEnter}} {
 				next, cmd := m.Update(key)

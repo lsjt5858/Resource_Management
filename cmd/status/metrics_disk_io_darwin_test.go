@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"strings"
@@ -487,4 +488,58 @@ func TestDiskIOSampleNativeSmoke(t *testing.T) {
 			t.Fatalf("native disk I/O state = %v, want %v (diagnostic read: %v)", got.state, want, err)
 		}
 	}
+}
+
+// TestDiskIOSampleNativeOwnFileWorkload drives a paired interval with a file
+// owned by the test in the system temp dir (outside the repo, internal disk
+// only). It does not scan user content, touch an external volume, or attach a
+// peripheral. Positive read/write deltas are logged, not asserted: APFS cache
+// and driver attribution can leave one direction at zero over a short window.
+// Opt-in behind the same live gate as the native smoke test.
+func TestDiskIOSampleNativeOwnFileWorkload(t *testing.T) {
+	if os.Getenv("MOLE_TEST_LIVE_DISK_IO") != "1" {
+		t.Skip("set MOLE_TEST_LIVE_DISK_IO=1 to sample the local macOS storage drivers")
+	}
+	dir := t.TempDir()
+	if strings.HasPrefix(dir, "/Volumes/") {
+		t.Skip("fixture directory is on an external volume; external-disk evidence stays behind its own gate")
+	}
+
+	var c Collector
+	baseline := c.collectDiskIO(time.Now()).sample
+	if baseline.state != diskIOWarmup {
+		t.Fatalf("baseline state = %v, want warmup", baseline.state)
+	}
+
+	path := dir + "/mole-disk-fixture.bin"
+	chunk := make([]byte, 1<<20)
+	writer, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create fixture: %v", err)
+	}
+	for i := 0; i < 16; i++ {
+		if _, err := writer.Write(chunk); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+	}
+	if err := writer.Sync(); err != nil {
+		t.Fatalf("sync fixture: %v", err)
+	}
+	_ = writer.Close()
+	for pass := 0; pass < 2; pass++ {
+		reader, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("open fixture pass %d: %v", pass, err)
+		}
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			t.Fatalf("read fixture pass %d: %v", pass, err)
+		}
+		_ = reader.Close()
+	}
+
+	second := c.collectDiskIO(time.Now()).sample
+	if second.source != diskIOSourceIOKit || second.state != diskIOReady {
+		t.Fatalf("post-workload state = %+v, want ready IOKit sample", second)
+	}
+	t.Logf("own-file workload interval: read %.3f MiB/s, write %.3f MiB/s", second.readRate, second.writeRate)
 }

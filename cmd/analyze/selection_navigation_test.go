@@ -266,7 +266,16 @@ func TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget(t *testing.T)
 	t.Run("directory view prunes stale path and keeps visible selection", func(t *testing.T) {
 		m := treeFixture()
 		stalePath := "/tmp/other/secret.txt"
-		visiblePath := "/tmp/p/logs"
+		m.path = t.TempDir()
+		visiblePath := filepath.Join(m.path, "logs")
+		if err := os.Mkdir(visiblePath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range m.entries {
+			if m.entries[i].Name == "logs" {
+				m.entries[i].Path = visiblePath
+			}
+		}
 		m.multiSelected = map[string]bool{stalePath: true, visiblePath: true}
 
 		updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
@@ -305,7 +314,16 @@ func TestDeleteConfirmPrunesStaleSelectionAndRequiresVisibleTarget(t *testing.T)
 	t.Run("large files view prunes stale path and keeps visible selection", func(t *testing.T) {
 		m := topFilesFixture()
 		stalePath := "/tmp/other/stale.mp4"
-		visiblePath := "/tmp/p/beta.mp4"
+		m.path = t.TempDir()
+		visiblePath := filepath.Join(m.path, "beta.mp4")
+		if err := os.WriteFile(visiblePath, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i := range m.largeFiles {
+			if m.largeFiles[i].Name == "beta.mp4" {
+				m.largeFiles[i].Path = visiblePath
+			}
+		}
 		m.largeMultiSelected = map[string]bool{stalePath: true, visiblePath: true}
 
 		updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})

@@ -35,10 +35,12 @@ const trashTimeout = 30 * time.Second
 // Finder fallback.
 const trashBinary = "/usr/bin/trash"
 
-func deletePathCmd(path string, counter *int64, audit *deleteAudit) tea.Cmd {
+type trashMove func(string) error
+
+func deletePathCmd(path string, counter *int64, audit *deleteAudit, move trashMove) tea.Cmd {
 	return func() tea.Msg {
 		audit.begin()
-		count, err := trashPathWithProgress(path, counter)
+		count, err := trashPathWith(path, counter, move)
 		audit.record(path, err)
 		audit.end()
 		return deleteProgressMsg{
@@ -52,7 +54,11 @@ func deletePathCmd(path string, counter *int64, audit *deleteAudit) tea.Cmd {
 }
 
 // deleteMultiplePathsCmd moves paths to Trash and aggregates results.
-func deleteMultiplePathsCmd(paths []string, counter *int64, audit *deleteAudit) tea.Cmd {
+func deleteMultiplePathsCmd(paths []string, counter *int64, audit *deleteAudit, moves ...trashMove) tea.Cmd {
+	move := moveToTrash
+	if len(moves) != 0 {
+		move = moves[0]
+	}
 	return func() tea.Msg {
 		var totalCount int64
 		var errors []string
@@ -66,7 +72,7 @@ func deleteMultiplePathsCmd(paths []string, counter *int64, audit *deleteAudit) 
 		})
 
 		for _, path := range pathsToDelete {
-			count, err := trashPathWithProgress(path, counter)
+			count, err := trashPathWith(path, counter, move)
 			audit.record(path, err)
 			totalCount += count
 			if err != nil {
@@ -111,6 +117,10 @@ func (e *multiDeleteError) Error() string {
 
 // trashPathWithProgress moves one selected path to Trash and reports completion.
 func trashPathWithProgress(root string, counter *int64) (int64, error) {
+	return trashPathWith(root, counter, moveToTrash)
+}
+
+func trashPathWith(root string, counter *int64, move trashMove) (int64, error) {
 	// Verify path exists (use Lstat to handle broken symlinks).
 	_, err := os.Lstat(root)
 	if err != nil {
@@ -122,7 +132,7 @@ func trashPathWithProgress(root string, counter *int64) (int64, error) {
 	const count int64 = 1
 
 	// Move through a headless Trash route, with Finder as the last compatibility fallback.
-	if err := moveToTrash(root); err != nil {
+	if err := move(root); err != nil {
 		return 0, err
 	}
 	if counter != nil {
@@ -151,19 +161,37 @@ func moveToTrash(path string) error {
 		return err
 	}
 
-	if trashErr := moveToTrashViaBinary(absPath); trashErr == nil {
-		return nil
-	}
-	if filesystemErr := moveToTrashViaFilesystem(absPath); filesystemErr == nil {
-		return nil
-	}
+	return runTrashRoutes(absPath, nil, nil)
+}
 
-	return moveToTrashViaFinder(absPath)
+type trashRoute func(path string, verify func() error) error
+
+func runTrashRoutes(path string, verify func() error, routes []trashRoute) error {
+	if routes == nil {
+		routes = []trashRoute{trashViaBinary, trashViaFilesystem, trashViaFinder}
+	}
+	var routeErr error
+	for _, route := range routes {
+		if verify != nil {
+			if err := verify(); err != nil {
+				return err
+			}
+		}
+		routeErr = route(path, verify)
+		if routeErr == nil {
+			return nil
+		}
+	}
+	return routeErr
 }
 
 // moveToTrashViaBinary moves absPath to Trash using trash(8). Returns an error
 // when the binary is missing so callers fall back to Finder.
 func moveToTrashViaBinary(absPath string) error {
+	return trashViaBinary(absPath, nil)
+}
+
+func trashViaBinary(absPath string, verify func() error) error {
 	if _, err := os.Stat(trashBinary); err != nil {
 		return err
 	}
@@ -172,6 +200,11 @@ func moveToTrashViaBinary(absPath string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, trashBinary, absPath)
+	if verify != nil {
+		if err := verify(); err != nil {
+			return err
+		}
+	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -187,6 +220,10 @@ func moveToTrashViaBinary(absPath string) error {
 // trash(8). It uses renameatx_np(RENAME_EXCL), so a concurrent name collision
 // can never overwrite an existing Trash item.
 func moveToTrashViaFilesystem(absPath string) error {
+	return trashViaFilesystem(absPath, nil)
+}
+
+func trashViaFilesystem(absPath string, verify func() error) error {
 	trashDir, err := trashDirectoryForPath(absPath)
 	if err != nil {
 		return err
@@ -204,6 +241,11 @@ func moveToTrashViaFilesystem(absPath string) error {
 			name = fmt.Sprintf("%s.%d.%d.%d", base, stamp, os.Getpid(), attempt)
 		}
 		dest := filepath.Join(trashDir, name)
+		if verify != nil {
+			if err := verify(); err != nil {
+				return err
+			}
+		}
 		err = unix.RenameatxNp(unix.AT_FDCWD, absPath, unix.AT_FDCWD, dest, unix.RENAME_EXCL)
 		if err == nil {
 			return nil
@@ -284,7 +326,7 @@ func ensureOwnedTrashDirectory(path string, create bool) error {
 }
 
 // moveToTrashViaFinder remains as a last fallback for unusual volume layouts.
-func moveToTrashViaFinder(absPath string) error {
+func trashViaFinder(absPath string, verify func() error) error {
 	// Escape path for AppleScript (handle quotes and backslashes).
 	escapedPath := strings.ReplaceAll(absPath, "\\", "\\\\")
 	escapedPath = strings.ReplaceAll(escapedPath, "\"", "\\\"")
@@ -295,6 +337,11 @@ func moveToTrashViaFinder(absPath string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "osascript", "-e", script)
+	if verify != nil {
+		if err := verify(); err != nil {
+			return err
+		}
+	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {

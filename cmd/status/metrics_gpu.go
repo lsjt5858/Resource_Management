@@ -40,9 +40,28 @@ func (c *Collector) collectGPU(now time.Time) ([]GPUStatus, error) {
 			usage := c.getMacGPUUsage(now)
 			result := make([]GPUStatus, len(c.cachedGPU))
 			copy(result, c.cachedGPU)
-			// Apply usage to first GPU (Apple Silicon).
+			// Apply the root-only powermetrics residency to the first GPU, the
+			// original semantics: non-root leaves Usage at -1.
 			if len(result) > 0 {
 				result[0].Usage = usage
+			}
+			// Unprivileged IOAccelerator backfill. There is no trusted device
+			// identity tying a system_profiler row to an IORegistry dictionary,
+			// so an index pair is only safe when there is exactly one identified
+			// GPU and exactly one registry dictionary. Multi-card setups are
+			// left to the static info instead of guessing mappings or
+			// broadcasting one residency to every card. Renderer/Tiler stages
+			// are not summed into Device, and allocated memory is never
+			// promoted to VRAM total.
+			ioStats := readIOAcceleratorGPUStats()
+			if len(result) == 1 && len(ioStats) == 1 {
+				stats := ioStats[0]
+				if usage < 0 && stats.deviceUtilizationOK {
+					result[0].Usage = stats.deviceUtilizationPct
+				}
+				if stats.inUseMemoryOK {
+					result[0].MemoryUsed = float64(stats.inUseMemoryBytes) / 1024 / 1024
+				}
 			}
 			return result, nil
 		}
@@ -162,6 +181,118 @@ func (c *Collector) getMacGPUUsage(now time.Time) float64 {
 	c.cachedGPUUsage = usage
 	c.lastGPUUsageAt = now
 	return usage
+}
+
+// ioAcceleratorGPUStats is the unprivileged IOAccelerator evidence parsed
+// from ioreg. It is an internal reading pending schema/render approval: it is
+// not serialized into the GPU JSON contract yet. Renderer and Tiler
+// utilization are separate pipeline stages and must never be added to Device.
+type ioAcceleratorGPUStats struct {
+	deviceUtilizationPct   float64
+	deviceUtilizationOK    bool
+	rendererUtilizationPct float64
+	rendererUtilizationOK  bool
+	tilerUtilizationPct    float64
+	tilerUtilizationOK     bool
+	inUseMemoryBytes       uint64
+	inUseMemoryOK          bool
+	allocatedMemoryBytes   uint64
+	allocatedMemoryOK      bool
+}
+
+// readIOAcceleratorGPUStats reads the unprivileged IOAccelerator registry
+// statistics. A missing tool, error, or unparsable entry leaves the readings
+// unverified (OK flag false) rather than a zero fallback.
+func readIOAcceleratorGPUStats() []ioAcceleratorGPUStats {
+	if runtime.GOOS != "darwin" || !commandExists("ioreg") {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	out, err := runCmd(ctx, "ioreg", "-r", "-c", "IOAccelerator", "-l")
+	if err != nil {
+		return nil
+	}
+	return parseIOAcceleratorGPUStats(out)
+}
+
+var ioStatsNumberRe = regexp.MustCompile(`"([^"]+)"=([0-9]+(?:\.[0-9]+)?)`)
+
+// parseIOAcceleratorGPUStats extracts every PerformanceStatistics dictionary
+// from ioreg -r -c IOAccelerator -l output. A missing or non-numeric reading
+// stays its OK flag false; it is not coerced to 0.
+func parseIOAcceleratorGPUStats(out string) []ioAcceleratorGPUStats {
+	const marker = `"PerformanceStatistics" = {`
+	var stats []ioAcceleratorGPUStats
+	rest := out
+	for {
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			break
+		}
+		body, after := braceBodyAfter(rest[idx+len(marker):])
+		stats = append(stats, parseStatsDictionary(body))
+		rest = after
+	}
+	return stats
+}
+
+func braceBodyAfter(afterOpen string) (body, remainder string) {
+	depth := 1
+	for i := 0; i < len(afterOpen); i++ {
+		switch afterOpen[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return afterOpen[:i], afterOpen[i+1:]
+			}
+		}
+	}
+	return afterOpen, ""
+}
+
+func parseStatsDictionary(body string) ioAcceleratorGPUStats {
+	var stats ioAcceleratorGPUStats
+	for _, match := range ioStatsNumberRe.FindAllStringSubmatch(body, -1) {
+		key, raw := match[1], match[2]
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "Device Utilization %":
+			stats.deviceUtilizationPct, stats.deviceUtilizationOK = clampedPct(value)
+		case "Renderer Utilization %":
+			stats.rendererUtilizationPct, stats.rendererUtilizationOK = clampedPct(value)
+		case "Tiler Utilization %":
+			stats.tilerUtilizationPct, stats.tilerUtilizationOK = clampedPct(value)
+		case "In use system memory":
+			stats.inUseMemoryBytes, stats.inUseMemoryOK = uint64Reading(match[2])
+		case "Alloc system memory":
+			stats.allocatedMemoryBytes, stats.allocatedMemoryOK = uint64Reading(match[2])
+		}
+	}
+	return stats
+}
+
+func clampedPct(value float64) (float64, bool) {
+	if value < 0 || value > 100 {
+		return 0, false
+	}
+	return value, true
+}
+
+// uint64Reading parses a whole non-negative integer token. Fractional bytes,
+// signed values, junk suffixes and uint64 overflow are rejected instead of
+// being truncated or wrapped through a float conversion.
+func uint64Reading(raw string) (uint64, bool) {
+	value, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
 }
 
 // getMacGPUUsage reads GPU active residency from powermetrics.

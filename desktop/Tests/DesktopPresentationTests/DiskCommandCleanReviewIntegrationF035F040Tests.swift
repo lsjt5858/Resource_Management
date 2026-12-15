@@ -82,4 +82,71 @@ import Testing
 
     #expect(!window.isVisible && !app.isActive)
 }
+
+/// F040 · 真实离屏 Dashboard：受控工具目录（node_modules + 正规锁文件）点按后
+/// 把项目父目录预选进既有审查页；不自动扫描、不默认勾选任何候选；不写通用板、
+/// 不打开 Finder、不运行清理。
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["MOLE_F036_BINARY_ROOT"] != nil, "Requires the isolated analyze backend")) func mountedDiskDashboardPreselectsCleanableParentWithoutDefaultSelection() async throws {
+    let app = NSApplication.shared
+    _ = app.setActivationPolicy(.prohibited)
+    let fm = FileManager.default
+
+    let proj = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("b040-proj-\(UUID().uuidString)")
+    let node = proj.appendingPathComponent("node_modules")
+    try fm.createDirectory(at: node, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: proj.appendingPathComponent("package.json"))
+    try Data("{}".utf8).write(to: proj.appendingPathComponent("package-lock.json"))
+    defer { try? fm.removeItem(at: proj) }
+
+    let defaults = try #require(UserDefaults(suiteName: "b040.dashboard.\(UUID())"))
+    let preferences = CandidateExclusionPreferences(defaults: defaults)
+    let cli = ReadOnlyCLI(root: URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MOLE_F036_BINARY_ROOT"])))
+
+    var dashboard = Dashboard(exclusionPreferences: preferences, initialPage: .disk)
+    dashboard.readOnlyCLIOverride = cli
+
+    var mountedPage: DashboardDiskPage?
+    var choose: ((URL) -> Void)?
+    var cleanPage: CleanDashboardPage?
+    dashboard.observeDisk = { page, finish in mountedPage = page; choose = finish }
+    dashboard.observeClean = { page, _ in cleanPage = page }
+
+    let frame = CGRect(x: 0, y: 0, width: 900, height: 1100)
+    let host = NSHostingView(rootView: dashboard.frame(width: frame.width, height: frame.height))
+    let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+
+    func until(_ step: String, _ ready: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(30)
+        while !ready() {
+            host.layoutSubtreeIfNeeded()
+            guard ContinuousClock.now < limit else {
+                Issue.record("\(step); page=\(mountedPage != nil) busy=\(String(describing: mountedPage?.busy)) report=\(mountedPage?.report != nil) clean=\(cleanPage != nil)")
+                throw CocoaError(.coderValueNotFound)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    try await until("picker callback") { choose != nil }
+    let finishPick: (URL) -> Void = try #require(choose)
+    finishPick(proj)
+    try await until("scan result") { mountedPage?.report != nil && mountedPage?.busy == false }
+
+    let page = try #require(mountedPage)
+    let report = try #require(page.report)
+    let entry = try #require(report.entries?.first(where: { $0.is_dir && $0.path == node.path }))
+    #expect(entry.cleanable == true)
+
+    let generalChangeBefore = NSPasteboard.general.changeCount
+    page.reviewCleanableAction(entry, report: report)()
+    try await until("clean review page") { cleanPage != nil }
+
+    // 项目父目录被预选；未触发候选扫描，也没有默认勾选。
+    #expect(cleanPage?.candidateRoot?.path == proj.path)
+    #expect(cleanPage?.candidates == nil)
+    #expect(NSPasteboard.general.changeCount == generalChangeBefore)
+    #expect(!window.isVisible && !app.isActive)
+}
 #endif
