@@ -252,7 +252,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			ModTime:    modTime,
 		})
 		if !shouldSkipFileForLargeTracking(fullPath) && size >= largeFileWarmupMinSize {
-			largeFiles = append(largeFiles, fileEntry{Name: child.Name(), Path: fullPath, Size: size})
+			largeFiles = append(largeFiles, fileEntry{Name: child.Name(), Path: fullPath, Size: size, LastAccess: lastAccess, ModTime: modTime})
 		}
 	}
 

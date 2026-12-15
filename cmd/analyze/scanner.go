@@ -625,7 +625,7 @@ scanChildren:
 		if !shouldSkipFileForLargeTracking(fullPath) {
 			minSize := atomic.LoadInt64(&largeFileMinSize)
 			if size >= minSize {
-				trySend(ctx, largeFileChan, fileEntry{Name: child.Name(), Path: fullPath, Size: size}, scanSendTimeout)
+				trySend(ctx, largeFileChan, fileEntry{Name: child.Name(), Path: fullPath, Size: size, LastAccess: lastAccess, ModTime: modTime}, scanSendTimeout)
 			}
 		}
 	}
@@ -964,9 +964,11 @@ func findLargeFilesWithSpotlight(ctx context.Context, root string, minSize int64
 		// Actual disk usage for sparse/cloud files.
 		actualSize := getActualFileSize(line, info)
 		candidate := fileEntry{
-			Name: filepath.Base(line),
-			Path: line,
-			Size: actualSize,
+			Name:       filepath.Base(line),
+			Path:       line,
+			Size:       actualSize,
+			LastAccess: getLastAccessTimeFromInfo(info),
+			ModTime:    info.ModTime(),
 		}
 
 		if h.Len() < maxLargeFiles {

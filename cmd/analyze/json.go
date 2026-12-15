@@ -39,9 +39,11 @@ type jsonEntry struct {
 }
 
 type jsonFileEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Size int64  `json:"size"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	LastAccess string `json:"last_access,omitempty"`
+	ModifiedAt string `json:"modified_at,omitempty"`
 }
 
 // jsonErrorOutput is the JSONL line for a target that could not be scanned in
@@ -296,7 +298,14 @@ func jsonEntriesFromDirEntries(entries []dirEntry, isOverview bool, insightPaths
 func jsonFileEntriesFromFileEntries(files []fileEntry) []jsonFileEntry {
 	output := make([]jsonFileEntry, 0, len(files))
 	for _, f := range files {
-		output = append(output, jsonFileEntry(f))
+		item := jsonFileEntry{Name: f.Name, Path: f.Path, Size: f.Size}
+		if !f.LastAccess.IsZero() {
+			item.LastAccess = f.LastAccess.UTC().Format(time.RFC3339)
+		}
+		if !f.ModTime.IsZero() {
+			item.ModifiedAt = f.ModTime.UTC().Format(time.RFC3339)
+		}
+		output = append(output, item)
 	}
 	return output
 }

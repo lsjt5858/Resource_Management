@@ -450,3 +450,160 @@ func TestWriteJSONResultsSinglePathFailureWritesNothing(t *testing.T) {
 		t.Errorf("stdout = %q, want empty for a failed single target", buf.String())
 	}
 }
+
+// Large-file metadata mirrors entries: last_access and modified_at stay distinct,
+// and zero times omit both fields instead of emitting the Unix epoch.
+func TestJSONFileEntriesCarryAccessAndModifiedAt(t *testing.T) {
+	mod := time.Date(2024, 3, 4, 5, 6, 7, 0, time.UTC)
+	access := mod.Add(-time.Hour)
+
+	files := jsonFileEntriesFromFileEntries([]fileEntry{
+		{Name: "old.bin", Path: "/tmp/old.bin", Size: 42, LastAccess: access, ModTime: mod},
+		{Name: "plain.bin", Path: "/tmp/plain.bin", Size: 16},
+	})
+
+	if files[0].ModifiedAt == "" || files[0].LastAccess == "" {
+		t.Fatal("expected last_access and modified_at to be populated")
+	}
+	parsedMod, err := time.Parse(time.RFC3339, files[0].ModifiedAt)
+	if err != nil {
+		t.Fatalf("modified_at %q is not RFC3339: %v", files[0].ModifiedAt, err)
+	}
+	if !parsedMod.Equal(mod) {
+		t.Fatalf("modtime %v, want %v", parsedMod, mod)
+	}
+	if files[0].LastAccess == files[0].ModifiedAt {
+		t.Fatal("modified_at must stay distinct from last_access (access time)")
+	}
+
+	raw, err := json.Marshal(files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"last_access", "modified_at"} {
+		if strings.Contains(string(raw), omitted) {
+			t.Fatalf("zero times must omit %s, raw=%s", omitted, raw)
+		}
+	}
+}
+
+// A real isolated scan records the large file's recorded access and modification
+// times on the large_files row; the times round-trip as RFC3339.
+func TestPerformScanJSONLargeFilesRecordAccessAndModTime(t *testing.T) {
+	root := t.TempDir()
+	oldMod := time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)
+	// Distinct timestamps that stayed stable in the isolated fixture let us
+	// check that the scanner records each field independently.
+	oldAccess := oldMod.Add(time.Hour)
+
+	hugeFile := filepath.Join(root, "huge.bin")
+	if err := os.WriteFile(hugeFile, make([]byte, 2<<20), 0o644); err != nil {
+		t.Fatalf("write huge file: %v", err)
+	}
+	if err := os.Chtimes(hugeFile, oldAccess, oldMod); err != nil {
+		t.Fatalf("utimes: %v", err)
+	}
+
+	result := performScanForJSON(root, false)
+	var found *jsonFileEntry
+	for i := range result.LargeFiles {
+		if result.LargeFiles[i].Path == hugeFile {
+			found = &result.LargeFiles[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected huge.bin in large_files, got %#v", result.LargeFiles)
+	}
+
+	if found.ModifiedAt == "" || found.LastAccess == "" {
+		t.Fatalf("large file must carry recorded times, got %+v", found)
+	}
+	gotMod, err := time.Parse(time.RFC3339, found.ModifiedAt)
+	if err != nil {
+		t.Fatalf("modified_at %q is not RFC3339: %v", found.ModifiedAt, err)
+	}
+	gotAccess, err := time.Parse(time.RFC3339, found.LastAccess)
+	if err != nil {
+		t.Fatalf("last_access %q is not RFC3339: %v", found.LastAccess, err)
+	}
+	if !gotMod.Equal(oldMod) {
+		t.Fatalf("modtime %v, want %v", gotMod, oldMod)
+	}
+	if !gotAccess.Equal(oldAccess) {
+		t.Fatalf("access %v, want %v", gotAccess, oldAccess)
+	}
+}
+
+// Real APFS fixture: an old file whose recorded access and modification are
+// both more than 365 days old, and a recent file recorded within the last day.
+// For this controlled pair, write equal timestamps and assert the recorded
+// fixture values (not an ordering rule between filesystem timestamps).
+// The stale/recent classification itself lives in the Swift age evaluator.
+func TestPerformScanLargeFilesRecordRealStaleAndRecentTimes(t *testing.T) {
+	root := t.TempDir()
+	reference := time.Now()
+	stale := reference.Add(-400 * 24 * time.Hour)
+	recent := reference.Add(-24 * time.Hour)
+
+	writeFixture := func(name string, at, mt time.Time) {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, make([]byte, 2<<20), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if err := os.Chtimes(p, at, mt); err != nil {
+			t.Fatalf("utimes %s: %v", name, err)
+		}
+	}
+	writeFixture("old-archive.bin", stale, stale)
+	writeFixture("recent-build.bin", recent, recent)
+	if err := os.WriteFile(filepath.Join(root, "small.txt"), make([]byte, 1024), 0o644); err != nil {
+		t.Fatalf("write small.txt: %v", err)
+	}
+
+	result := performScanForJSON(root, false)
+	byPath := make(map[string]jsonFileEntry, len(result.LargeFiles))
+	for i := range result.LargeFiles {
+		byPath[result.LargeFiles[i].Path] = result.LargeFiles[i]
+	}
+
+	parseRow := func(name string) (access, modified time.Time, ok bool) {
+		row, hit := byPath[filepath.Join(root, name)]
+		if !hit {
+			t.Errorf("expected %s in large_files, got %+v", name, result.LargeFiles)
+			return time.Time{}, time.Time{}, false
+		}
+		if row.LastAccess == "" || row.ModifiedAt == "" {
+			t.Errorf("%s must carry recorded times, got %+v", name, row)
+			return time.Time{}, time.Time{}, false
+		}
+		a, errA := time.Parse(time.RFC3339, row.LastAccess)
+		m, errM := time.Parse(time.RFC3339, row.ModifiedAt)
+		if errA != nil || errM != nil {
+			t.Errorf("%s times not RFC3339: access=%q mod=%q", name, row.LastAccess, row.ModifiedAt)
+			return time.Time{}, time.Time{}, false
+		}
+		return a, m, true
+	}
+
+	cutoff := reference.Add(-365 * 24 * time.Hour)
+	oldAccess, oldMod, oldOK := parseRow("old-archive.bin")
+	recentAccess, recentMod, recentOK := parseRow("recent-build.bin")
+	if oldOK {
+		if !oldAccess.Before(cutoff) || !oldMod.Before(cutoff) {
+			t.Errorf("old file newest record %v/%v must predate 365-day cutoff %v", oldAccess, oldMod, cutoff)
+		}
+		if !oldAccess.Equal(stale.Truncate(time.Second)) || !oldMod.Equal(stale.Truncate(time.Second)) {
+			t.Errorf("old fixture changed: access %v, modified %v, want %v at JSON precision", oldAccess, oldMod, stale)
+		}
+	}
+	if recentOK && (recentAccess.Before(cutoff) || recentMod.Before(cutoff)) {
+		t.Errorf("recent file record %v/%v must be within 365 days of %v", recentAccess, recentMod, reference)
+	}
+
+	for _, row := range result.LargeFiles {
+		if row.Size < 1<<20 {
+			t.Errorf("small file leaked into large_files: %+v", row)
+		}
+	}
+}

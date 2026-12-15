@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/gob"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,5 +97,48 @@ func TestScanCacheFromTheFutureIsNotServed(t *testing.T) {
 	}
 	if _, err := loadCacheFromDisk(target); err == nil {
 		t.Fatalf("a scan stamped in the future must not count as current")
+	}
+}
+
+// Large-file times ride the directory cache; the gob round trip must preserve
+// them. A legacy cache written before these fields existed decodes them as zero
+// (omitted on JSON output), which stays backward compatible.
+func TestCacheGobRoundTripPreservesLargeFileTimes(t *testing.T) {
+	mod := time.Date(2023, 5, 6, 7, 8, 9, 0, time.UTC)
+	access := mod.Add(-time.Hour)
+	entry := cacheEntry{
+		State:        scanComplete,
+		LargeFiles:   []fileEntry{{Name: "old.bin", Path: "/tmp/old.bin", Size: 42, LastAccess: access, ModTime: mod}},
+		ModTime:      time.Now(),
+		ScanTime:     time.Now(),
+		SchemaVersion: cacheSchemaVersion,
+	}
+
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(entry); err != nil {
+		t.Fatalf("encode cache: %v", err)
+	}
+	var decoded cacheEntry
+	if err := gob.NewDecoder(&buf).Decode(&decoded); err != nil {
+		t.Fatalf("decode cache: %v", err)
+	}
+	if len(decoded.LargeFiles) != 1 {
+		t.Fatalf("large files = %d, want 1", len(decoded.LargeFiles))
+	}
+	got := decoded.LargeFiles[0]
+	if !got.ModTime.Equal(mod) || !got.LastAccess.Equal(access) {
+		t.Fatalf("round-trip times: mod=%v access=%v, want mod=%v access=%v", got.ModTime, got.LastAccess, mod, access)
+	}
+
+	// Legacy rows without recorded times stay zero; JSON omits the fields.
+	legacy := fileEntry{Name: "plain.bin", Path: "/tmp/plain.bin", Size: 16}
+	raw, err := json.Marshal(jsonFileEntriesFromFileEntries([]fileEntry{legacy}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"last_access", "modified_at"} {
+		if strings.Contains(string(raw), omitted) {
+			t.Fatalf("legacy zero-time row must omit %s, raw=%s", omitted, raw)
+		}
 	}
 }

@@ -78,6 +78,8 @@ struct Dashboard: View {
     var observeAuxiliary: ((AuxiliaryPage) -> Void)? = nil
     var readOnlyCLIOverride: ReadOnlyCLI? = nil
     var observeExclusions: ((CandidateExclusionsView) -> Void)? = nil
+    /// 离屏注入的命令发送边界；缺省走生产通用粘贴板发送方。
+    var commandSenderOverride: (any DiskCommandSending)? = nil
 #endif
     @ObservedObject var exclusionPreferences: CandidateExclusionPreferences
     private let statusNotifications: StatusNotificationCoordinatorF070?
@@ -111,6 +113,7 @@ struct Dashboard: View {
     @State private var appsPartialRows: Int = 0
     @State private var appsFailed: Bool = false
     @State private var directory: URL?
+    @State private var diskRoot: URL?
     @State private var showingPicker = false
     @State private var search = ""
     @State private var source = "全部来源"
@@ -350,7 +353,7 @@ struct Dashboard: View {
 
     private func applyPickedFolder(_ url: URL) {
         if visible == .clean { candidateRoot = url; refresh() }
-        else if visible == .disk { showLargeFiles = false; pick(url) }
+        else if visible == .disk { showLargeFiles = false; pickRoot(url) }
     }
 
     private var cleanPage: some View {
@@ -404,6 +407,14 @@ struct Dashboard: View {
         )
     }
 
+    private var diskCommandSender: (any DiskCommandSending)? {
+        guard !preview else { return nil }
+#if DEBUG
+        if let sender = commandSenderOverride { return sender }
+#endif
+        return DiskCommandPasteboardSender(pasteboard: .general)
+    }
+
     private var diskPage: some View {
         var page = DashboardDiskPage(
             preview: preview,
@@ -418,7 +429,10 @@ struct Dashboard: View {
             showLargeFiles: $showLargeFiles,
             previewShowDistribution: previewShowDistribution,
             previewShowTreemap: previewShowTreemap,
-            currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil }
+            currentReportRevision: { visible == .disk ? diskPresentation.reportRevision : nil },
+            rootDirectory: diskRoot,
+            onOpenCleanReview: { navigate(.clean) },
+            commandSender: diskCommandSender
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
             .withGrowth(diskPresentation.growth)
 #if DEBUG
@@ -473,6 +487,12 @@ struct Dashboard: View {
         issue = nil
         do { try exclusionPreferences.update(edit) }
         catch { issue = error.localizedDescription }
+    }
+
+    /// 新选目录：重置面包屑根边界。下钻与面包屑上溯走 `pick`，保留根边界。
+    private func pickRoot(_ url: URL) {
+        diskRoot = url.standardizedFileURL
+        pick(url)
     }
 
     private func pick(_ url: URL) {

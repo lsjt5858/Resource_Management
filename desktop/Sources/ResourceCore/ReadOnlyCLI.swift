@@ -12,9 +12,15 @@ public struct Snapshot: Decodable, Sendable {
         // Go's P/E keys count logical CPUs in perflevel0 and perflevel1.
         // They are a pair of totals and say nothing about the order of per_core.
         public let p_core_count, e_core_count: Int?
+        // Load averages over 1/5/15 minutes. Nil when the snapshot omits the field,
+        // carries a non-finite or negative value. An all-zero triple is kept as nil:
+        // Go leaves the zero value when both the native sampler and the uptime
+        // fallback fail, so 0/0/0 cannot be presented as a verified idle sample.
+        public let load1, load5, load15: Double?
 
         private enum CodingKeys: String, CodingKey {
             case usage, logical_cpu, per_core, per_core_estimated, core_count, p_core_count, e_core_count
+            case load1, load5, load15
         }
 
         public init(from decoder: any Decoder) throws {
@@ -23,6 +29,26 @@ public struct Snapshot: Decodable, Sendable {
             logical_cpu = try values.decodeIfPresent(Int.self, forKey: .logical_cpu)
             per_core = try values.decodeIfPresent([Double].self, forKey: .per_core)
             per_core_estimated = try? values.decodeIfPresent(Bool.self, forKey: .per_core_estimated)
+
+            func verifiedLoad(_ key: CodingKeys) -> Double? {
+                guard let load = try? values.decodeIfPresent(Double.self, forKey: key),
+                      load.isFinite, load >= 0 else { return nil }
+                return load
+            }
+            let rawLoad1 = verifiedLoad(.load1)
+            let rawLoad5 = verifiedLoad(.load5)
+            let rawLoad15 = verifiedLoad(.load15)
+            if rawLoad1 == 0 && rawLoad5 == 0 && rawLoad15 == 0 {
+                // Failed-probe placeholder is indistinguishable from a truly idle
+                // machine; do not claim idle from an all-zero triple.
+                load1 = nil
+                load5 = nil
+                load15 = nil
+            } else {
+                load1 = rawLoad1
+                load5 = rawLoad5
+                load15 = rawLoad15
+            }
 
             func positiveCount(_ key: CodingKeys) -> Int? {
                 guard let count = try? values.decode(Int.self, forKey: key), count > 0 else { return nil }
@@ -88,10 +114,64 @@ public struct Snapshot: Decodable, Sendable {
             app_estimate_bytes = verifiedBytes(.app_estimate_bytes)
         }
     }
-    public struct Disk: Decodable, Sendable { public let mount, device: String; public let used, total: UInt64; public let used_percent: Double? }
+    public struct Disk: Decodable, Sendable {
+        public let mount, device: String
+        public let used, total: UInt64
+        public let used_percent: Double?
+        /// Finder/APFS reclaimable purgeable bytes. Absent or 0 is unverified and
+        /// decoded as nil; a value larger than the remaining free space is a
+        /// contradictory measurement and is also rejected. The value is
+        /// informational only and is never added into used or free totals.
+        public let purgeable: UInt64?
+
+        private enum CodingKeys: String, CodingKey {
+            case mount, device, used, total, used_percent, purgeable
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            mount = try values.decode(String.self, forKey: .mount)
+            device = try values.decode(String.self, forKey: .device)
+            used = try values.decode(UInt64.self, forKey: .used)
+            total = try values.decode(UInt64.self, forKey: .total)
+            used_percent = try? values.decodeIfPresent(Double.self, forKey: .used_percent)
+            let reported: UInt64? = (try? values.decodeIfPresent(UInt64.self, forKey: .purgeable)).flatMap { $0 }
+            let free = total >= used ? total - used : 0
+            if let reported, reported > 0, reported <= free {
+                purgeable = reported
+            } else {
+                purgeable = nil
+            }
+        }
+    }
+
+    /// Aggregate disk read/write rates (MiB/s) from the top-level `disk_io` segment.
+    /// A rate of 0 carries no evidence: it can be a first sample without a baseline,
+    /// a counter reset, or a missing probe, so it is decoded as nil instead of "idle".
+    public struct DiskIO: Decodable, Sendable, Equatable {
+        public let readRateMBs: Double?
+        public let writeRateMBs: Double?
+
+        private enum CodingKeys: String, CodingKey {
+            case readRate = "read_rate", writeRate = "write_rate"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            readRateMBs = Self.positive(try? values.decodeIfPresent(Double.self, forKey: .readRate))
+            writeRateMBs = Self.positive(try? values.decodeIfPresent(Double.self, forKey: .writeRate))
+        }
+
+        private static func positive(_ optional: Double?) -> Double? {
+            guard let value = optional, value.isFinite, value > 0 else { return nil }
+            return value
+        }
+    }
+
     public let cpu: CPU?
     public let memory: Memory?
     public let disks: [Disk]?
+    public let diskIO: DiskIO?
     public let health_score: Double?
     public let health_score_msg: String?
     public let health_explanation: HealthExplanation?
@@ -104,7 +184,7 @@ public struct Snapshot: Decodable, Sendable {
 
     public var doctorPreview: String { DoctorPreview.text(for: self) }
 
-    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
+    private enum CodingKeys: String, CodingKey { case cpu, memory, disks, disk_io, health_score, health_score_msg, health_explanation, collected_at, bluetooth }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -113,6 +193,7 @@ public struct Snapshot: Decodable, Sendable {
         // Discard the disk section as a unit: skipping bad rows could conceal
         // a conflicting second root. Independent accessory alerts remain usable.
         disks = try? values.decodeIfPresent([Disk].self, forKey: .disks)
+        diskIO = try? values.decodeIfPresent(DiskIO.self, forKey: .disk_io)
         health_score = try values.decodeIfPresent(Double.self, forKey: .health_score)
         health_score_msg = try? values.decodeIfPresent(String.self, forKey: .health_score_msg)
         health_explanation = try? values.decodeIfPresent(HealthExplanation.self, forKey: .health_explanation)
@@ -161,6 +242,22 @@ public struct DiskReport: Decodable, Sendable {
         public var id: String { path }
         public let name, path: String
         public let size: Int64
+        public let last_access: String?
+        public let modified_at: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case name, path, size, last_access, modified_at
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            name = try fields.decode(String.self, forKey: .name)
+            path = try fields.decode(String.self, forKey: .path)
+            size = try fields.decode(Int64.self, forKey: .size)
+            // Optional metadata must not hide an otherwise valid large-file row.
+            last_access = try? fields.decodeIfPresent(String.self, forKey: .last_access)
+            modified_at = try? fields.decodeIfPresent(String.self, forKey: .modified_at)
+        }
     }
     public let path, scan_status: String
     public let total_size: Int64
@@ -197,6 +294,22 @@ public struct DiskReport: Decodable, Sendable {
         let prefix = directory.path == "/" ? "/" : directory.path + "/"
         guard resolved.path.hasPrefix(prefix), resolved.path != directory.path,
               FileManager.default.fileExists(atPath: resolved.path) else { return nil }
+        return resolved
+    }
+
+    /// 复核一个可作为只读命令目标的目录：必须是本次报告列出的目录条目，
+    /// 原始路径不是符号链接，解析后仍在扫描范围内且是磁盘上的目录。
+    /// 返回解析后的 URL；条目缺失、已被文件/符号链接换掉或越界时返回 nil。
+    public func verifiedDirectoryURL(for path: String) -> URL? {
+        guard entries?.contains(where: { $0.is_dir && $0.path == path }) == true else { return nil }
+        let original = URL(fileURLWithPath: path)
+        let linkValues = try? original.resourceValues(forKeys: [.isSymbolicLinkKey])
+        guard linkValues?.isSymbolicLink == false,
+              (try? URL(fileURLWithPath: self.path).resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return nil }
+        guard let resolved = revealURL(for: path) else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
         return resolved
     }
 }

@@ -2,7 +2,7 @@ import ResourceCore
 import SwiftUI
 
 /// Status dashboard (reference 06). Only supported snapshot evidence is rendered;
-/// GPU, host battery, live network rates and fan telemetry stay separate placeholders.
+/// GPU, live network rates and fan telemetry stay separate placeholders.
 struct StatusDashboardPage: View {
     let preview: Bool
     let busy: Bool
@@ -27,7 +27,7 @@ struct StatusDashboardPage: View {
                     cpuCard
                     PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
                     memoryCard
-                    PlaceholderStatusCard(title: "电池", note: "未采集电量、循环次数与功率")
+                    batteryCard
                     diskCard
                     PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
                     PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
@@ -137,10 +137,27 @@ struct StatusDashboardPage: View {
                         }
                         Text("已用 \(DashboardFormat.bytes(disk.used)) · \(DashboardFormat.percent(disk.used_percent))")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let purgeable = disk.purgeable {
+                            Text("可清除 \(DashboardFormat.bytes(purgeable))（已计入可用空间）")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             } else {
                 Text("未采集卷数据").font(.callout).foregroundStyle(.secondary)
+            }
+            // The aggregate rate row stands on its own evidence segment; it must
+            // render even when no volume row was collected.
+            DiskIORatesRow(diskIO: snapshot?.diskIO)
+        }
+    }
+
+    private var batteryCard: some View {
+        StatusCard(title: "电池", trailing: nil) {
+            if let evidence = snapshot?.batteryEvidence {
+                BatteryEvidenceContent(evidence: evidence)
+            } else {
+                Text("未取得电池读数").font(.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -246,6 +263,51 @@ private struct PlaceholderStatusCard: View {
     var body: some View {
         StatusCard(title: title, trailing: "未采集") {
             Text(note).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// F047 · 磁盘聚合读写速率展示判据。与网络汇总同一口径：线格式无法区分首样本、
+/// 计数器复位与真实空闲，速率为 0 或缺读数时一律显示「未知」，不表述为空闲。
+struct DiskIORates: Equatable {
+    let readText: String
+    let writeText: String
+    let hasReading: Bool
+
+    init(diskIO: Snapshot.DiskIO?) {
+        readText = Self.rateText(diskIO?.readRateMBs)
+        writeText = Self.rateText(diskIO?.writeRateMBs)
+        hasReading = diskIO?.readRateMBs != nil || diskIO?.writeRateMBs != nil
+    }
+
+    private static func rateText(_ mebibytesPerSecond: Double?) -> String {
+        guard let rate = mebibytesPerSecond, rate > 0 else { return "未知" }
+        let value: Double
+        let unit: String
+        if rate >= 1 {
+            (value, unit) = (rate, "MiB/s")
+        } else if rate >= 1.0 / 1024 {
+            (value, unit) = (rate * 1024, "KiB/s")
+        } else {
+            (value, unit) = (rate * 1_048_576, "B/s")
+        }
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2))
+        let number = value < 0.01 ? "<\(0.01.formatted(format))" : value.formatted(format)
+        return "\(number) \(unit)"
+    }
+}
+
+private struct DiskIORatesRow: View {
+    let diskIO: Snapshot.DiskIO?
+
+    private var rates: DiskIORates { .init(diskIO: diskIO) }
+
+    var body: some View {
+        if rates.hasReading {
+            Text("读取 \(rates.readText) · 写入 \(rates.writeText)")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("读写速率：未取得有效读数").font(.caption).foregroundStyle(.secondary)
         }
     }
 }

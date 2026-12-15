@@ -1,3 +1,4 @@
+import AppKit
 import ResourceCore
 import SwiftUI
 
@@ -15,10 +16,17 @@ struct DashboardDiskPage: View {
     let onStop: () -> Void
     let onPick: (URL) -> Void
     let onReveal: (String, DiskReport) -> Void
+    /// F035 · 本次所选根目录（面包屑边界）。 drilling 下钻时保留，新选目录才重置。
+    let rootDirectory: URL?
+    /// F040 · 跳转到既有清理审查页；nil 时不显示入口。
+    let onOpenCleanReview: (() -> Void)?
+    /// F040 · 命令发送边界注入；生产注入通用粘贴板发送方，测试注入自持粘贴板。
+    private let injectedCommandSender: (any DiskCommandSending)?
     private let renderedReportRevision: UUID?
     private let currentReportRevision: (() -> UUID?)?
 
     @Binding var showLargeFiles: Bool
+    @State private var commandFeedback: String?
     private var systemUsed: UInt64?
     private var unavailable = false
     private var cancelled = false
@@ -103,7 +111,10 @@ struct DashboardDiskPage: View {
          showLargeFiles: Binding<Bool>,
          previewShowDistribution: Bool = false,
          previewShowTreemap: Bool = false,
-         currentReportRevision: (() -> UUID?)? = nil) {
+         currentReportRevision: (() -> UUID?)? = nil,
+         rootDirectory: URL? = nil,
+         onOpenCleanReview: (() -> Void)? = nil,
+         commandSender: (any DiskCommandSending)? = nil) {
         self.preview = preview
         self.busy = busy
         self.report = report
@@ -113,6 +124,9 @@ struct DashboardDiskPage: View {
         self.onStop = onStop
         self.onPick = onPick
         self.onReveal = onReveal
+        self.rootDirectory = rootDirectory
+        self.onOpenCleanReview = onOpenCleanReview
+        self.injectedCommandSender = commandSender
         self.renderedReportRevision = currentReportRevision?()
         self.currentReportRevision = currentReportRevision
         self._showLargeFiles = showLargeFiles
@@ -178,13 +192,19 @@ struct DashboardDiskPage: View {
                 if preview { SampleBadge() }
                 Button("选择目录…", action: onChooseDirectory)
                     .disabled(preview)
+                if let onOpenCleanReview, !preview {
+                    Button("前往清理审查", action: onOpenCleanReview)
+                }
                 if !preview {
                     if busy { Button("取消读取", action: onStop) }
                     else { Button(unavailable ? "重试" : "刷新", action: onRefresh) }
                 }
             }
             capacityExplanation
-            HStack {
+            HStack(spacing: 8) {
+                if !preview {
+                    breadcrumb(report)
+                }
                 if !preview,
                    let directory,
                    directory.deletingLastPathComponent().path != directory.path {
@@ -196,6 +216,9 @@ struct DashboardDiskPage: View {
                     Text("未计入文件").foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let commandFeedback {
+                    Text(commandFeedback).font(.caption).foregroundStyle(.secondary)
+                }
             }
             .font(.callout)
 
@@ -254,6 +277,7 @@ struct DashboardDiskPage: View {
                         }
                     }
                     TableColumn("占用") { Text(DashboardFormat.scanDescription("complete", $0.size)).monospacedDigit() }.width(100)
+                    TableColumn("长期未用") { row in LargeFileAgeBadge(status: row.ageStatus()) }.width(140)
                     TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
                 }
                 .frame(maxHeight: .infinity)
@@ -290,7 +314,14 @@ struct DashboardDiskPage: View {
                         Text(DashboardFormat.scanDescription($0.scan_status, $0.size)).monospacedDigit()
                     }
                     .width(min: 120, ideal: 150)
-                    TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
+                    TableColumn("打开位置") { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            revealButton(row.path, report: report)
+                            if row.is_dir {
+                                commandButton(row.path, report: report)
+                            }
+                        }
+                    }.width(150)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -612,5 +643,68 @@ struct DashboardDiskPage: View {
         Button("在访达显示", action: revealAction(path, report: report))
             .buttonStyle(.link)
             .disabled(preview)
+    }
+
+    // MARK: - F035 · Breadcrumb
+
+    private func breadcrumb(_ report: DiskReport) -> some View {
+        let current = directory ?? URL(fileURLWithPath: report.path)
+        let segments = DiskBreadcrumb.segments(root: rootDirectory, current: current)
+        return HStack(spacing: 4) {
+            ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                if index > 0 { Text("/").foregroundStyle(.secondary) }
+                if segment.isCurrent {
+                    Text(segment.label).font(.callout)
+                } else {
+                    Button(segment.label, action: breadcrumbAction(segment.url))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("返回 \(segment.path)")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// 面包屑上溯：代次守卫 + 祖先/边界/存在性复核通过后才复用既有 `onPick` 重新扫描。
+    /// internal 仅供离屏契约测试复用，不对外暴露。
+    func breadcrumbAction(_ target: URL) -> () -> Void {
+        {
+            guard canActOnReport, let report else { return }
+            let current = directory ?? URL(fileURLWithPath: report.path)
+            guard let resolved = DiskBreadcrumb.ancestorTarget(
+                current: current, candidate: target, root: rootDirectory
+            ) else { return }
+            onPick(resolved)
+        }
+    }
+
+    // MARK: - F040 · Read-only command copy
+
+    private func commandButton(_ path: String, report: DiskReport) -> some View {
+        Button("复制命令", action: copyCommandAction(path, report: report))
+            .buttonStyle(.link)
+            .disabled(preview)
+            .help("复制只读分析命令；只复制，不运行")
+    }
+
+    func copyCommandAction(_ path: String, report: DiskReport) -> () -> Void {
+        { copyCommand(path, report: report) }
+    }
+
+    /// 复制前重新核验：目标必须是本次报告列出的目录，解析后仍是磁盘目录，
+    /// 未被文件/符号链接换掉，且仍在扫描范围内；命令目标与复核目标同一路径，
+    /// 不另起词法拼装。命令只经注入发送方写入，不执行、不打开访达。
+    /// 发送方缺省时才回退通用粘贴板（生产路径）。internal 仅供离屏契约测试复用。
+    func copyCommand(_ path: String, report: DiskReport) {
+        commandFeedback = nil
+        guard canActOnReport else { return }
+        guard report.verifiedDirectoryURL(for: path) != nil,
+              let command = DiskReadOnlyCommand.analyzeCommand(for: path) else {
+            commandFeedback = "项目已移动、不可访问，或不在当前扫描目录内。请刷新后重试。"
+            return
+        }
+        let sender = injectedCommandSender ?? DiskCommandPasteboardSender(pasteboard: .general)
+        commandFeedback = sender.copy(command) ? "命令已复制（仅复制，未运行）" : "无法复制命令，请重试。"
     }
 }

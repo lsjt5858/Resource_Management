@@ -18,10 +18,9 @@ Scope (contract: docs/Mole 功能全览.html F093):
   {"path","error"}, the run continues and exits 1 at the end
 - `analyse`          -> accepted alias for `analyze`
 
-This runner never probes network mounts and never mounts a volume. Whether a
-real writable external volume is attached is detected from the local /Volumes
-entries only; the real external-volume overview row is reported BLOCKED when
-none is present.
+The ordinary overview must not contain /Volumes or its descendants. This runner
+never mounts a volume and does not authorize scanning any attached disk. Merely
+seeing a mount is not proof of successful external drill-down.
 """
 
 import json
@@ -97,7 +96,7 @@ def main() -> None:
     def record(name, fn):
         try:
             detail = fn()
-            results[name] = {"status": "pass", "detail": detail}
+            results[name] = {"status": "blocked" if "not_exercised" in detail else "pass", "detail": detail}
         except CheckFailed as exc:
             results[name] = {"status": "fail", "detail": str(exc)}
         except (OSError, ValueError, json.JSONDecodeError, AssertionError) as exc:
@@ -162,12 +161,17 @@ def main() -> None:
         expect(doc["overview"] is True, "overview flag not set")
         expect(doc["path"] == "/", f"overview path={doc['path']!r}")
         expect(isinstance(doc["entries"], list), "entries must be a list")
-        volume_rows = [e["path"] for e in doc["entries"] if e["path"].startswith("/Volumes/")]
+        volume_rows = [e["path"] for e in doc["entries"]
+                       if e["path"] == "/Volumes" or e["path"].startswith("/Volumes/")]
+        expect(not volume_rows, "ordinary overview must not schedule mounted-volume roots")
         return {"rc": rc, "entries": len(doc["entries"]), "volume_rows": volume_rows,
                 "scan_status": doc["scan_status"]}
 
-    # C6: /Volumes drill-down lists mounted volume entries.
+    # Do not recursively scan /Volumes when its contents might include a real
+    # disk. The boot-volume symlink alone may be used to verify directory routing.
     def c6():
+        if any(not p.is_symlink() for p in Path("/Volumes").iterdir()):
+            return {"not_exercised": "an attached or unidentified /Volumes entry is present"}
         rc, out, err = run(["--json", "/Volumes"])
         expect(rc == 0, f"rc={rc} stderr={err}")
         doc = json.loads(out)
@@ -236,66 +240,18 @@ def main() -> None:
     ]:
         record(name, fn)
 
-    # External device detection: a real, non-symlink directory under /Volumes
-    # that matches the same eligibility the overview filter applies (local,
-    # writable, browsable disk mount). Read-only installer DMGs and network
-    # shares are not eligible external rows. No mount is added or probed; the
-    # kernel mount table is read through the existing `mount` listing.
-    ro_mounts, network_mounts = set(), set()
-    try:
-        mount_lines = subprocess.run(
-            ["/sbin/mount"], capture_output=True, text=True, timeout=10,
-            check=False).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        mount_lines = []
-    for line in mount_lines:
-        parts = line.split(" on ", 1)
-        if len(parts) != 2:
-            continue
-        mnt = parts[1].split(" (", 1)[0].strip()
-        flags = line.rsplit("(", 1)[1].rstrip(")") if "(" in line else ""
-        if "ro" in flags.split():
-            ro_mounts.add(mnt)
-        if any(fs in flags for fs in ("smbfs", "nfsfs", "afpfs", "osxfuse", "webdav")):
-            network_mounts.add(mnt)
-
-    eligible, read_only_or_other = [], []
-    volumes = Path("/Volumes")
-    if volumes.is_dir():
-        for entry in volumes.iterdir():
-            if entry.is_symlink() or not entry.is_dir():
-                continue
-            if str(entry) in network_mounts:
-                continue
-            if str(entry) in ro_mounts:
-                read_only_or_other.append(entry.name + " (read-only mount)")
-            else:
-                eligible.append(entry.name)
-
-    if eligible:
-        results["external-volume-real-device"] = {
-            "status": "pass",
-            "detail": {"writable_external_dirs": eligible,
-                       "read_only_or_other": read_only_or_other},
-        }
-    else:
-        results["external-volume-real-device"] = {
-            "status": "blocked",
-            "detail": {
-                "writable_external_dirs": [],
-                "read_only_or_other": read_only_or_other,
-                "reason": "no writable local external volume attached under "
-                          "/Volumes; the real external overview row and external "
-                          "drill-down cannot be e2e verified on this device. "
-                          "Mount filtering is covered by the synthetic-mount unit "
-                          "test TestOverviewEntriesForMounts. No network mount was "
-                          "probed and no volume was mounted.",
-            },
-        }
+    # Presence alone is never a passing device test. Real disk content is out
+    # of scope for this isolated verifier, even if a disk is attached.
+    results["external-volume-real-device"] = {
+        "status": "blocked",
+        "detail": {"reason": "No user-selected external test directory was exercised."},
+    }
 
     (work / "f093-result.json").write_text(
         json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(results, indent=2, ensure_ascii=False))
+    if any(item["status"] == "fail" for item in results.values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

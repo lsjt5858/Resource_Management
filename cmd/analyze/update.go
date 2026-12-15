@@ -791,9 +791,14 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cmd := tea.Batch(deleteMultiplePathsCmd(pathsToDelete, m.deleteCount, audit), m.startTick())
 			return m, cmd
 		case "esc", "q":
+			// Cancelling the confirm dialog also drops the pending selection, so a
+			// dismissed confirm cannot leave rows armed for the next accidental
+			// Delete/Open/Reveal.
 			m.status = "Cancelled"
 			m.deleteConfirm = false
 			m.deleteTarget = nil
+			m.multiSelected = make(map[string]bool)
+			m.largeMultiSelected = make(map[string]bool)
 			return m, nil
 		case "ctrl+c":
 			return m, tea.Quit
@@ -1008,16 +1013,12 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					for path := range m.largeMultiSelected {
-						go func(p string) {
-							_ = safeOpen(p, false)
-						}(path)
+						m.openAction(path, false)
 					}
 					m.status = fmt.Sprintf("Opening %d items...", count)
 				} else {
 					selected := m.largeFiles[m.largeSelected]
-					go func(path string) {
-						_ = safeOpen(path, false)
-					}(selected.Path)
+					m.openAction(selected.Path, false)
 					m.status = fmt.Sprintf("Opening %s...", selected.Name)
 				}
 			}
@@ -1029,16 +1030,12 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				for path := range m.multiSelected {
-					go func(p string) {
-						_ = safeOpen(p, false)
-					}(path)
+					m.openAction(path, false)
 				}
 				m.status = fmt.Sprintf("Opening %d items...", count)
 			} else {
 				selected := m.entries[m.selected]
-				go func(path string) {
-					_ = safeOpen(path, false)
-				}(selected.Path)
+				m.openAction(selected.Path, false)
 				m.status = fmt.Sprintf("Opening %s...", selected.Name)
 			}
 		}
@@ -1054,16 +1051,12 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					for path := range m.largeMultiSelected {
-						go func(p string) {
-							_ = safeOpen(p, true)
-						}(path)
+						m.openAction(path, true)
 					}
 					m.status = fmt.Sprintf("Showing %d items in Finder...", count)
 				} else {
 					selected := m.largeFiles[m.largeSelected]
-					go func(path string) {
-						_ = safeOpen(path, true)
-					}(selected.Path)
+					m.openAction(selected.Path, true)
 					m.status = fmt.Sprintf("Showing %s in Finder...", selected.Name)
 				}
 			}
@@ -1075,16 +1068,12 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				for path := range m.multiSelected {
-					go func(p string) {
-						_ = safeOpen(p, true)
-					}(path)
+					m.openAction(path, true)
 				}
 				m.status = fmt.Sprintf("Showing %d items in Finder...", count)
 			} else {
 				selected := m.entries[m.selected]
-				go func(path string) {
-					_ = safeOpen(path, true)
-				}(selected.Path)
+				m.openAction(selected.Path, true)
 				m.status = fmt.Sprintf("Showing %s in Finder...", selected.Name)
 			}
 		}
@@ -1093,17 +1082,13 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.showLargeFiles {
 			if len(m.largeFiles) > 0 {
 				selected := m.largeFiles[m.largeSelected]
-				go func(path string) {
-					_ = safePreview(path)
-				}(selected.Path)
+				m.previewAction(selected.Path)
 				m.status = fmt.Sprintf("Previewing %s...", selected.Name)
 			}
 		} else if len(m.entries) > 0 {
 			selected := m.entries[m.selected]
 			if !selected.IsDir {
-				go func(path string) {
-					_ = safePreview(path)
-				}(selected.Path)
+				m.previewAction(selected.Path)
 				m.status = fmt.Sprintf("Previewing %s...", selected.Name)
 			}
 		}
@@ -1546,6 +1531,25 @@ func (m model) enterSelectedDir() (tea.Model, tea.Cmd) {
 	}
 	m.status = fmt.Sprintf("File: %s, %s", selected.Name, humanizeBytes(selected.Size))
 	return m, nil
+}
+
+// openAction runs the open/reveal boundary asynchronously, preserving the
+// original fire-and-forget goroutine. A nil runner falls back to the OS
+// runner; tests inject a recording sink that performs no real OS action.
+func (m model) openAction(path string, reveal bool) {
+	run := m.actions
+	if run == nil {
+		run = osActionRunner{}
+	}
+	go func() { _ = run.Open(path, reveal) }()
+}
+
+func (m model) previewAction(path string) {
+	run := m.actions
+	if run == nil {
+		run = osActionRunner{}
+	}
+	go func() { _ = run.Preview(path) }()
 }
 
 func scanOverviewPathCmd(path string, index int, publication *scanPublication) tea.Cmd {

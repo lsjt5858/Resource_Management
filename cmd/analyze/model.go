@@ -96,6 +96,12 @@ type fileEntry struct {
 	Name string
 	Path string
 	Size int64
+	// LastAccess / ModTime are the recorded atime/mtime for this large file.
+	// Zero means the scan could not record metadata; JSON omits the field rather
+	// than emitting the epoch. Directory aggregate rows and partial/unavailable
+	// results carry zero values.
+	LastAccess time.Time
+	ModTime    time.Time
 }
 
 type scanResult struct {
@@ -263,6 +269,7 @@ type model struct {
 	localSnapshotFresh  bool            // False after the latest matching probe failed
 	snapshotProbeID     int64
 	snapshotRunner      localSnapshotCommandRunner
+	actions             actionRunner
 	viewNeedsRefresh    bool
 	// Top-files (T) view incremental filter. largeFilesAll is the full,
 	// size-ranked list; largeFiles is the view actually rendered and acted on,

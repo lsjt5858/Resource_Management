@@ -272,13 +272,14 @@ func createOverviewEntriesWithInsights(insightEntries []dirEntry) []dirEntry {
 		}
 	}
 
+	// A normal overview is local to the startup disk. Mounted disks are
+	// opt-in via /Volumes or an explicit directory, not background scan jobs.
 	entries = append(entries, systemOverviewRoots()...)
-	entries = append(entries, mountedVolumeOverviewEntries()...)
 
 	// Hidden space insights: paths that silently accumulate disk usage.
 	entries = append(entries, insightEntries...)
 
-	return entries
+	return ordinaryOverviewEntries(entries)
 }
 
 func systemOverviewRoots() []dirEntry {
@@ -315,6 +316,20 @@ func hasPendingOverviewEntries(entries []dirEntry) bool {
 	}
 	return false
 }
+
+// actionRunner isolates the side-effecting OS calls behind the Open, Reveal
+// and Preview keys. Tests substitute a recording sink that never launches
+// real `open`, Finder, or Quick Look; production leaves the field nil so the
+// default runner below is used.
+type actionRunner interface {
+	Open(path string, reveal bool) error
+	Preview(path string) error
+}
+
+type osActionRunner struct{}
+
+func (osActionRunner) Open(path string, reveal bool) error { return safeOpen(path, reveal) }
+func (osActionRunner) Preview(path string) error           { return safePreview(path) }
 
 func safeOpen(path string, reveal bool) error {
 	if err := validatePath(path); err != nil {

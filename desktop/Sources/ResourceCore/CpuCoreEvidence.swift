@@ -25,6 +25,10 @@ public struct CpuCoreEvidence: Sendable, Equatable {
     /// P/E 两级逻辑核心数；仅当两级合计与逻辑总数一致时成对保留，否则同时为 nil。
     public let pCores: Int?
     public let eCores: Int?
+    /// 1/5/15 分钟负载均值；整段缺失或三项均无读数时为 nil。
+    public let load1: Double?
+    public let load5: Double?
+    public let load15: Double?
 
     public init(cpu: Snapshot.CPU?) {
         guard let cpu else {
@@ -32,6 +36,9 @@ public struct CpuCoreEvidence: Sendable, Equatable {
             estimate = .unknown
             pCores = nil
             eCores = nil
+            load1 = nil
+            load5 = nil
+            load15 = nil
             return
         }
         present = true
@@ -42,6 +49,9 @@ public struct CpuCoreEvidence: Sendable, Equatable {
         }
         pCores = cpu.p_core_count
         eCores = cpu.e_core_count
+        load1 = cpu.load1
+        load5 = cpu.load5
+        load15 = cpu.load15
     }
 
     /// 成对保留的 P/E 档；任一档缺失（解码层已判定合计不一致）时为 nil。
@@ -62,7 +72,17 @@ public struct CpuCoreEvidence: Sendable, Equatable {
     /// 是否存在可展示的证据；快照整段缺失时视图留空，不生成占位文案。
     public var hasEvidence: Bool { present }
 
-    /// 供视图分行展示的证据行，顺序固定：估算标志 → P/E 两级逻辑核心。
+    /// 负载 1/5/15 行；三项均无读数时为 nil，不补 0 或「空闲」。
+    public var loadText: String? {
+        guard present, load1 != nil || load5 != nil || load15 != nil else { return nil }
+        func value(_ load: Double?) -> String {
+            guard let load else { return "—" }
+            return load.formatted(.number.precision(.fractionLength(0...1)))
+        }
+        return "负载 1/5/15：\(value(load1)) · \(value(load5)) · \(value(load15))"
+    }
+
+    /// 供视图分行展示的证据行，顺序固定：估算标志 → P/E 两级逻辑核心 → 负载均值。
     /// 行内不出现物理核心数、GPU、频率，也不把逐核读数贴到某个核心档位。
     public var lines: [String] {
         guard present else { return [] }
@@ -75,6 +95,7 @@ public struct CpuCoreEvidence: Sendable, Equatable {
         if let tiers = coreTiers {
             rows.append("\(tiers.p) P 逻辑核心 · \(tiers.e) E 逻辑核心")
         }
+        if let loadText { rows.append(loadText) }
         return rows
     }
 }
