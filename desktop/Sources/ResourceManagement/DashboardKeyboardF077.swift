@@ -1,7 +1,56 @@
 import ResourceCore
 import SwiftUI
 
+/// Window-local navigation. Tabs within a panel replace its top route; a
+/// nested panel (e.g. settings → status panel) keeps its own return location.
+struct DashboardNavigation {
+    private(set) var primaryRoute: DesktopPage
+    private(set) var panels: [DesktopPage] = []
+    var panel: DesktopPage? { panels.last }
+
+    init(_ initial: DesktopPage) {
+        primaryRoute = Self.isPanel(initial) ? initial.primary : (initial == .mainMenu ? .clean : initial)
+        if Self.isPanel(initial) { panels = [initial] }
+    }
+
+    static func isPanel(_ page: DesktopPage) -> Bool {
+        switch page {
+        case .ai, .preferencesGeneral, .preferencesTools, .preferencesMenu,
+             .network, .speed, .menuPanel, .diagnostics, .tools, .about: true
+        default: false
+        }
+    }
+
+    mutating func open(_ page: DesktopPage) {
+        guard page != .mainMenu, page != (panel ?? primaryRoute) else { return }
+        guard Self.isPanel(page) else {
+            panels.removeAll()
+            primaryRoute = page
+            return
+        }
+        if let index = panels.firstIndex(where: { Self.samePanel($0, page) }) {
+            panels.removeSubrange((index + 1)..<panels.count)
+            panels[index] = page
+        } else {
+            panels.append(page)
+        }
+    }
+
+    mutating func closePanel() { _ = panels.popLast() }
+
+    private static func samePanel(_ lhs: DesktopPage, _ rhs: DesktopPage) -> Bool {
+        lhs == rhs || (DesktopPage.settingsTabs.contains(lhs) && DesktopPage.settingsTabs.contains(rhs))
+            || (DesktopPage.networkTabs.contains(lhs) && DesktopPage.networkTabs.contains(rhs))
+    }
+}
+
 enum DashboardKeyboardF077 {
+    static func adjacent(to page: DesktopPage, offset: Int) -> DesktopPage? {
+        let tabs = DesktopPage.primaryTabs
+        guard let index = tabs.firstIndex(of: page.primary), tabs.indices.contains(index + offset) else { return nil }
+        return tabs[index + offset]
+    }
+
     static let destinations = DesktopPage.primaryTabs.enumerated().map { index, page in
         (digit: String(index + 1), page: page)
     }

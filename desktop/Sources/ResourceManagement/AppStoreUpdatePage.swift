@@ -83,6 +83,12 @@ struct AppStoreUpdatePage: View {
             header
             scopeNote
             requestSummary
+            if !preview && model.busy {
+                ProgressView("正在读取…").controlSize(.small)
+            } else if !preview && model.cancelled {
+                Label("已取消读取，可重新查询或选择 App。", systemImage: "stop.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             content
             hiddenListSection
             limitationNote

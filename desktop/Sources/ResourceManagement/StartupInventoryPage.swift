@@ -18,6 +18,7 @@ struct StartupInventoryPage: View {
     @State private var inventory: StartupInventory?
     @State private var busy = false
     @State private var issue: String?
+    @State private var cancelled = false
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var panelPresented = false
@@ -109,13 +110,23 @@ struct StartupInventoryPage: View {
 
     private var idleBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ContentUnavailableView(
-                preview ? "预览样例 · 尚未生成清单" : "尚未读取启动项",
-                systemImage: "folder.magnifyingglass",
-                description: Text(preview
-                    ? "此为离屏预览状态，不会读取本机目录。"
-                    : "点击右上角按钮后开始只读盘点；读取可取消。")
-            )
+            if busy {
+                ProgressView("正在只读盘点启动项…").controlSize(.small)
+            } else if cancelled {
+                ContentUnavailableView("已取消启动项读取", systemImage: "stop.circle",
+                                       description: Text("未改变任何启动项，可以重新读取。"))
+            } else if issue != nil {
+                ContentUnavailableView("启动项读取失败", systemImage: "exclamationmark.triangle",
+                                       description: Text("没有可展示的清单，可重新读取。"))
+            } else {
+                ContentUnavailableView(
+                    preview ? "预览样例 · 尚未生成清单" : "尚未读取启动项",
+                    systemImage: "folder.magnifyingglass",
+                    description: Text(preview
+                        ? "此为离屏预览状态，不会读取本机目录。"
+                        : "点击右上角按钮后开始只读盘点；读取可取消。")
+                )
+            }
             if let issue {
                 Label(issue, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
@@ -207,6 +218,8 @@ struct StartupInventoryPage: View {
                 bundleBody(shownBundle)
             } else if scanModel.busy {
                 Text("正在只读扫描所选 App 的包内配置…").font(.caption).foregroundStyle(.secondary)
+            } else if scanModel.cancelled {
+                Text("已取消包内证据读取，可重新选择 App。").font(.caption).foregroundStyle(.secondary)
             } else if let bundleIssue = scanModel.issue {
                 Label(bundleIssue, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
@@ -258,6 +271,7 @@ struct StartupInventoryPage: View {
     private func refresh() {
         guard !preview else { return }
         stop()
+        cancelled = false
         let ticket = generation
         // 刷新时先清空旧结果与提示，避免新一轮读取期间展示上一次的清单。
         inventory = nil
@@ -283,6 +297,7 @@ struct StartupInventoryPage: View {
     }
 
     private func stop() {
+        if busy { cancelled = true }
         generation = UUID()
         job?.cancel()
         job = nil
@@ -316,36 +331,46 @@ struct StartupInventoryPage: View {
 internal final class BundleScanModel: ObservableObject {
     @Published private(set) var bundle: BundleInventory?
     @Published private(set) var busy = false
+    @Published private(set) var cancelled = false
     @Published var issue: String?
     private var generation = UUID()
+    private var job: Task<Void, Never>?
 
     @discardableResult
     func select(_ url: URL) -> Task<Void, Never> {
-        let ticket = UUID()
-        generation = ticket
+        cancel()
+        let ticket = generation
         bundle = nil
         issue = nil
+        cancelled = false
         busy = true
-        let accessed = url.startAccessingSecurityScopedResource()
         let task = Task { @MainActor in
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard generation == ticket else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                if generation == ticket { busy = false; job = nil }
+            }
             do {
                 let report = try await StartupBundleInventory.scan(appURL: url)
                 guard generation == ticket else { return }
                 bundle = report
             } catch is CancellationError {
-                // 取消不留下半成品结果。
+                if generation == ticket { cancelled = true }
             } catch {
                 guard generation == ticket else { return }
                 issue = error.localizedDescription
             }
-            if generation == ticket { busy = false }
         }
+        job = task
         return task
     }
 
     func cancel() {
+        if busy { cancelled = true }
         generation = UUID()
+        job?.cancel()
+        job = nil
         busy = false
     }
 }

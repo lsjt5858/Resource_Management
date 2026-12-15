@@ -7,6 +7,19 @@ import SwiftUI
 /// a third-party updater.
 struct MainMenuDropdown: View {
     let navigate: (DesktopPage) -> Void
+    var onDismiss: () -> Void = {}
+    @FocusState private var focusedID: String?
+
+    static var enabledIDs: [String] { entries.filter { $0.route != nil }.map(\.id) }
+
+    static func step(from current: String?, by offset: Int) -> String? {
+        let ids = enabledIDs
+        guard !ids.isEmpty else { return nil }
+        guard let current, let index = ids.firstIndex(of: current) else {
+            return offset < 0 ? ids.last : ids.first
+        }
+        return ids[(index + offset + ids.count) % ids.count]
+    }
 
     struct Entry: Identifiable {
         let id: String
@@ -56,6 +69,16 @@ struct MainMenuDropdown: View {
         }
         .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(DashboardTheme.line) }
         .shadow(color: .black.opacity(0.36), radius: 18, y: 9)
+        .defaultFocus($focusedID, Self.enabledIDs.first)
+        .onAppear { focusedID = Self.enabledIDs.first }
+        .onKeyPress(.upArrow) { focusedID = Self.step(from: focusedID, by: -1); return .handled }
+        .onKeyPress(.downArrow) { focusedID = Self.step(from: focusedID, by: 1); return .handled }
+        .onKeyPress(.return) {
+            guard let route = Self.entries.first(where: { $0.id == focusedID })?.route else { return .ignored }
+            navigate(route)
+            return .handled
+        }
+        .onExitCommand(perform: onDismiss)
     }
 
     private func menuEntry(_ entry: Entry) -> some View {
@@ -63,9 +86,11 @@ struct MainMenuDropdown: View {
             guard let route = entry.route else { return }
             navigate(route)
         } label: {
-            MenuRowLabel(entry: entry, available: entry.route != nil)
+            MenuRowLabel(entry: entry, available: entry.route != nil, highlighted: focusedID == entry.id)
         }
         .buttonStyle(.plain)
+        .focusable(entry.route != nil)
+        .focused($focusedID, equals: entry.id)
         .disabled(entry.route == nil)
         .accessibilityIdentifier(entry.route.map { "route.\($0.rawValue)" } ?? "menu.disabled.\(entry.id)")
         .accessibilityLabel(entry.route == nil ? "\(entry.title)：未接入" : entry.title)
@@ -74,6 +99,7 @@ struct MainMenuDropdown: View {
     private struct MenuRowLabel: View {
         let entry: Entry
         let available: Bool
+        let highlighted: Bool
         @State private var hovered = false
 
         var body: some View {
@@ -85,7 +111,7 @@ struct MainMenuDropdown: View {
             .padding(.horizontal, 7)
             .frame(height: 29)
             .foregroundStyle(Color.white.opacity(available ? 0.93 : 0.62))
-            .background(hovered && available ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .background((hovered || highlighted) && available ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
         }

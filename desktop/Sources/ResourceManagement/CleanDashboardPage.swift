@@ -20,6 +20,7 @@ struct CleanDashboardPage: View {
     let onExcludeCategory: (CandidateScan.Category) -> Void
 
     var onOpenAI: (() -> Void)? = nil
+    var interruption: Dashboard.ReadInterruption? = nil
 
     var body: some View {
         if preview || (candidateRoot == nil && rulesAvailable) {
@@ -57,7 +58,7 @@ struct CleanDashboardPage: View {
             if !preview, candidateRoot != nil {
                 Button("刷新", action: onRefresh)
                     .disabled(busy)
-                if busy { Button("取消读取", action: onStop) }
+                if busy { Button("取消扫描", action: onStop).accessibilityIdentifier("clean.cancel") }
             }
             Button("排除规则…", action: onOpenExclusions)
                 .disabled(preview)
@@ -89,6 +90,9 @@ struct CleanDashboardPage: View {
             } actions: {
                 Button("重试读取规则", action: onRetryRules)
             }
+        } else if busy {
+            ProgressView("正在扫描当前项目…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let candidates {
             VStack(alignment: .leading, spacing: 10) {
                 if !candidates.review.report.complete {
@@ -110,12 +114,23 @@ struct CleanDashboardPage: View {
                 systemImage: "folder",
                 description: Text("例如包含 package.json 或 pyproject.toml 的目录。")
             )
+        } else if let interruption {
+            ContentUnavailableView {
+                Label(interruption == .cancelled ? "已取消扫描" : "扫描失败",
+                      systemImage: interruption == .cancelled ? "stop.circle" : "exclamationmark.triangle")
+            } description: {
+                Text("未执行删除，可重新扫描当前项目。")
+            } actions: {
+                Button("重新扫描", action: onRefresh)
+            }
         } else {
-            ContentUnavailableView(
-                "暂无候选扫描结果",
-                systemImage: "doc.text.magnifyingglass",
-                description: Text("点击刷新扫描当前项目。")
-            )
+            ContentUnavailableView {
+                Label("项目已选定", systemImage: "folder")
+            } description: {
+                Text("扫描只读取当前项目，不删除文件。")
+            } actions: {
+                Button("扫描当前项目", action: onRefresh)
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ struct DashboardDiskPage: View {
     let isOverview: Bool
     /// F035 · 显式点按的无参机器概览入口回调；nil 时不显示。
     let onOpenOverview: (() -> Void)?
+    var onBackToStart: (() -> Void)? = nil
     /// F040 · 把受控工具目录的项目父目录预选入既有清理审查；不自动清理。
     let onReviewCleanable: (URL) -> Void
     /// F040 · 跳转到既有清理审查页；nil 时不显示入口。
@@ -156,6 +157,7 @@ struct DashboardDiskPage: View {
                 reportBody(report)
             } else if busy || unavailable || cancelled {
                 HStack {
+                    if busy { ProgressView("正在分析…").controlSize(.small) }
                     if let directory {
                         Text(directory.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
@@ -168,6 +170,9 @@ struct DashboardDiskPage: View {
                     }
                 }
                 capacityExplanation
+                if !busy, let onBackToStart {
+                    Button("返回分析首页", action: onBackToStart).buttonStyle(.link)
+                }
                 Spacer()
             } else {
                 emptyState
@@ -218,13 +223,13 @@ struct DashboardDiskPage: View {
             capacityExplanation
             HStack(spacing: 8) {
                 if !preview {
+                    if let onBackToStart {
+                        Button("分析首页", action: onBackToStart).buttonStyle(.link).disabled(busy)
+                    }
                     breadcrumb(report)
                 }
-                if !preview,
-                   let directory,
-                   directory.standardizedFileURL.path != rootDirectory?.standardizedFileURL.path,
-                   directory.deletingLastPathComponent().path != directory.path {
-                    Button("上一级", action: breadcrumbAction(directory.deletingLastPathComponent()))
+                if !preview, let parent = parentDirectory {
+                    Button("上一级", action: breadcrumbAction(parent)).disabled(busy)
                 }
                 if let files = report.total_files {
                     Text("已统计 \(files) 个文件").foregroundStyle(.secondary)
@@ -721,6 +726,13 @@ struct DashboardDiskPage: View {
     }
 
     // MARK: - F035 · Breadcrumb
+
+    private var parentDirectory: URL? {
+        guard !isOverview, let directory, let rootDirectory else { return nil }
+        let segments = DiskBreadcrumb.segments(root: rootDirectory, current: directory)
+        guard segments.count > 1 else { return nil }
+        return segments[segments.count - 2].url
+    }
 
     private func breadcrumb(_ report: DiskReport) -> some View {
         let current = directory ?? URL(fileURLWithPath: report.path)

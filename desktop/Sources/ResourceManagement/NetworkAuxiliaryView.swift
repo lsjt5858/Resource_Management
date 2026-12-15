@@ -7,6 +7,8 @@ struct NetworkAuxiliaryView: View {
     let active: DesktopPage
     let snapshot: Snapshot?
     let navigate: (DesktopPage) -> Void
+    var interruption: Dashboard.ReadInterruption? = nil
+    var onOpenStatus: (() -> Void)? = nil
 
     private var tabs: [DesktopPage] { DesktopPage.networkTabs }
 
@@ -61,10 +63,17 @@ struct NetworkAuxiliaryView: View {
             Text(snapshot?.collected_at.map { "快照：\($0)" } ?? "最近一次状态快照的汇总速率")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if snapshot == nil {
-                Button("前往状态页读取快照") { navigate(.status) }
-                    .accessibilityIdentifier("network.openStatus")
+            if let interruption {
+                let message = interruption == .failed ? "状态刷新失败" : "状态读取已取消"
+                Text(snapshot == nil ? message + "，暂无汇总速率。" : message + "，以下仍是上次快照。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if snapshot == nil {
+                Text("尚无状态快照。网络页不会自行开始测量。").font(.caption).foregroundStyle(.secondary)
             }
+            Button(snapshot == nil ? "前往状态页读取快照" : "前往状态页刷新快照") {
+                if let onOpenStatus { onOpenStatus() } else { navigate(.status) }
+            }
+            .accessibilityIdentifier("network.openStatus")
             HStack(spacing: 12) {
                 rateCard(name: "下载", rate: rates.downloadText, color: .blue)
                 rateCard(name: "上传", rate: rates.uploadText, color: .green)
@@ -123,12 +132,12 @@ struct NetworkAuxiliaryView: View {
 
     private var speedBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("测速待对图", systemImage: "gauge")
+            Label("测速未接入", systemImage: "gauge")
                 .font(.headline)
-            Text("测速页没有单独的参考图：测速入口、结果、历史记录与延时数字均未接入。本页不生成临时速率、延迟或运营商信息。")
+            Text("当前不能发起测速，也没有延时和历史结果。已有上传和下载汇总可在「网络」查看。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            PlaceholderBadge(text: "待对图")
+            Button("返回网络汇总") { navigate(.network) }
         }
     }
 }

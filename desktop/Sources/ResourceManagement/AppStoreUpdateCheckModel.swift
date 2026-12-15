@@ -16,6 +16,7 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
     @Published private(set) var local: LocalMASApp?
     @Published private(set) var outcome: AppStoreUpdateOutcome = .notSelected
     @Published private(set) var busy = false
+    @Published private(set) var cancelled = false
     @Published private(set) var ignoredSet = AppStoreUpdateIgnoreSet()
     @Published var saveMessage: String?
 
@@ -64,6 +65,7 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
     func refresh() -> Task<Void, Never>? {
         guard let local else { return nil }
         stop()
+        cancelled = false
         let ticket = generation
         busy = true
         saveMessage = nil
@@ -97,6 +99,7 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
     /// 面板/读取任务的编排：闭包返回 nil 表示用户取消，保留既有结论与条目。
     func choose(read: @escaping () -> Result<LocalMASApp, AppStoreUpdateUnavailable>?) {
         stop()
+        cancelled = false
         let ticket = generation
         busy = true
         let task = Task { @MainActor in
@@ -106,7 +109,11 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
                     self.job = nil
                 }
             }
-            guard let result = read() else { return }
+            guard self.generation == ticket else { return }
+            guard let result = read() else {
+                if self.generation == ticket { self.cancelled = true }
+                return
+            }
             guard self.generation == ticket else { return }
             self.applyRead(result)
         }
@@ -157,6 +164,7 @@ internal final class AppStoreUpdateCheckModel: ObservableObject {
     }
 
     func stop() {
+        if busy { cancelled = true }
         generation = UUID()
         job?.cancel()
         job = nil

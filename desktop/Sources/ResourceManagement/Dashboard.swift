@@ -98,8 +98,12 @@ struct Dashboard: View {
     let softwareScenario: SoftwarePreviewScenario
     let previewUpdateIgnored: Bool
 
-    @State private var selection: DesktopPage
+    @State private var navigation: DashboardNavigation
     @State private var menuOpen: Bool
+    @FocusState private var navFocus: NavFocus?
+
+    private enum NavFocus: Hashable { case more, tab(DesktopPage), panelClose }
+    enum ReadInterruption: Equatable { case cancelled, failed }
 
     // Preserved read-only read state.
     @State private var snapshot: Snapshot?
@@ -131,12 +135,10 @@ struct Dashboard: View {
     @State private var generation = UUID()
     @State private var busy = false
     @State private var issue: String?
-
-    /// Routes hosted by the counterpart auxiliary module.
-    private static let auxiliaryRoutes: Set<DesktopPage> = [
-        .preferencesGeneral, .preferencesTools, .preferencesMenu,
-        .network, .speed, .menuPanel, .diagnostics, .tools, .about
-    ]
+    @State private var cleanInterruption: ReadInterruption?
+    @State private var appsCancelled = false
+    @State private var statusInterruption: ReadInterruption?
+    @State private var statusIssue: String?
 
     init(exclusionPreferences: CandidateExclusionPreferences,
          initialPage: DesktopPage = .clean,
@@ -164,7 +166,7 @@ struct Dashboard: View {
         self.previewLargeFiles = previewLargeFiles
         // `.mainMenu` is the open-menu state over the clean background, not a
         // standalone body route.
-        _selection = State(initialValue: initialPage == .mainMenu ? .clean : initialPage)
+        _navigation = State(initialValue: DashboardNavigation(initialPage))
         _menuOpen = State(initialValue: initialPage == .mainMenu)
         _showLargeFiles = State(initialValue: previewLargeFiles)
         if preview {
@@ -181,38 +183,41 @@ struct Dashboard: View {
         }
     }
 
-    private var visible: DesktopPage { selection }
+    private var visible: DesktopPage { navigation.primaryRoute }
+    private var hasModal: Bool { showingPicker || showingExclusions }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            DashboardTheme.background(visible).ignoresSafeArea()
+            DashboardTheme.background(navigation.panel ?? visible).ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
-                chrome
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay {
-                        if menuOpen {
-                            Color.clear.contentShape(Rectangle())
-                                .onTapGesture { menuOpen = false }
-                                .accessibilityHidden(true)
-                        }
+                ZStack {
+                    VStack(spacing: 0) {
+                        chrome
+                        content.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .opacity(navigation.panel == nil ? 1 : 0)
+                    .allowsHitTesting(navigation.panel == nil && !menuOpen)
+                    .disabled(navigation.panel != nil || menuOpen)
+                    .accessibilityHidden(navigation.panel != nil || menuOpen)
+                    if let panel = navigation.panel { panelBody(panel) }
+                    if menuOpen {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { closeMenu() }
+                            .accessibilityHidden(true)
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
-        .focusedSceneValue(\.dashboardNavigate, preview || showingPicker || showingExclusions ? nil : navigateFromKeyboard)
+        .defaultFocus($navFocus, .tab(visible.primary))
+        .focusedSceneValue(\.dashboardNavigate, preview || hasModal ? nil : navigateFromKeyboard)
         .focusedSceneValue(\.dashboardRefresh, canUseKeyboardRefresh ? refreshFromKeyboard : nil)
+        .sheet(isPresented: $showingExclusions, content: exclusionsPage)
         .task {
-            guard !preview else { return }
+            guard !preview, navigation.panel == nil else { return }
             if snapshot == nil, visible == .status { refresh() }
-        }
-        .onChange(of: selection) { _, new in
-            stop(); issue = nil
-            guard !preview else { return }
-            if new == .apps, apps == nil { refresh() }
-            if new == .status, snapshot == nil { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
         .onDisappear { candidates?.resetSelection(); stop() }
@@ -228,10 +233,6 @@ struct Dashboard: View {
 
     private var chrome: some View {
         HStack(spacing: 12) {
-            if busy {
-                ProgressView("正在后台读取…").controlSize(.small)
-                Button("取消读取", action: stop)
-            }
             if let issue {
                 Label(issue, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
@@ -265,7 +266,10 @@ struct Dashboard: View {
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
         .overlay(alignment: .topLeading) {
             if menuOpen {
-                MainMenuDropdown(navigate: navigate)
+                MainMenuDropdown(navigate: { page in
+                    closeMenu()
+                    navigate(page)
+                }, onDismiss: closeMenu)
                     .fixedSize()
                     .offset(x: -4, y: 50)
             }
@@ -274,7 +278,7 @@ struct Dashboard: View {
 
     private var logoButton: some View {
         Button {
-            menuOpen.toggle()
+            if menuOpen { closeMenu() } else { menuOpen = true }
         } label: {
             Group {
                 if let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
@@ -288,6 +292,13 @@ struct Dashboard: View {
             .clipShape(Circle())
         }
         .buttonStyle(.plain)
+        .focusable()
+        .focused($navFocus, equals: .more)
+        .onKeyPress(.escape) {
+            guard menuOpen else { return .ignored }
+            closeMenu()
+            return .handled
+        }
         .accessibilityIdentifier("menu.toggle")
         .accessibilityLabel("更多")
         .accessibilityValue(menuOpen ? "已展开" : "已收起")
@@ -297,6 +308,7 @@ struct Dashboard: View {
         let active = visible.primary == tab
         return Button {
             navigate(tab)
+            navFocus = .tab(tab)
         } label: {
             Text(tab.title)
                 .font(.system(size: 13, weight: .semibold))
@@ -306,6 +318,11 @@ struct Dashboard: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .focusable()
+        .focused($navFocus, equals: .tab(tab))
+        .onKeyPress(.leftArrow) { moveTab(from: tab, by: -1) }
+        .onKeyPress(.rightArrow) { moveTab(from: tab, by: 1) }
+        .help("聚焦标签后，用左右方向键切换")
         .accessibilityIdentifier("route.\(tab.rawValue)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -340,17 +357,39 @@ struct Dashboard: View {
             diskPage
         case .status:
             statusPage
-        case .ai:
-            PlaceholderDashboardPage(page: .ai, preview: preview)
-        case let page where Self.auxiliaryRoutes.contains(page):
-            auxiliaryPage(page)
         default:
             PlaceholderDashboardPage(page: visible, preview: preview)
         }
     }
 
+    private func panelBody(_ route: DesktopPage) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button(action: closePanel) {
+                    Label("关闭\(route.title)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .focusable()
+                .focused($navFocus, equals: .panelClose)
+                .accessibilityIdentifier("panel.close")
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            if route == .ai { PlaceholderDashboardPage(page: .ai, preview: preview) }
+            else { auxiliaryPage(route) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(!menuOpen)
+        .disabled(menuOpen)
+        .accessibilityHidden(menuOpen)
+        .onExitCommand { if !hasModal && !menuOpen { closePanel() } }
+    }
+
     private func auxiliaryPage(_ route: DesktopPage) -> some View {
-        let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview, statusNotifications: statusNotifications)
+        let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview,
+                                 statusNotifications: statusNotifications, openExclusions: openExclusions,
+                                 interruption: statusInterruption, onOpenStatus: { navigate(.status) })
 #if DEBUG
         observeAuxiliary?(page)
 #endif
@@ -373,20 +412,27 @@ struct Dashboard: View {
             onChooseProject: { showingPicker = true },
             onRefresh: refresh,
             onStop: stop,
-            onOpenExclusions: { showingExclusions = true },
+            onOpenExclusions: openExclusions,
             onRetryRules: { _ = exclusionPreferences.reloadRules() },
             onExcludePath: { path in editExclusions { try $0.addPath(path) } },
             onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } },
-            onOpenAI: { navigate(.ai) }
+            onOpenAI: { navigate(.ai) },
+            interruption: cleanInterruption
         )
 #if DEBUG
         observeClean?(page, applyPickedFolder)
 #endif
-        return page.sheet(isPresented: $showingExclusions, content: exclusionsPage)
+        return page
+    }
+
+    private func openExclusions() {
+        guard !preview, !hasModal else { return }
+        showingExclusions = true
     }
 
     private func exclusionsPage() -> CandidateExclusionsView {
-        let page = CandidateExclusionsView(preferences: exclusionPreferences)
+        let page = CandidateExclusionsView(preferences: exclusionPreferences,
+                                           onClose: { showingExclusions = false })
 #if DEBUG
         observeExclusions?(page)
 #endif
@@ -410,7 +456,9 @@ struct Dashboard: View {
             reverse: $reverse,
             ordering: $ordering,
             previewSizeFilter: previewSizeFilter,
-            previewUpdateIgnored: previewUpdateIgnored
+            previewUpdateIgnored: previewUpdateIgnored,
+            cancelled: appsCancelled,
+            onStop: stop
         )
     }
 
@@ -453,6 +501,7 @@ struct Dashboard: View {
             commandSender: diskCommandSender
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
             .withGrowth(diskPresentation.growth)
+        page.onBackToStart = resetAnalysis
 #if DEBUG
         page.didShowDistributionForVerification = observeDiskDistribution
         page.distributionControlForVerification = observeDiskDistributionControl
@@ -472,7 +521,7 @@ struct Dashboard: View {
             onRefresh: refresh,
             onStop: stop,
             previewHealthExpanded: previewHealthExpanded,
-            onDiagnostics: { navigate(.diagnostics) }
+            onDiagnostics: { navigate(.diagnostics) }, interruption: statusInterruption, readError: statusIssue
         )
     }
 
@@ -526,6 +575,20 @@ struct Dashboard: View {
 
     /// 概览入口只能由用户显式点按触发；进入后清空目录边界与增长对比，
     /// 上一次所选根目录的面包屑边界不得泄漏到概览。
+    private func resetAnalysis() {
+        stop()
+        issue = nil
+        diskPresentation.clearGrowth()
+        diskPresentation.report = nil
+        diskSystemUsed = nil
+        diskUnavailable = false
+        diskCancelled = false
+        directory = nil
+        diskRoot = nil
+        diskOverview = false
+        showLargeFiles = false
+    }
+
     private func showOverview() {
         diskPresentation.clearGrowth()
         diskPresentation.report = nil
@@ -538,7 +601,16 @@ struct Dashboard: View {
         refresh()
     }
 
+    @State private var readingPage: DesktopPage?
+
     private func stop() {
+        switch readingPage {
+        case .clean: cleanInterruption = .cancelled
+        case .apps: appsCancelled = true
+        case .status: statusInterruption = .cancelled
+        default: break
+        }
+        readingPage = nil
         if diskReadInProgress {
             diskCancelled = true
             diskReadInProgress = false
@@ -574,7 +646,9 @@ struct Dashboard: View {
         }
         let scanRevision = exclusionPreferences.revision
         candidateScanRevision = scanRules == nil ? nil : scanRevision
-        if page == .apps { appsFailed = false }
+        if page == .clean { cleanInterruption = nil }
+        if page == .apps { appsFailed = false; appsCancelled = false }
+        if page == .status { statusInterruption = nil; statusIssue = nil }
         if page == .disk {
             diskReadInProgress = true
             diskCancelled = false
@@ -582,10 +656,12 @@ struct Dashboard: View {
             diskSystemUsed = nil
         }
         busy = true
+        readingPage = page
         job = Task {
             defer {
                 if generation == ticket {
                     busy = false
+                    readingPage = nil
                     diskReadInProgress = false
                     job = nil
                     candidateScanRevision = nil
@@ -652,7 +728,11 @@ struct Dashboard: View {
             } catch is CancellationError {}
             catch {
                 if generation == ticket {
-                    issue = error.localizedDescription
+                    if page == .status {
+                        statusInterruption = .failed
+                        statusIssue = error.localizedDescription
+                    } else { issue = error.localizedDescription }
+                    if page == .clean { cleanInterruption = .failed }
                     if page == .disk {
                         diskUnavailable = true
                         diskPresentation.clearGrowth()
@@ -668,8 +748,8 @@ struct Dashboard: View {
     }
 
     private var canUseKeyboardRefresh: Bool {
-        DashboardKeyboardF077.canRefresh(visible, preview: preview, busy: busy || showingPicker || showingExclusions,
-                                        hasDisk: directory != nil, hasProject: candidateRoot != nil)
+        DashboardKeyboardF077.canRefresh(visible, preview: preview, busy: busy || hasModal || menuOpen || navigation.panel != nil,
+                                        hasDisk: directory != nil || diskOverview, hasProject: candidateRoot != nil)
     }
 
     private func refreshFromKeyboard() {
@@ -677,14 +757,47 @@ struct Dashboard: View {
     }
 
     private func navigateFromKeyboard(_ page: DesktopPage) {
-        guard !preview, !showingPicker, !showingExclusions, visible != page || menuOpen else { return }
+        guard !preview, !hasModal else { return }
         navigate(page)
+        navFocus = .tab(page)
+    }
+
+    private func moveTab(from page: DesktopPage, by offset: Int) -> KeyPress.Result {
+        guard !preview, !hasModal, !menuOpen, navigation.panel == nil else { return .ignored }
+        guard let next = DashboardKeyboardF077.adjacent(to: page, offset: offset) else { return .handled }
+        navigateFromKeyboard(next)
+        return .handled
+    }
+
+    private func closeMenu() {
+        menuOpen = false
+        navFocus = .more
+    }
+
+    private func closePanel() {
+        guard !hasModal else { return }
+        navigation.closePanel()
+        navFocus = navigation.panel == nil ? .more : .panelClose
     }
 
     private func navigate(_ page: DesktopPage) {
+        guard !hasModal else { return }
+        if menuOpen { closeMenu() }
+        if DashboardNavigation.isPanel(page) {
+            navigation.open(page)
+            navFocus = .panelClose
+            return
+        }
+        let previous = visible
+        navigation.open(page)
+        guard previous != visible else {
+            if page == .status, snapshot == nil, statusInterruption == nil, !busy { refresh() }
+            return
+        }
         stop(); issue = nil
-        if selection == .clean { candidates?.resetSelection() }
-        selection = page
-        menuOpen = false
+        if previous == .clean { candidates?.resetSelection() }
+        guard !preview else { return }
+        if (visible == .apps && apps == nil && !appsCancelled && !appsFailed) ||
+            (visible == .status && snapshot == nil && statusInterruption == nil) { refresh() }
     }
 }

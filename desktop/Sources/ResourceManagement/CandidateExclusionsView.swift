@@ -3,7 +3,12 @@ import SwiftUI
 
 struct CandidateExclusionsView: View {
     @ObservedObject var preferences: CandidateExclusionPreferences
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+
+    func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
     @State private var path = ""
     @State private var issue: String?
 
@@ -51,7 +56,7 @@ struct CandidateExclusionsView: View {
             }
             HStack {
                 Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("关闭", action: close).keyboardShortcut(.cancelAction)
             }
         }.padding(24).frame(minWidth: 500, minHeight: 350)
     }

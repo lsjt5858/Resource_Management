@@ -24,6 +24,7 @@ struct ProcessRankingContent: View {
                     notice("进程榜为空")
                 } else if shown.isEmpty {
                     notice("没有匹配的进程")
+                    Button("清空搜索", action: clearSearch)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         ProcessRankingColumns {
@@ -79,12 +80,28 @@ struct ProcessRankingContent: View {
                 .focused($searchFocused)
                 .focusedSceneValue(\.dashboardFind, preview || !enabled ? nil : focusSearch)
                 .accessibilityIdentifier("status.processSearch")
+                .onKeyPress(.escape) {
+                    guard searchFocused else { return .ignored }
+                    query = ""
+                    searchFocused = false
+                    return .handled
+                }
+            if enabled && !query.isEmpty {
+                Button(action: clearSearch) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空进程搜索")
+            }
         }
         .font(.caption)
         .padding(.horizontal, 8)
         .frame(maxWidth: 240, minHeight: 25)
         .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+    }
+
+    private func clearSearch() {
+        query = ""
+        focusSearch()
     }
 
     private func focusSearch() {

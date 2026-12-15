@@ -31,6 +31,10 @@ struct AppsDashboardPage: View {
     @Binding var reverse: Bool
     @Binding var ordering: AppOrdering
     @FocusState private var searchFocused: Bool
+    @FocusState private var searchOpenerFocused: Bool
+    @State private var searchOpen = false
+    var cancelled = false
+    var onStop: () -> Void = {}
 
     /// 容量过滤只作用于本页。预览场景可由 harness 注入初始值；正常模式恒为 `.all`。
     @State var sizeFilter: AppSizeFilter
@@ -57,8 +61,12 @@ struct AppsDashboardPage: View {
         reverse: Binding<Bool>,
         ordering: Binding<AppOrdering>,
         previewSizeFilter: AppSizeFilter? = nil,
-        previewUpdateIgnored: Bool = false
+        previewUpdateIgnored: Bool = false,
+        cancelled: Bool = false,
+        onStop: @escaping () -> Void = {}
     ) {
+        self.cancelled = cancelled
+        self.onStop = onStop
         self.active = active
         self.preview = preview
         self.scenario = scenario
@@ -81,12 +89,12 @@ struct AppsDashboardPage: View {
 
     /// 清单呈现状态：未加载 / 读取中 / 读取失败（无旧清单）/ 已加载（含失败后保留的旧清单）。
     internal enum ListState: Equatable {
-        case notLoaded, loading, failed, loaded
+        case notLoaded, loading, cancelled, failed, loaded
     }
 
     internal var listState: ListState {
         if loadFailed, apps == nil { return .failed }
-        guard apps != nil else { return busy ? .loading : .notLoaded }
+        guard apps != nil else { return busy ? .loading : (cancelled ? .cancelled : .notLoaded) }
         return .loaded
     }
 
@@ -123,6 +131,13 @@ struct AppsDashboardPage: View {
         .padding(.top, 8)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: apps?.map(\.id)) { _, ids in
+            guard let ids, !ids.isEmpty || droppedRows == 0 else { return }
+            selectedAppIDs.formIntersection(ids)
+        }
+        .onChange(of: active) { _, page in
+            if page != .apps { searchFocused = false }
+        }
     }
 
     private var tabStrip: some View {
@@ -146,31 +161,22 @@ struct AppsDashboardPage: View {
             .padding(3)
             .background(DashboardTheme.surface, in: Capsule())
             if active == .apps {
-                Button(action: onRefresh) {
-                    Image(systemName: "arrow.clockwise").frame(width: 26, height: 29).contentShape(Rectangle())
+                if busy {
+                    Button(action: onStop) { Image(systemName: "stop.circle").frame(width: 26, height: 29) }
+                        .buttonStyle(.plain).accessibilityLabel("取消读取应用清单")
+                } else {
+                    Button(action: onRefresh) {
+                        Image(systemName: "arrow.clockwise").frame(width: 26, height: 29).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(preview).help("刷新").accessibilityLabel("刷新")
                 }
-                .buttonStyle(.plain)
-                .disabled(preview)
-                .help("刷新")
-                .accessibilityLabel("刷新")
                 Spacer(minLength: 8)
                 sortButton(.name)
                 sortButton(.size)
                 unsupportedSort("最近使用")
                 unsupportedSort("安装日期")
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索名称或 Bundle ID", text: $search)
-                        .textFieldStyle(.plain)
-                        .focused($searchFocused)
-                        .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
-                        .accessibilityIdentifier("apps.search")
-                }
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .frame(width: 164, height: 29)
-                .background(DashboardTheme.surface, in: Capsule())
-                .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+                searchControl
+                    .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
             } else { Spacer(minLength: 0) }
         }
     }
@@ -215,6 +221,12 @@ struct AppsDashboardPage: View {
                 idleBody
             case .loading:
                 loadingBody
+            case .cancelled:
+                ContentUnavailableView {
+                    Label("已取消应用清单读取", systemImage: "stop.circle")
+                } actions: {
+                    Button("重新读取", action: onRefresh).disabled(preview)
+                }
             case .failed:
                 failureBody
             case .loaded:
@@ -223,8 +235,47 @@ struct AppsDashboardPage: View {
         }
     }
 
+    private var searchControl: some View {
+        Group {
+            if searchOpen || preview {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索名称或 Bundle ID", text: $search)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                        .onAppear { if !preview { searchFocused = true } }
+                        .onKeyPress(.escape) {
+                            search = ""
+                            searchOpen = false
+                            searchOpenerFocused = true
+                            return .handled
+                        }
+                        .accessibilityIdentifier("apps.search")
+                    if !search.isEmpty {
+                        Button(action: clearSearch) { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("清空搜索")
+                    }
+                }
+                .font(.caption).padding(.horizontal, 10)
+                .frame(width: 164, height: 29)
+                .background(DashboardTheme.surface, in: Capsule())
+                .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+            } else {
+                Button(action: focusSearch) { Image(systemName: "magnifyingglass").frame(width: 29, height: 29) }
+                    .buttonStyle(.plain).focusable().focused($searchOpenerFocused)
+                    .accessibilityLabel("搜索 App").accessibilityIdentifier("apps.search.open").help("搜索 App（⌘F）")
+            }
+        }
+    }
+
+    private func clearSearch() {
+        search = ""
+        focusSearch()
+    }
+
     private func focusSearch() {
-        searchFocused = true
+        searchOpen = true
+        if !preview { searchFocused = true }
     }
 
     private var idleBody: some View {
@@ -276,12 +327,23 @@ struct AppsDashboardPage: View {
             }
             .controlSize(.small)
             .font(.caption)
-            if loadFailed {
-                Label("上次读取未完成，下列为上一次成功读取的清单。", systemImage: "exclamationmark.triangle")
+            if busy {
+                ProgressView("正在刷新，下方仍显示上次清单…").controlSize(.small)
+            } else if loadFailed || cancelled {
+                Label(loadFailed ? "刷新失败，下方为上次成功的清单。" : "已取消刷新，下方为上次成功的清单。",
+                      systemImage: loadFailed ? "exclamationmark.triangle" : "stop.circle")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(loadFailed ? Color.orange : Color.secondary)
             }
-            Text("显示 \(filteredApps.count) 项 · 仅列出 CLI 识别的应用，不含完整 CLI 工具清单")
+            if !selectedAppIDs.isEmpty {
+                HStack {
+                    let visibleSelected = filteredApps.filter { selectedAppIDs.contains($0.id) }.count
+                    Text("已勾选 \(selectedAppIDs.count) 项 · 当前可见 \(visibleSelected) 项 · 不会卸载")
+                    Button("取消全部勾选") { selectedAppIDs.removeAll() }
+                }
+                .font(.caption)
+            }
+            Text("仅列出 CLI 识别的应用，不含完整 CLI 工具清单")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if droppedRows > 0 {
@@ -299,7 +361,17 @@ struct AppsDashboardPage: View {
                 .foregroundStyle(.secondary)
             switch emptyKind {
             case .noMatch:
-                ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass")
+                ContentUnavailableView {
+                    Label("没有匹配项", systemImage: "magnifyingglass")
+                } description: {
+                    Text("可以清空搜索或重置来源与容量筛选。")
+                } actions: {
+                    Button("重置搜索和筛选") {
+                        search = ""
+                        source = "全部来源"
+                        sizeFilter = .all
+                    }
+                }
             case .genuinelyEmpty:
                 ContentUnavailableView("未发现可识别的应用", systemImage: "square.grid.2x2")
             case .allRowsDropped:

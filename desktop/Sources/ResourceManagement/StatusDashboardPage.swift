@@ -13,11 +13,22 @@ struct StatusDashboardPage: View {
     @State private var showHealthExplanation = false
     var previewHealthExpanded = false
     var onDiagnostics: (() -> Void)? = nil
+    var interruption: Dashboard.ReadInterruption? = nil
+    var readError: String? = nil
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 header
+                if let interruption, !busy {
+                    let detail = interruption == .failed ? "状态刷新失败" : "状态读取已取消"
+                    Label(snapshot == nil ? detail + "，尚无快照。" : detail + "，下方为上次成功的快照。",
+                          systemImage: interruption == .failed ? "exclamationmark.triangle" : "stop.circle")
+                        .font(.callout)
+                        .foregroundStyle(interruption == .failed ? Color.orange : Color.secondary)
+                        .accessibilityIdentifier("status.readFeedback")
+                    if let readError { Text(readError).font(.caption).foregroundStyle(.secondary) }
+                }
                 StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
                 StatusCardGrid {
                     healthCard
@@ -58,7 +69,10 @@ struct StatusDashboardPage: View {
                     .disabled(preview)
                     .accessibilityIdentifier("status.openDiagnostics")
             }
-            if busy { Button("取消读取", action: onStop) }
+            if busy {
+                ProgressView("正在读取状态…").controlSize(.small)
+                Button("取消读取", action: onStop)
+            }
             else { Button("刷新", action: onRefresh).disabled(preview) }
         }
     }

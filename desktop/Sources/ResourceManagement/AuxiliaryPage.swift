@@ -9,7 +9,16 @@ struct AuxiliaryPage: View {
     let preview: Bool
     let statusNotifications: StatusNotificationCoordinatorF070?
 
-    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false, statusNotifications: StatusNotificationCoordinatorF070? = nil) {
+    let openExclusions: (() -> Void)?
+    let interruption: Dashboard.ReadInterruption?
+    let onOpenStatus: (() -> Void)?
+
+    init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false,
+         statusNotifications: StatusNotificationCoordinatorF070? = nil, openExclusions: (() -> Void)? = nil,
+         interruption: Dashboard.ReadInterruption? = nil, onOpenStatus: (() -> Void)? = nil) {
+        self.openExclusions = openExclusions
+        self.interruption = interruption
+        self.onOpenStatus = onOpenStatus
         self.statusNotifications = statusNotifications
         self.page = page
         self.snapshot = snapshot
@@ -20,9 +29,11 @@ struct AuxiliaryPage: View {
     var body: some View {
         switch page {
         case .preferencesGeneral, .preferencesTools, .preferencesMenu:
-            SettingsAuxiliaryView(active: page, navigate: navigate, preview: preview, statusNotifications: statusNotifications)
+            SettingsAuxiliaryView(active: page, navigate: navigate, preview: preview,
+                                  statusNotifications: statusNotifications, openExclusions: openExclusions)
         case .network, .speed:
-            NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate)
+            NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate,
+                                 interruption: interruption, onOpenStatus: onOpenStatus)
         case .menuPanel:
             MenuPanelAuxiliaryView(snapshot: snapshot)
         case .diagnostics:

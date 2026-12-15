@@ -8,6 +8,7 @@ struct SettingsAuxiliaryView: View {
     let navigate: (DesktopPage) -> Void
     var preview = false
     var statusNotifications: StatusNotificationCoordinatorF070? = nil
+    var openExclusions: (() -> Void)? = nil
 
     @AppStorage(MenuPanelCustomization.preferenceKey) private var customization = MenuPanelCustomization.standard
 
@@ -28,7 +29,8 @@ struct SettingsAuxiliaryView: View {
                         PermissionStatusF074View(preview: preview)
                     }
                     ForEach(sections, id: \.heading) { section in
-                        SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate)
+                        SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate,
+                                            openExclusions: preview ? nil : openExclusions)
                     }
                     footnote
                 }
@@ -143,6 +145,10 @@ struct SettingsRow: Identifiable {
         if case .navigation(let destination, _) = control { navigate(destination) }
     }
 
+    func performRuleManagement(_ openExclusions: (() -> Void)?) {
+        if case .manageExclusions = control { openExclusions?() }
+    }
+
     enum Control {
         /// A preference toggle with no persisted state; rendered as a neutral
         /// placeholder instead of an on/off value.
@@ -154,6 +160,7 @@ struct SettingsRow: Identifiable {
         case unconfiguredAction
         /// Jumps back to a surface already hosted by the main dashboard.
         case navigation(DesktopPage, label: String)
+        case manageExclusions
     }
 }
 
@@ -161,6 +168,7 @@ private struct SettingsSectionView: View {
     let heading: String
     let rows: [SettingsRow]
     let navigate: (DesktopPage) -> Void
+    let openExclusions: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -169,7 +177,7 @@ private struct SettingsSectionView: View {
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 4)
             ForEach(rows) { row in
-                SettingsRowView(row: row, navigate: navigate)
+                SettingsRowView(row: row, navigate: navigate, openExclusions: openExclusions)
                 if row.id != rows.last?.id {
                     Divider().opacity(0.4)
                 }
@@ -181,6 +189,7 @@ private struct SettingsSectionView: View {
 private struct SettingsRowView: View {
     let row: SettingsRow
     let navigate: (DesktopPage) -> Void
+    let openExclusions: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -208,6 +217,12 @@ private struct SettingsRowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("route.\(destination.rawValue)")
+        case .manageExclusions:
+            Button("管理") { row.performRuleManagement(openExclusions) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(openExclusions == nil)
+                .accessibilityIdentifier("settings.manageExclusions")
         }
     }
 
@@ -238,7 +253,7 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "显示 AI 工具清理与维护入口", description: "在清理页查看 AI 工具的缓存、旧版本和闲置数据", control: .unconfiguredToggle),
             SettingsRow(title: "缓存删除方式", description: "仅影响清理页缓存，卸载内容仍移到废纸篓", control: .unconfiguredMenu),
             SettingsRow(title: "快速卸载模式", description: "跳过完成动画，直接在列表中显示结果", control: .unconfiguredToggle),
-            SettingsRow(title: "不清理的项目", description: "清理时将跳过这些项目", control: .navigation(.clean, label: "管理"))
+            SettingsRow(title: "不清理的项目", description: "清理时将跳过这些项目", control: .manageExclusions)
         ]),
         SettingsSection(heading: "更新与许可证", rows: [
             SettingsRow(title: "许可证", description: "自用版不接入购买、试用或许可证设备管理", control: .unconfiguredAction),

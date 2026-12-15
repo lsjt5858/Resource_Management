@@ -48,7 +48,11 @@ import Testing
     let settingsPage = try #require(settings)
     let manageExclusions = try #require(SettingsAuxiliaryView.generalSections.flatMap(\.rows)
         .first { $0.title == "不清理的项目" })
-    manageExclusions.performNavigation(settingsPage.navigate)
+    manageExclusions.performRuleManagement(settingsPage.openExclusions)
+    try await until { rulesPanel != nil }
+    #expect(latest == nil || latest?.candidateRoot == nil)
+    rulesPanel?.close()
+    settingsPage.navigate(.clean)
     try await until { choose != nil }; choose?(dir)
     try await until { latest?.candidates != nil && latest?.busy == false }
     let first = try #require(latest?.candidates)
@@ -75,6 +79,7 @@ import Testing
     #expect(summary.exportSelectedMarkdown() == .nothingToCopy && board.changeCount == seq)
     latest?.onRefresh(); latest?.onStop()
     try await until { latest?.busy == false && latest?.candidates == nil }
+    #expect(latest?.interruption == .cancelled)
     #expect(summary.exportSelectedMarkdown() == .nothingToCopy && board.changeCount == seq)
     #expect(try Data(contentsOf: dir.appendingPathComponent(".ruff_cache/keep")) == Data("retained".utf8))
     #expect(!window.isVisible && !app.isActive)
