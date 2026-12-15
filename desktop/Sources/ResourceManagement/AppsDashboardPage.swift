@@ -1,3 +1,4 @@
+import AppKit
 import ResourceCore
 import SwiftUI
 
@@ -118,53 +119,97 @@ struct AppsDashboardPage: View {
             default: EmptyView()
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(.horizontal, 22)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var tabStrip: some View {
-        HStack(spacing: 8) {
-            ForEach(tabs, id: \.self) { tab in
-                Button {
-                    navigate(tab)
-                } label: {
-                    Text(Self.shortTitle(tab))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { tab in
+                    Button { navigate(tab) } label: {
+                        Text(Self.shortTitle(tab))
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 13)
+                            .frame(height: 27)
+                            .foregroundStyle(active == tab ? Color.white : Color.white.opacity(0.68))
+                            .background(active == tab ? Color.white.opacity(0.14) : .clear, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("route.\(tab.rawValue)")
+                    .accessibilityAddTraits(active == tab ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .background(DashboardTheme.surface, in: Capsule())
+            if active == .apps {
+                Button(action: onRefresh) {
+                    Image(systemName: "arrow.clockwise").frame(width: 26, height: 29).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("route.\(tab.rawValue)")
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(active == tab ? Color.primary.opacity(0.12) : Color.clear)
-                )
-                .foregroundStyle(active == tab ? Color.primary : Color.secondary)
-            }
-            Spacer()
-            if active == .apps {
-                Button("刷新", action: onRefresh).disabled(preview)
-            }
+                .disabled(preview)
+                .help("刷新")
+                .accessibilityLabel("刷新")
+                Spacer(minLength: 8)
+                sortButton(.name)
+                sortButton(.size)
+                unsupportedSort("最近使用")
+                unsupportedSort("安装日期")
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索名称或 Bundle ID", text: $search)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                        .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
+                        .accessibilityIdentifier("apps.search")
+                }
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .frame(width: 164, height: 29)
+                .background(DashboardTheme.surface, in: Capsule())
+                .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+            } else { Spacer(minLength: 0) }
         }
+    }
+
+    private func sortButton(_ order: AppOrdering) -> some View {
+        Button {
+            if ordering == order { reverse.toggle() }
+            else { ordering = order }
+        } label: {
+            HStack(spacing: 4) {
+                Text(order.rawValue)
+                if ordering == order { Image(systemName: reverse ? "arrow.down" : "arrow.up").font(.system(size: 9)) }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(ordering == order ? Color.white : Color.white.opacity(0.65))
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(ordering == order ? .isSelected : [])
+        .accessibilityValue(ordering == order ? (reverse ? "降序" : "升序") : "未选中")
+    }
+
+    private func unsupportedSort(_ title: String) -> some View {
+        Text(title).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.44))
+            .help("\(title)未采集，暂不支持排序")
+            .accessibilityLabel("\(title)：未采集，不能排序")
     }
 
     private var appsBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                // 计数只在已有可信清单时展示；未加载 / 读取中 / 失败 / 全坏不显示 0，
-                // 避免把无结果冒充成“空清单”。
-                if showsInstalledCount, let count = apps?.count {
-                    Text("已安装 App \(count) 个")
-                        .font(.subheadline)
+            if showsInstalledCount, let count = apps?.count {
+                HStack {
+                    Text("已安装 App  \(count) 个").font(.system(size: 13, weight: .semibold))
+                    if preview { SampleBadge() }
+                    Spacer()
                 }
-                if preview { SampleBadge() }
-                Spacer()
-                TextField("搜索名称或 Bundle ID", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 240)
-                    .focused($searchFocused)
-                    .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
-                    .accessibilityIdentifier("apps.search")
-            }
+            } else if preview { SampleBadge() }
             switch listState {
             case .notLoaded:
                 idleBody
@@ -186,8 +231,9 @@ struct AppsDashboardPage: View {
         ContentUnavailableView(
             preview ? "预览样例 · 尚未生成清单" : "暂无应用清单",
             systemImage: "square.grid.2x2",
-            description: Text(preview ? "此为离屏预览状态，不会读取本机目录。" : "点击右上角“刷新”后只读读取 CLI 应用清单。")
+            description: Text(preview ? "此为离屏预览状态，不会读取本机目录。" : "点击工具栏的刷新按钮，只读获取应用清单。")
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var loadingBody: some View {
@@ -225,7 +271,11 @@ struct AppsDashboardPage: View {
                 Button(reverse ? "降序" : "升序") { reverse.toggle() }
                     .help("大小未知的条目始终排在末尾")
                 Spacer()
+                Text("显示 \(filteredApps.count) 项 · 只读清单")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+            .controlSize(.small)
+            .font(.caption)
             if loadFailed {
                 Label("上次读取未完成，下列为上一次成功读取的清单。", systemImage: "exclamationmark.triangle")
                     .font(.caption)
@@ -259,22 +309,55 @@ struct AppsDashboardPage: View {
                     description: Text("CLI 返回的条目结构无法识别；可刷新重试，未执行任何修改。")
                 )
             case .rows:
-                Table(filteredApps, selection: $selectedAppIDs) {
-                    TableColumn("名称") { row in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.name)
-                            Text("\(row.size.text ?? "未知") · \(row.source.text ?? "未知")")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(filteredApps) { row in appRow(row) }
                     }
-                    TableColumn("Bundle ID") { Text($0.bundle_id.text ?? "未知") }
-                    TableColumn("来源") { Text($0.source.text ?? "未知") }.width(90)
-                    TableColumn("大小") { Text($0.size.text ?? "未知") }.width(85)
                 }
-                .frame(maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func appRow(_ row: InstalledApp) -> some View {
+        let selected = selectedAppIDs.contains(row.id)
+        return Button {
+            if selected { selectedAppIDs.remove(row.id) }
+            else { selectedAppIDs.insert(row.id) }
+        } label: {
+            HStack(spacing: 14) {
+                Group {
+                    if preview {
+                        Image(systemName: "app")
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(DashboardTheme.amber)
+                            .frame(width: 34, height: 34)
+                            .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: row.path))
+                            .resizable().scaledToFit().frame(width: 36, height: 36)
+                    }
+                }
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(row.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text("\(row.size.text ?? "大小未知")  ·  \(row.source.text ?? "来源未知")  ·  \(row.bundle_id.text ?? "Bundle ID 未知")")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 12)
+                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 16)).foregroundStyle(selected ? DashboardTheme.amber : .white.opacity(0.56))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 59)
+            .background(Color.white.opacity(selected ? 0.10 : 0.035), in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(RoundedRectangle(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? "取消勾选；不会卸载" : "勾选应用；不会卸载")
+        .help(row.path)
     }
 
     internal enum EmptyKind { case rows, noMatch, genuinelyEmpty, allRowsDropped }

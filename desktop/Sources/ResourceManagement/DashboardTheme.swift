@@ -5,16 +5,35 @@ import SwiftUI
 /// surface; values are chosen for the reference layout only, not copied from
 /// any official artwork.
 enum DashboardTheme {
-    static func background(_ page: DesktopPage) -> Color {
-        switch page.primary {
-        case .clean: Color(red: 0.122, green: 0.145, blue: 0.212)
-        case .apps: Color(red: 0.227, green: 0.137, blue: 0.149)
-        case .optimize: Color(red: 0.196, green: 0.188, blue: 0.173)
-        case .disk: Color(red: 0.231, green: 0.165, blue: 0.114)
-        case .status: Color(red: 0.227, green: 0.224, blue: 0.133)
-        default: Color(red: 0.149, green: 0.149, blue: 0.169)
+    static func background(_ page: DesktopPage) -> LinearGradient {
+        let palette: (UInt32, UInt32)
+        switch page {
+        case .ai: palette = (0x21343c, 0x172229)
+        default:
+            switch page.primary {
+            case .clean: palette = (0x28324f, 0x1c2132)
+            case .apps: palette = (0x442522, 0x2a1a1d)
+            case .optimize: palette = (0x3a3734, 0x242324)
+            case .disk: palette = (0x523019, 0x312019)
+            case .status: palette = (0x49391d, 0x2b2419)
+            default: palette = (0x30323a, 0x202127)
+            }
         }
+        return LinearGradient(stops: [.init(color: color(palette.0), location: 0),
+                                      .init(color: color(palette.1), location: 0.72)],
+                              startPoint: .top, endPoint: .bottom)
     }
+
+    static func color(_ rgb: UInt32) -> Color {
+        Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
+              blue: Double(rgb & 255) / 255)
+    }
+
+    static let mint = color(0x68d5ae)
+    static let blue = color(0x75aff7)
+    static let amber = color(0xe9bc7a)
+    static let line = Color.white.opacity(0.09)
+    static let surface = Color.white.opacity(0.055)
 
     static func accent(_ page: DesktopPage) -> Color {
         switch page.primary {
@@ -28,36 +47,136 @@ enum DashboardTheme {
     }
 }
 
-/// Native-drawn centerpiece: a shaded sphere with an orbital ring. No photo,
-/// no official brand mark, no cropped reference image.
+/// The reference supplies composition, not artwork. These static procedural
+/// textures are drawn locally without importing images from the reference app.
 struct DashboardCenterpiece: View {
-    let accent: Color
+    let page: DesktopPage
+    let diameter: CGFloat
+
+    private var palette: (UInt32, UInt32, UInt32) {
+        switch page {
+        case .clean: (0x526eef, 0x254b9e, 0x77ead1)
+        case .disk: (0xffddac, 0xa86a42, 0xffedd5)
+        case .ai: (0xbacfd1, 0x4e6870, 0xe6f8e9)
+        default: (0xc9c5be, 0x747270, 0xf3eae0)
+        }
+    }
 
     var body: some View {
+        let (light, mid, highlight) = palette
+        let edge = DashboardTheme.color(highlight)
         ZStack {
-            Circle()
-                .fill(accent.opacity(0.18))
-                .frame(width: 280, height: 280)
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [accent.opacity(0.95), accent.opacity(0.35), Color(red: 0.10, green: 0.10, blue: 0.12)],
-                        center: .topLeading,
-                        startRadius: 12,
-                        endRadius: 130
-                    )
-                )
-                .frame(width: 190, height: 190)
-            Ellipse()
-                .stroke(accent.opacity(0.35), lineWidth: 1.5)
-                .frame(width: 270, height: 92)
-                .rotationEffect(.degrees(-18))
-            Circle()
-                .fill(accent.opacity(0.8))
-                .frame(width: 10, height: 10)
-                .offset(x: 96, y: -34)
+            Circle().fill(DashboardTheme.color(mid).opacity(0.30)).blur(radius: diameter * 0.19)
+                .padding(diameter * 0.04)
+            Circle().fill(RadialGradient(colors: [DashboardTheme.color(light), DashboardTheme.color(mid)],
+                                         center: .init(x: 0.25, y: 0.30), startRadius: 0, endRadius: diameter * 0.83))
+            texture(tint: edge).clipShape(Circle())
+            Circle().fill(RadialGradient(stops: [.init(color: .clear, location: 0.27),
+                                                .init(color: .black.opacity(0.12), location: 0.57),
+                                                .init(color: .black.opacity(0.80), location: 1)],
+                                         center: .init(x: 0.27, y: 0.29), startRadius: 0, endRadius: diameter * 0.87))
+            Circle().strokeBorder(LinearGradient(colors: [edge.opacity(0.75), edge.opacity(0.13), .clear],
+                                                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
         }
+        .frame(width: diameter, height: diameter)
         .accessibilityHidden(true)
+    }
+
+    private func texture(tint: Color) -> some View {
+        Canvas { context, size in
+            let d = size.width
+            if page == .clean || page == .disk {
+                // Layer uneven flow bands; their positions curve around the globe.
+                for line in 0..<76 {
+                    let base = CGFloat(line) / 75
+                    var path = Path()
+                    for step in 0...64 {
+                        let x = CGFloat(step) / 64
+                        let y = base + (base - 0.52) * sin(x * .pi) * 0.33
+                            + sin(x * 11 + base * 28) * (page == .clean ? 0.049 : 0.016)
+                            + sin(x * 32 + base * 14) * 0.013 + sin(x * 58 - base * 24) * 0.003
+                        let point = CGPoint(x: x * d, y: y * d)
+                        if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    let opacity = grain(line, 3) * (page == .clean ? 0.34 : 0.60)
+                    context.stroke(path, with: .color((line % 4 == 0 ? Color.black : tint).opacity(opacity)),
+                                   style: StrokeStyle(lineWidth: d * (0.004 + grain(line, 9) * 0.018), lineCap: .round))
+                }
+            } else {
+                for i in 0..<66 {
+                    let x = grain(i, 2), y = grain(i, 5)
+                    let w = d * (0.018 + pow(grain(i, 8), 4) * 0.19)
+                    let rect = CGRect(x: x * d, y: y * d, width: w, height: w * (0.56 + grain(i, 1) * 0.42))
+                    let crater = Path(ellipseIn: rect)
+                    context.fill(crater, with: .radialGradient(.init(colors: [.black.opacity(0.23), .black.opacity(0.08), .clear]),
+                                                              center: CGPoint(x: rect.midX, y: rect.midY), startRadius: 0, endRadius: w / 2))
+                    context.stroke(crater, with: .linearGradient(.init(colors: [.black.opacity(0.23), .clear, tint.opacity(0.31)]),
+                                                                 startPoint: rect.origin, endPoint: CGPoint(x: rect.maxX, y: rect.maxY)), lineWidth: d * 0.006)
+                }
+            }
+            for i in 0..<2600 {
+                let w = 0.35 + grain(i, 37) * 1.8
+                let rect = CGRect(x: grain(i, 11) * d, y: grain(i, 21) * d, width: w, height: w * 0.75)
+                context.fill(Path(ellipseIn: rect), with: .color((i % 2 == 0 ? tint : Color.black).opacity(grain(i, 17) * 0.23)))
+            }
+        }
+    }
+
+    private func grain(_ index: Int, _ salt: Int) -> CGFloat {
+        var key = UInt64(index + 1) &* 0x9e3779b97f4a7c15 &+ UInt64(salt)
+        key = (key ^ (key >> 30)) &* 0xbf58476d1ce4e5b9
+        key = (key ^ (key >> 27)) &* 0x94d049bb133111eb
+        return CGFloat((key ^ (key >> 31)) & 0xffff) / 65535
+    }
+}
+
+struct DashboardHero<Actions: View>: View {
+    let page: DesktopPage
+    let note: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            let diameter = min(248, width * 0.28, height * 0.39)
+            ZStack {
+                DashboardCenterpiece(page: page, diameter: diameter)
+                    .position(x: width / 2, y: height * 0.38)
+                if page == .clean {
+                    DashboardCenterpiece(page: .optimize, diameter: diameter * 0.16)
+                        .position(x: width * 0.79, y: height * 0.15)
+                }
+                VStack(spacing: 22) {
+                    Text(note)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.73))
+                        .multilineTextAlignment(.center)
+                    actions
+                }
+                .frame(maxWidth: min(width - 32, 650))
+                .position(x: width / 2, y: height * (height < 500 ? 0.80 : 0.78))
+            }
+        }
+    }
+}
+
+struct DashboardHeroButtonStyle: ButtonStyle {
+    var sampleAppearance = false
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let filled = isEnabled || sampleAppearance
+        return configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .frame(width: 236, height: 46)
+            .foregroundStyle(filled ? Color.black.opacity(0.9) : Color.white.opacity(0.70))
+            .background(filled ? Color.white.opacity(hovered ? 0.88 : 0.97) : DashboardTheme.surface, in: Capsule())
+            .overlay { if !filled { RoundedRectangle(cornerRadius: 23).strokeBorder(DashboardTheme.line) } }
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .onHover { hovered = isEnabled && $0 }
     }
 }
 

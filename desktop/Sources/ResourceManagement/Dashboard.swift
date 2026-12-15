@@ -86,8 +86,8 @@ struct Dashboard: View {
 
     /// Offscreen / test injection. `preview == true` never launches a real
     /// machine read, file picker, host-data read or system prompt; any data
-    /// shown is the deterministic fixture from `PreviewSample`. Buttons stay
-    /// visible in the same disabled state as production.
+    /// shown is deterministic fixture data. A preview may mimic the normal
+    /// appearance of a disabled button, but does not enable its action.
     let preview: Bool
     let previewDisk: DiskReport?
     let previewLargeFiles: Bool
@@ -192,6 +192,13 @@ struct Dashboard: View {
                 chrome
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        if menuOpen {
+                            Color.clear.contentShape(Rectangle())
+                                .onTapGesture { menuOpen = false }
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .preferredColorScheme(.dark)
@@ -239,33 +246,28 @@ struct Dashboard: View {
     // MARK: - Top navigation
 
     private var topBar: some View {
-        ZStack(alignment: .top) {
-            HStack {
-                Spacer()
-                localBadge
-            }
-            HStack {
-                Spacer()
-                navCluster
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 14)
-        .zIndex(1)
+        navCluster
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .trailing) { localBadge }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 7)
+            .zIndex(1)
     }
 
     private var navCluster: some View {
-        HStack(spacing: 6) {
-            logoButton
+        HStack(spacing: 0) {
+            logoButton.padding(.trailing, 10)
             ForEach(DesktopPage.primaryTabs, id: \.self) { tab in primaryTab(tab) }
         }
-        .padding(6)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(4)
+        .background(DashboardTheme.surface, in: Capsule())
+        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
         .overlay(alignment: .topLeading) {
             if menuOpen {
                 MainMenuDropdown(navigate: navigate)
-                    .offset(y: 48)
+                    .fixedSize()
+                    .offset(x: -4, y: 50)
             }
         }
     }
@@ -287,7 +289,8 @@ struct Dashboard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("menu.toggle")
-        .accessibilityLabel("主菜单")
+        .accessibilityLabel("更多")
+        .accessibilityValue(menuOpen ? "已展开" : "已收起")
     }
 
     private func primaryTab(_ tab: DesktopPage) -> some View {
@@ -296,11 +299,11 @@ struct Dashboard: View {
             navigate(tab)
         } label: {
             Text(tab.title)
-                .font(.body.weight(active ? .semibold : .regular))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(active ? Color.white : Color.clear, in: Capsule())
-                .foregroundStyle(active ? Color.black : Color.primary)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 69, height: 35)
+                .background(active ? Color.white.opacity(0.98) : Color.clear, in: Capsule())
+                .foregroundStyle(active ? Color.black : Color.white.opacity(0.65))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("route.\(tab.rawValue)")
@@ -311,13 +314,14 @@ struct Dashboard: View {
     /// flow exists in this pass; the badge states the fact instead of a brand.
     private var localBadge: some View {
         HStack(spacing: 6) {
-            Circle().fill(Color.secondary).frame(width: 8, height: 8)
-            Text("本地只读版").font(.callout)
+            Circle().fill(DashboardTheme.mint).frame(width: 6, height: 6)
+            Text("本地只读版").font(.system(size: 11, weight: .medium))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(.quaternary, in: Capsule())
-        .foregroundStyle(.primary)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(DashboardTheme.mint.opacity(0.10), in: Capsule())
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(DashboardTheme.mint.opacity(0.24)).allowsHitTesting(false) }
+        .foregroundStyle(.white.opacity(0.77))
         .accessibilityIdentifier("build.readonly")
         .accessibilityLabel("本地只读版：无激活或购买入口")
     }
@@ -372,7 +376,8 @@ struct Dashboard: View {
             onOpenExclusions: { showingExclusions = true },
             onRetryRules: { _ = exclusionPreferences.reloadRules() },
             onExcludePath: { path in editExclusions { try $0.addPath(path) } },
-            onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } }
+            onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } },
+            onOpenAI: { navigate(.ai) }
         )
 #if DEBUG
         observeClean?(page, applyPickedFolder)

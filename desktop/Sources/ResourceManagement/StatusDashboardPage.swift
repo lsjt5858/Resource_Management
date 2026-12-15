@@ -1,8 +1,8 @@
 import ResourceCore
 import SwiftUI
 
-/// Status dashboard (reference 06). Only supported snapshot evidence is rendered;
-/// GPU, live network rates and fan telemetry stay separate placeholders.
+/// The eight overview cards share a row height. All dashboard values come from
+/// the existing read-only snapshot; unavailable telemetry stays unavailable.
 struct StatusDashboardPage: View {
     let preview: Bool
     let busy: Bool
@@ -14,15 +14,12 @@ struct StatusDashboardPage: View {
     var previewHealthExpanded = false
     var onDiagnostics: (() -> Void)? = nil
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12),
-                           GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 11) {
                 header
                 StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
-                LazyVGrid(columns: columns, spacing: 12) {
+                StatusCardGrid {
                     healthCard
                     cpuCard
                     GPUEvidenceCard(gpus: snapshot?.gpu)
@@ -32,25 +29,23 @@ struct StatusDashboardPage: View {
                     PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
                     PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
                 }
+                processCard
                 if let breakdown = snapshot?.healthBreakdown {
                     DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
                         HealthBreakdownView(breakdown: breakdown)
                             .padding(.top, 8)
                     } label: {
-                        HStack(spacing: 8) {
-                            Text("查看健康评分依据").font(.callout)
-                            PlaceholderBadge(text: "待对图")
-                        }
+                        Text("查看健康评分依据").font(.callout)
                     }
                 }
-                processCard
-                StatusCard(title: "蓝牙配件电量", trailing: "待对图") {
+                StatusCard(title: "蓝牙配件电量", trailing: nil) {
                     BluetoothAccessoryContent(accessories: snapshot?.bluetooth)
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
@@ -69,8 +64,22 @@ struct StatusDashboardPage: View {
     }
 
     private var healthCard: some View {
-        StatusCard(title: "健康分", trailing: snapshot?.health_score == nil ? "未评定" : nil) {
-            Text(healthValue).font(.title.monospacedDigit())
+        StatusCard(title: "健康度", trailing: snapshot?.health_score == nil ? "未评定" : nil) {
+            ZStack(alignment: .leading) {
+                if snapshot?.health_score != nil {
+                    DashboardCenterpiece(page: .disk, diameter: 57)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 2)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(healthValue).font(.system(size: 33, weight: .semibold, design: .rounded).monospacedDigit())
+                    if let message = snapshot?.health_score_msg, !message.isEmpty {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.trailing, snapshot?.health_score == nil ? 0 : 69)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let collected = snapshot?.collected_at {
                 Text("快照：\(collected)").font(.caption).foregroundStyle(.secondary)
             }
@@ -84,13 +93,17 @@ struct StatusDashboardPage: View {
 
     private var cpuCard: some View {
         StatusCard(title: "CPU", trailing: nil) {
-            Text(DashboardFormat.percent(snapshot?.cpu?.usage))
-                .font(.title2.monospacedDigit())
-            if let cores = snapshot?.cpu?.logical_cpu {
-                Text("\(cores) 个逻辑核心").font(.caption).foregroundStyle(.secondary)
+            if let usage = snapshot?.cpu?.usage {
+                Text(DashboardFormat.percent(usage))
+                    .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
+            } else {
+                Text("未采集 CPU 使用率").font(.callout).foregroundStyle(.secondary)
             }
             if let perCore = snapshot?.cpu?.per_core, !perCore.isEmpty {
                 coreBars(perCore)
+            }
+            if let cores = snapshot?.cpu?.logical_cpu {
+                Text("\(cores) 个逻辑核心").font(.caption).foregroundStyle(.secondary)
             }
             CpuCoreEvidenceContent(cpu: snapshot?.cpu)
         }
@@ -100,17 +113,20 @@ struct StatusDashboardPage: View {
         HStack(alignment: .bottom, spacing: 3) {
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.green.opacity(0.7))
-                    .frame(width: 8, height: max(4, min(28, CGFloat(value / 100) * 28)))
+                    .fill(LinearGradient(colors: [DashboardTheme.mint, DashboardTheme.blue.opacity(0.36)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(height: max(3, min(27, CGFloat(value / 100) * 27)))
             }
         }
-        .padding(.top, 4)
+        .frame(height: 27, alignment: .bottom)
+        .accessibilityHidden(true)
     }
 
     private var memoryCard: some View {
         StatusCard(title: "内存", trailing: nil) {
             Text(DashboardFormat.percent(snapshot?.memory?.used_percent))
-                .font(.title2.monospacedDigit())
+                .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
+            StatusUtilizationTrack(percent: snapshot?.memory?.used_percent, tint: DashboardTheme.amber)
             if let used = snapshot?.memory?.used {
                 Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
             }
@@ -140,6 +156,10 @@ struct StatusDashboardPage: View {
                         }
                         Text("已用 \(DashboardFormat.bytes(disk.used)) · \(DashboardFormat.percent(disk.used_percent))")
                             .font(.caption).foregroundStyle(.secondary)
+                        if disk.mount == "/" {
+                            StatusUtilizationTrack(percent: disk.used_percent, tint: DashboardTheme.blue)
+                                .padding(.top, 3)
+                        }
                         if let free = disk.free {
                             Text("空闲 \(DashboardFormat.bytes(free))").font(.caption).foregroundStyle(.secondary)
                         }
@@ -169,7 +189,7 @@ struct StatusDashboardPage: View {
     }
 
     private var processCard: some View {
-        StatusCard(title: "CPU 进程榜（最多 5 项）", trailing: "待对图") {
+        StatusCard(title: "CPU 进程榜（最多 \(ProcessRanking.displayLimit) 项）", trailing: nil) {
             ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview)
         }
     }
@@ -242,23 +262,102 @@ enum MemoryPressureSummary: Equatable {
     }
 }
 
+private struct StatusCardGrid: Layout {
+    private let gap: CGFloat = 11
+
+    private func metrics(width: CGFloat, subviews: Subviews) -> (widths: [CGFloat], heights: [CGFloat]) {
+        let weights: [CGFloat] = width >= 740 ? [1.38, 1, 1, 1] : [1, 1]
+        let available = max(0, width - CGFloat(weights.count - 1) * gap)
+        let totalWeight = weights.reduce(0, +)
+        let widths = weights.map { available * $0 / totalWeight }
+        let heights = stride(from: 0, to: subviews.count, by: widths.count).map { start in
+            let height = (0..<min(widths.count, subviews.count - start)).map { index in
+                subviews[start + index].sizeThatFits(.init(width: widths[index], height: nil)).height
+            }.max() ?? 0
+            return max(widths.count == 4 ? 143 : 98, height)
+        }
+        return (widths, heights)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        let width = proposal.width ?? 820
+        let heights = metrics(width: width, subviews: subviews).heights
+        return CGSize(width: width, height: heights.reduce(0, +) + gap * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        let (widths, heights) = metrics(width: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for (row, height) in heights.enumerated() {
+            var x = bounds.minX
+            for (column, width) in widths.enumerated() {
+                let index = row * widths.count + column
+                guard index < subviews.count else { return }
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                                       proposal: .init(width: width, height: height))
+                x += width + gap
+            }
+            y += height + gap
+        }
+    }
+}
+
 private struct StatusCard<Content: View>: View {
     let title: String
     let trailing: String?
     @ViewBuilder let content: Content
 
+    private var symbol: (String, Color) {
+        switch title {
+        case "健康度": ("sun.max", DashboardTheme.mint)
+        case "CPU": ("cpu", DashboardTheme.mint)
+        case "GPU": ("rectangle.connected.to.line.below", DashboardTheme.amber)
+        case "内存": ("memorychip", DashboardTheme.amber)
+        case "电池": ("battery.100", DashboardTheme.mint)
+        case "可用空间": ("internaldrive", DashboardTheme.blue)
+        case "网络": ("globe", DashboardTheme.blue)
+        case "风扇": ("fan", DashboardTheme.amber)
+        default: ("list.bullet", .secondary)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.subheadline.weight(.medium))
-                Spacer()
-                if let trailing { Text(trailing).font(.caption).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol.0).foregroundStyle(symbol.1).accessibilityHidden(true)
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.84))
+                Spacer(minLength: 4)
+                if let trailing {
+                    Text(trailing).font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 5))
+                }
             }
             content
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .padding(13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 13))
+        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+    }
+}
+
+private struct StatusUtilizationTrack: View {
+    let percent: Double?
+    let tint: Color
+
+    var body: some View {
+        if let percent, percent.isFinite, (0...100).contains(percent) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DashboardTheme.surface)
+                    Capsule().fill(LinearGradient(colors: [tint.opacity(0.40), tint], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: geometry.size.width * percent / 100)
+                }
+            }
+            .frame(height: 6)
+            .accessibilityHidden(true)
+        }
     }
 }
 

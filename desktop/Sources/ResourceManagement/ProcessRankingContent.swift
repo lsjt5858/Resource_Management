@@ -13,15 +13,11 @@ struct ProcessRankingContent: View {
         let topRows = ranking?.rows?.prefix(ProcessRanking.displayLimit)
         let shown = ranking?.displayedIndices(matching: query) ?? []
         let activeIndex = selection?.visibleIndex(in: ranking, among: shown)
-        VStack(alignment: .leading, spacing: 8) {
-            sampleDetails
-            TextField("榜内搜索：名称或精确 PID", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 320)
-                .disabled(topRows?.isEmpty != false)
-                .focused($searchFocused)
-                .focusedSceneValue(\.dashboardFind, preview || topRows?.isEmpty != false ? nil : focusSearch)
-                .accessibilityIdentifier("status.processSearch")
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
+                sampleDetails
+                searchField(enabled: topRows?.isEmpty == false)
+            }
 
             if let ranking, let topRows {
                 if topRows.isEmpty {
@@ -29,6 +25,16 @@ struct ProcessRankingContent: View {
                 } else if shown.isEmpty {
                     notice("没有匹配的进程")
                 } else {
+                    ViewThatFits(in: .horizontal) {
+                        ProcessRankingColumns {
+                            Text("名称").frame(maxWidth: .infinity, alignment: .leading)
+                        } memory: { Text("内存") } cpu: { Text("% CPU") } energy: { Text("能耗") } pid: { Text("PID") }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Text("名称 · CPU · 驻留内存 · PID").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.leading, 9).padding(.trailing, 30).padding(.vertical, 6)
+                    .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 6))
                     ForEach(shown, id: \.self) { index in
                         if index != shown.first { Divider().accessibilityHidden(true) }
                         let isOpen = activeIndex == index
@@ -37,11 +43,14 @@ struct ProcessRankingContent: View {
                         } label: {
                             HStack(spacing: 8) {
                                 RankingRow(row: topRows[index])
-                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                                Image(systemName: isOpen ? "chevron.down" : "ellipsis")
                                     .font(.caption)
+                                    .frame(width: 13)
                                     .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -59,6 +68,23 @@ struct ProcessRankingContent: View {
         .onChange(of: activeIndex) { _, index in
             if index == nil { selection = nil }
         }
+    }
+
+    private func searchField(enabled: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("榜内搜索：名称或精确 PID", text: $query)
+                .textFieldStyle(.plain)
+                .disabled(!enabled)
+                .focused($searchFocused)
+                .focusedSceneValue(\.dashboardFind, preview || !enabled ? nil : focusSearch)
+                .accessibilityIdentifier("status.processSearch")
+        }
+        .font(.caption)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: 240, minHeight: 25)
+        .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
     }
 
     private func focusSearch() {
@@ -90,18 +116,53 @@ struct ProcessRankingContent: View {
     }
 }
 
+private struct ProcessRankingColumns<Name: View, Memory: View, CPU: View, Energy: View, PID: View>: View {
+    @ViewBuilder let name: Name
+    @ViewBuilder let memory: Memory
+    @ViewBuilder let cpu: CPU
+    @ViewBuilder let energy: Energy
+    @ViewBuilder let pid: PID
+
+    var body: some View {
+        HStack(spacing: 12) {
+            name.frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
+            memory.frame(width: 126, alignment: .trailing)
+            cpu.frame(width: 148, alignment: .trailing)
+            energy.frame(width: 54, alignment: .trailing)
+            pid.frame(width: 70, alignment: .trailing)
+        }
+    }
+}
+
 private struct RankingRow: View {
     let row: ProcessRanking.Row
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                name.lineLimit(1)
-                pid
-                Spacer(minLength: 12)
-                cpu.frame(minWidth: 96, alignment: .trailing)
-                memory.frame(minWidth: 130, alignment: .trailing)
-            }
+            ProcessRankingColumns {
+                HStack(spacing: 7) {
+                    Image(systemName: "app.dashed").foregroundStyle(DashboardTheme.amber).accessibilityHidden(true)
+                    name.lineLimit(1)
+                }
+            } memory: {
+                memory
+            } cpu: {
+                HStack(spacing: 8) {
+                    if let usage = row.cpuPercent {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(DashboardTheme.line)
+                            Capsule().fill(usage >= 50 ? DashboardTheme.amber : Color.white.opacity(0.48))
+                                .frame(width: 39 * min(usage, 100) / 100)
+                        }
+                        .frame(width: 39, height: 5)
+                        .accessibilityHidden(true)
+                    }
+                    cpu
+                }
+            } energy: {
+                Text("—").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("能耗未采集")
+            } pid: { pid }
             VStack(alignment: .leading, spacing: 4) {
                 name.lineLimit(2)
                 ViewThatFits(in: .horizontal) {

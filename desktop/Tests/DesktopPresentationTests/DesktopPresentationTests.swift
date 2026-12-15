@@ -15,6 +15,25 @@ import Testing
         #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .ai, .preferencesTools, .speed])
     }
 
+    @MainActor @Test func mainMenuKeepsStableOrderAndDoesNotDispatchUnwiredActions() {
+        let entries = MainMenuDropdown.entries
+        let groupHeads = entries.filter(\.dividerBefore).map(\.id)
+        #expect(entries.map(\.id) == [
+            "keepAwake", "cleanScreen", "externalDisplay", "fanCooling", "hideDesktop",
+            "network", "ai", "diagnostics", "settings", "appUpdate", "about"
+        ])
+        #expect(Set(entries.map(\.id)).count == entries.count)
+        #expect(groupHeads == ["network", "settings"])
+        #expect(entries.compactMap(\.route) == [.network, .ai, .diagnostics, .preferencesGeneral, .about])
+        let tools = SettingsAuxiliaryView.toolsSections.flatMap(\.rows).first { $0.title == "系统工具" }
+        var routed: DesktopPage?
+        tools?.performNavigation { routed = $0 }
+        #expect(routed == .tools)
+        #expect(entries.filter { $0.route == nil }.map(\.id) == [
+            "keepAwake", "cleanScreen", "externalDisplay", "fanCooling", "hideDesktop", "appUpdate"
+        ])
+    }
+
     struct Record: Codable {
         let id, title: String
         let reference: String?
@@ -69,8 +88,16 @@ import Testing
             try await render(view, page.rawValue, page.title, reference: page.referenceImage, size: CGSize(width: 1000, height: height))
         }
 
+        let appsPreview = Dashboard(exclusionPreferences: preferences, initialPage: .apps, preview: true,
+                                    softwareScenario: .result)
+        try await render(appsPreview, "apps-result", "已装软件 · 应用清单")
+        try await render(appsPreview, "apps-compact", "已装软件 · 最小窗口", size: CGSize(width: 820, height: 530))
+        for page in [DesktopPage.clean, .optimize, .disk] {
+            try await render(Dashboard(exclusionPreferences: preferences, initialPage: page, preview: true),
+                             page.rawValue + "-compact", page.title + " · 最小窗口", size: CGSize(width: 820, height: 530))
+        }
         try await render(Dashboard(exclusionPreferences: preferences, initialPage: .apps, preview: true,
-                                   previewSizeFilter: .unknown), "appsFiltered", "已装软件 · 容量未知筛选")
+                                   previewSizeFilter: .unknown, softwareScenario: .result), "appsFiltered", "已装软件 · 容量未知筛选")
         for scenario in [SoftwarePreviewScenario.result, .empty, .failure] {
             for page in [DesktopPage.startup, .updates] {
                 let title: String
@@ -118,6 +145,20 @@ import Testing
             try await render(Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
                                        previewSnapshot: sample), id, title, size: CGSize(width: 1000, height: 960))
         }
+        let overviewSample = try JSONDecoder().decode(Snapshot.self, from: Data(#"""
+            {"health_score":92,"health_score_msg":"示例：状态良好",
+             "cpu":{"usage":14.8,"logical_cpu":8,"per_core":[7,22,9,18,13,32,10,7.4],"load1":1.34,"load5":1.12,"load15":0.74},
+             "gpu":[{"name":"样例 GPU","usage":18.6,"core_count":12}],
+             "memory":{"total":17179869184,"used":6871947674,"used_percent":40,"pressure":"normal"},
+             "batteries":[{"percent":81,"status":"Discharging","health":"Normal","cycle_count":62,"capacity":97}],
+             "disks":[{"mount":"/","device":"sample","total":500000000000,"used":180000000000,"used_percent":36,"free":320000000000,"available":320000000000}],
+             "process_collected_at":"2026-01-02T03:04:56Z","process_stale":false,
+             "top_processes":[{"name":"示例渲染器","pid":240,"ppid":1,"cpu":36.1,"memory_bytes":536870912},{"name":"示例编辑器","pid":302,"ppid":1,"cpu":12.7,"memory_bytes":268435456},{"name":"示例服务","pid":640,"ppid":1,"cpu":4.5,"memory_bytes":67108864}]}
+            """#.utf8))
+        let statusOverview = Dashboard(exclusionPreferences: preferences, initialPage: .status, preview: true,
+                                       previewSnapshot: overviewSample)
+        try await render(statusOverview, "statusOverview", "状态 · 仪表盘与进程表", size: CGSize(width: 1000, height: 780))
+        try await render(statusOverview, "status-compact", "状态 · 最小窗口", size: CGSize(width: 820, height: 530))
         let alertSample = try JSONDecoder().decode(Snapshot.self, from: Data(#"""
             {"disks":[{"mount":"/","device":"sample","total":250000000000,"used":232000000000,"used_percent":92.8}],
              "bluetooth":[{"name":"示例耳机","connected":true,"battery":"55%, Left 0%, Right 70%, Case 19%"}]}
@@ -167,10 +208,14 @@ import Testing
         growthSession.accept(try growthSample(folder: 32768, file: 65536), forSelectedPath: "/示例项目")
         let growthReport = try growthSample(folder: 65536, file: 32768)
         growthSession.accept(growthReport, forSelectedPath: "/示例项目")
+        guard let growthResult = growthSession.result else {
+            Issue.record("The growth fixture must contain a comparison before rendering.")
+            return
+        }
         let diskGrowth = DashboardDiskPage(preview: true, busy: false, report: growthReport, directory: nil,
                             onChooseDirectory: {}, onRefresh: {}, onStop: {}, onPick: { _ in },
                             onReveal: { _, _ in }, showLargeFiles: .constant(false))
-            .withGrowth(try #require(growthSession.result))
+            .withGrowth(growthResult)
         try await render(diskGrowth, "diskGrowth", "分析 · 同目录扫描增长与减量")
         try await render(DiagnosticsPage(snapshot: nil, preview: true, navigate: { _ in }),
                          "diagnosticsEmpty", "诊断 · 尚无状态快照")
@@ -193,8 +238,12 @@ import Testing
         try await render(tagged(CandidateReviewSummaryView(session: session, selectionRevision: session.selectionRevision)), "candidateSelection", "清理 · 已选清单", size: CGSize(width: 650, height: 500))
         try preferences.update { try $0.addPath("/示例项目/node_modules/保留.txt"); $0.setCategory(.build, excluded: true) }
         try await render(tagged(CandidateExclusionsView(preferences: preferences)), "candidateRules", "清理 · 排除规则", size: CGSize(width: 720, height: 560))
-        try #require(pages.count == DesktopPage.allCases.count + 27 + statusCases.count)
-        try #require(Set(pages.map(\.id)).count == pages.count)
+        let firstBatchPreviews: Set<String> = ["apps-result", "apps-compact", "clean-compact", "optimize-compact",
+                                               "disk-compact", "statusOverview", "status-compact"]
+        let ids = Set(pages.map(\.id))
+        try #require(firstBatchPreviews.isSubset(of: ids))
+        try #require(pages.count == DesktopPage.allCases.count + 27 + statusCases.count + firstBatchPreviews.count)
+        try #require(ids.count == pages.count)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(pages).write(to: dir.appendingPathComponent("manifest.json"), options: .withoutOverwriting)
     }

@@ -14,20 +14,18 @@ struct PlaceholderDashboardPage: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            DashboardCenterpiece(accent: DashboardTheme.accent(page.primary))
-            Text(page.title).font(.largeTitle.weight(.semibold))
-            Text(note).font(.callout).foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                Button(action: {}) { Text(buttonTitle) }
+        DashboardHero(page: page, note: note) {
+            VStack(spacing: 12) {
+                Button(buttonTitle, action: {})
+                    .buttonStyle(DashboardHeroButtonStyle())
                     .disabled(true)
-                    .buttonStyle(.bordered)
-                PlaceholderBadge(text: statusBadge)
-                if preview { SampleBadge() }
+                    .accessibilityHint("此功能尚未接入")
+                HStack(spacing: 12) {
+                    PlaceholderBadge(text: statusBadge)
+                    if preview { SampleBadge() }
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
     }
 
     private var buttonTitle: String {

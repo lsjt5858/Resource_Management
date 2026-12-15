@@ -43,9 +43,14 @@ struct SettingsAuxiliaryView: View {
 
     private var statusPanelSettings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("应用内状态面板")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("应用内状态面板")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("打开状态面板") { navigate(.menuPanel) }
+                    .accessibilityIdentifier("route.menuPanel")
+            }
             Toggle("自定义状态面板", isOn: $customization.isEnabled)
                 .accessibilityIdentifier("statusPanel.customization.enabled")
             if customization.isEnabled {
@@ -242,6 +247,9 @@ extension SettingsAuxiliaryView {
     ]
 
     static let toolsSections: [SettingsSection] = [
+        SettingsSection(heading: "应用工具", rows: [
+            SettingsRow(title: "系统工具", description: "查看应用内已有的只读系统工具", control: .navigation(.tools, label: "打开"))
+        ]),
         SettingsSection(heading: "保持常亮", rows: [
             SettingsRow(title: "常亮模式", description: "合盖后屏幕不熄灭，任务继续运行", control: .unconfiguredMenu),
             SettingsRow(title: "显示常亮图标", description: "常亮开启时在菜单栏显示咖啡杯图标", control: .unconfiguredToggle),

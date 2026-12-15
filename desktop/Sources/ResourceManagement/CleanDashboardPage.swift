@@ -19,24 +19,35 @@ struct CleanDashboardPage: View {
     let onExcludePath: (String) -> Void
     let onExcludeCategory: (CandidateScan.Category) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            hero
-            reviewSection
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
+    var onOpenAI: (() -> Void)? = nil
 
-    private var hero: some View {
-        VStack(spacing: 16) {
-            DashboardCenterpiece(accent: DashboardTheme.accent(.clean))
-            Text("只读审查项目依赖、构建产物与测试缓存；本页不执行清理。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            actionRow
+    var body: some View {
+        if preview || (candidateRoot == nil && rulesAvailable) {
+            DashboardHero(page: .clean, note: "查看项目中的依赖、构建产物与缓存，不删除文件。") {
+                VStack(spacing: 12) {
+                    Button("扫描项目…", action: onChooseProject)
+                        .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                        .disabled(preview)
+                        .help("先选择项目根目录，再进行只读扫描")
+                    HStack(spacing: 15) {
+                        Button("排除规则…", action: onOpenExclusions).buttonStyle(.link).disabled(preview)
+                        if let onOpenAI {
+                            Button("AI 工具清理与维护", action: onOpenAI).buttonStyle(.link)
+                                .help("查看入口；当前未接入扫描或清理")
+                        }
+                        if preview { SampleBadge() }
+                    }
+                    .font(.caption)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                actionRow
+                reviewSection
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity)
     }
 
     private var actionRow: some View {

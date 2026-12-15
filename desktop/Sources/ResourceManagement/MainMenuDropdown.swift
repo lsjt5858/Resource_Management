@@ -8,41 +8,54 @@ import SwiftUI
 struct MainMenuDropdown: View {
     let navigate: (DesktopPage) -> Void
 
-    private struct Entry: Identifiable {
-        let id = UUID()
+    struct Entry: Identifiable {
+        let id: String
         let title: String
         let icon: String
         let route: DesktopPage?
         let dividerBefore: Bool
+
+        init(_ id: String, _ title: String, _ icon: String, route: DesktopPage? = nil, dividerBefore: Bool = false) {
+            self.id = id
+            self.title = title
+            self.icon = icon
+            self.route = route
+            self.dividerBefore = dividerBefore
+        }
     }
 
-    private let entries: [Entry] = [
-        Entry(title: "保持常亮", icon: "lamp", route: nil, dividerBefore: false),
-        Entry(title: "清洁屏幕", icon: "sparkles", route: nil, dividerBefore: false),
-        Entry(title: "关闭外屏", icon: "display", route: nil, dividerBefore: false),
-        Entry(title: "风扇降温", icon: "fan", route: nil, dividerBefore: false),
-        Entry(title: "隐藏桌面", icon: "desktopcomputer", route: nil, dividerBefore: false),
-        Entry(title: "网络与测速", icon: "network", route: .network, dividerBefore: true),
-        Entry(title: "AI 工具清理", icon: "cpu", route: .ai, dividerBefore: false),
-        Entry(title: "运行诊断", icon: "stethoscope", route: .diagnostics, dividerBefore: false),
-        Entry(title: "系统工具", icon: "wrench.and.screwdriver", route: .tools, dividerBefore: false),
-        Entry(title: "状态面板", icon: "menubar.arrow.up.rectangle", route: .menuPanel, dividerBefore: false),
-        Entry(title: "设置", icon: "gearshape", route: .preferencesGeneral, dividerBefore: true),
-        Entry(title: "检查更新", icon: "arrow.trianglehead.clockwise.rotate.90", route: nil, dividerBefore: false),
-        Entry(title: "关于本应用", icon: "info.circle", route: .about, dividerBefore: false)
+    // Stable identities survive Dashboard redraws and do not depend on translated labels.
+    static let entries: [Entry] = [
+        Entry("keepAwake", "保持常亮", "cup.and.saucer"),
+        Entry("cleanScreen", "清洁屏幕", "sparkles"),
+        Entry("externalDisplay", "关闭外屏", "display.2"),
+        Entry("fanCooling", "风扇降温", "fan"),
+        Entry("hideDesktop", "隐藏桌面", "desktopcomputer"),
+        Entry("network", "网络与测速", "speedometer", route: .network, dividerBefore: true),
+        Entry("ai", "AI 工具清理", "moon", route: .ai),
+        Entry("diagnostics", "运行诊断", "stethoscope", route: .diagnostics),
+        Entry("settings", "设置", "gearshape", route: .preferencesGeneral, dividerBefore: true),
+        Entry("appUpdate", "检查更新", "arrow.clockwise"),
+        Entry("about", "关于本应用", "info.circle", route: .about)
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(entries) { entry in
-                if entry.dividerBefore { Divider().padding(.vertical, 4) }
+            ForEach(Self.entries) { entry in
+                if entry.dividerBefore {
+                    Rectangle().fill(DashboardTheme.line).frame(height: 1).padding(.vertical, 6)
+                }
                 menuEntry(entry)
             }
         }
-        .padding(10)
-        .frame(width: 230)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .padding(9)
+        .frame(width: 190)
+        .background {
+            RoundedRectangle(cornerRadius: 17).fill(.regularMaterial)
+                .overlay { RoundedRectangle(cornerRadius: 17).fill(DashboardTheme.surface) }
+        }
+        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(DashboardTheme.line) }
+        .shadow(color: .black.opacity(0.36), radius: 18, y: 9)
     }
 
     private func menuEntry(_ entry: Entry) -> some View {
@@ -50,18 +63,31 @@ struct MainMenuDropdown: View {
             guard let route = entry.route else { return }
             navigate(route)
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: entry.icon).frame(width: 18)
-                Text(entry.title)
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .foregroundStyle(entry.route == nil ? .secondary : .primary)
+            MenuRowLabel(entry: entry, available: entry.route != nil)
         }
         .buttonStyle(.plain)
         .disabled(entry.route == nil)
-        .accessibilityIdentifier(entry.route.map { "route.\($0.rawValue)" } ?? "menu.disabled.\(entry.title)")
+        .accessibilityIdentifier(entry.route.map { "route.\($0.rawValue)" } ?? "menu.disabled.\(entry.id)")
         .accessibilityLabel(entry.route == nil ? "\(entry.title)：未接入" : entry.title)
+    }
+
+    private struct MenuRowLabel: View {
+        let entry: Entry
+        let available: Bool
+        @State private var hovered = false
+
+        var body: some View {
+            HStack(spacing: 10) {
+                Image(systemName: entry.icon).frame(width: 16)
+                Text(entry.title).font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 29)
+            .foregroundStyle(Color.white.opacity(available ? 0.93 : 0.62))
+            .background(hovered && available ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+        }
     }
 }

@@ -178,25 +178,22 @@ struct DashboardDiskPage: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            DashboardCenterpiece(accent: DashboardTheme.accent(.disk))
-            Text("按占用浏览目录与最大文件；部分或无法读取的结果不计作空目录。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
+        DashboardHero(page: .disk, note: "按占用浏览目录与最大文件，找出空间用在哪里。") {
+            VStack(spacing: 12) {
                 Button("查看空间去向", action: onChooseDirectory)
+                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
                     .disabled(preview)
-                if let onOpenOverview, !preview {
-                    Button("查看整盘概览", action: onOpenOverview)
-                        .help("仅在点按后读取无参机器概览；概览条目不是整盘精确遍历")
+                    .help("选择一个目录进行只读分析")
+                HStack(spacing: 15) {
+                    if let onOpenOverview {
+                        Button("查看整盘概览", action: onOpenOverview).buttonStyle(.link).disabled(preview)
+                            .help("仅在点按后读取无参机器概览；概览条目不是整盘精确遍历")
+                    }
+                    if preview { SampleBadge() }
                 }
-                if preview { SampleBadge() }
-            }
-            if preview {
-                Text("预览样例：未注入目录结果。").font(.callout).foregroundStyle(.secondary)
+                .font(.caption)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func reportBody(_ report: DiskReport) -> some View {
