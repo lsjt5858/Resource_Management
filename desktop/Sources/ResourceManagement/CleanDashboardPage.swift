@@ -34,7 +34,7 @@ struct CleanDashboardPage: View {
                         Button("排除规则…", action: onOpenExclusions).buttonStyle(.link).disabled(preview)
                         if let onOpenAI {
                             Button("AI 工具清理与维护", action: onOpenAI).buttonStyle(.link)
-                                .help("查看入口；当前未接入扫描或清理")
+                                .help("查看入口；可选择目录进行只读盘点，不执行清理")
                         }
                         if preview { SampleBadge() }
                     }

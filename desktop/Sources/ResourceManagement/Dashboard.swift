@@ -107,12 +107,14 @@ struct Dashboard: View {
 
     // Preserved read-only read state.
     @State private var snapshot: Snapshot?
+    @State private var networkSamples: [NetworkTrendSeries.Sample] = []
     @State private var diskPresentation = DiskReportPresentation()
     @State private var diskSystemUsed: UInt64?
     @State private var diskUnavailable = false
     @State private var diskCancelled = false
     @State private var diskReadInProgress = false
     @State private var apps: [InstalledApp]?
+    @State private var knownAppUpdates = AppListEvidence.Updates()
     @State private var appsDroppedRows: Int = 0
     @State private var appsPartialRows: Int = 0
     @State private var appsFailed: Bool = false
@@ -121,6 +123,7 @@ struct Dashboard: View {
     /// 显式点按后的机器概览口径；无 picked 目录，不复用目录容量与增长对比。
     @State private var diskOverview = false
     @State private var showingPicker = false
+    @State private var aiSelectedFolder: URL?
     @State private var search = ""
     @State private var source = "全部来源"
     @State private var reverse = false
@@ -376,8 +379,10 @@ struct Dashboard: View {
             }
             .padding(.horizontal, 24)
             .padding(.top, 4)
-            if route == .ai { PlaceholderDashboardPage(page: .ai, preview: preview) }
-            else { auxiliaryPage(route) }
+            if route == .ai {
+                AIDataInventoryPage(preview: preview, pickedFolder: $aiSelectedFolder,
+                                    onChoose: { showingPicker = true })
+            } else { auxiliaryPage(route) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(!menuOpen)
@@ -389,7 +394,8 @@ struct Dashboard: View {
     private func auxiliaryPage(_ route: DesktopPage) -> some View {
         let page = AuxiliaryPage(page: route, snapshot: snapshot, navigate: navigate, preview: preview,
                                  statusNotifications: statusNotifications, openExclusions: openExclusions,
-                                 interruption: statusInterruption, onOpenStatus: { navigate(.status) })
+                                 interruption: statusInterruption, onOpenStatus: { navigate(.status) },
+                                 networkSamples: networkSamples)
 #if DEBUG
         observeAuxiliary?(page)
 #endif
@@ -397,7 +403,8 @@ struct Dashboard: View {
     }
 
     private func applyPickedFolder(_ url: URL) {
-        if visible == .clean { candidateRoot = url; refresh() }
+        if navigation.panel == .ai { aiSelectedFolder = url }
+        else if visible == .clean { candidateRoot = url; refresh() }
         else if visible == .disk { showLargeFiles = false; pickRoot(url) }
     }
 
@@ -457,6 +464,7 @@ struct Dashboard: View {
             ordering: $ordering,
             previewSizeFilter: previewSizeFilter,
             previewUpdateIgnored: previewUpdateIgnored,
+            knownUpdates: $knownAppUpdates,
             cancelled: appsCancelled,
             onStop: stop
         )
@@ -698,6 +706,8 @@ struct Dashboard: View {
                     let result = try await cli.status()
                     guard generation == ticket else { return }
                     snapshot = result
+                    networkSamples.append(.from(result.networkDetail))
+                    if networkSamples.count > NetworkTrendSeries.limit { networkSamples.removeFirst() }
                     await statusNotifications?.consume(result)
                 case .disk:
                     if let url {

@@ -18,6 +18,7 @@ struct AppStoreUpdatePage: View {
 
     /// 仅离屏预览使用：标注当前样例已处于「已忽略」状态；不读写偏好存储。
     private let previewIgnored: Bool
+    private let onCheckedUpdate: (AppStoreUpdateOutcome, LocalMASApp?) -> Void
     /// 可变检测/忽略状态机；可注入以便离屏验收驱动同一生产状态机。
     @StateObject private var model: AppStoreUpdateCheckModel
 
@@ -28,8 +29,10 @@ struct AppStoreUpdatePage: View {
         preferences: AppStoreUpdateIgnorePreferences? = nil,
         transport: AppStoreLookupTransport? = nil,
         model: AppStoreUpdateCheckModel? = nil,
-        seedLocal: LocalMASApp? = nil
+        seedLocal: LocalMASApp? = nil,
+        onCheckedUpdate: @escaping (AppStoreUpdateOutcome, LocalMASApp?) -> Void = { _, _ in }
     ) {
+        self.onCheckedUpdate = onCheckedUpdate
         self.preview = preview
         self.scenario = scenario
         self.previewIgnored = previewIgnored
@@ -98,6 +101,9 @@ struct AppStoreUpdatePage: View {
         .onAppear {
             guard !preview else { return }
             model.ensurePreferences()
+        }
+        .onChange(of: model.outcome) { _, outcome in
+            if !preview { onCheckedUpdate(outcome, model.local) }
         }
         .onDisappear { model.stop() }
     }

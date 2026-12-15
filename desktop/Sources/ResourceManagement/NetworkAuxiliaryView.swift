@@ -9,6 +9,7 @@ struct NetworkAuxiliaryView: View {
     let navigate: (DesktopPage) -> Void
     var interruption: Dashboard.ReadInterruption? = nil
     var onOpenStatus: (() -> Void)? = nil
+    var networkSamples: [NetworkTrendSeries.Sample] = []
 
     private var tabs: [DesktopPage] { DesktopPage.networkTabs }
 
@@ -78,7 +79,7 @@ struct NetworkAuxiliaryView: View {
                 rateCard(name: "下载", rate: rates.downloadText, color: .blue)
                 rateCard(name: "上传", rate: rates.uploadText, color: .green)
             }
-            chartPlaceholder
+            NetworkSnapshotDetails(detail: snapshot?.networkDetail, samples: networkSamples)
             processList
         }
     }
@@ -104,14 +105,6 @@ struct NetworkAuxiliaryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var chartPlaceholder: some View {
-        RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
-            .frame(height: 150)
-            .overlay(Text("暂无速率曲线").font(.callout).foregroundStyle(.secondary))
-            .accessibilityLabel("暂无速率曲线")
     }
 
     private var processList: some View {

@@ -9,7 +9,8 @@ import Testing
 func checkNetworkEvidenceStates() throws {
     enum Failure: Error { case missing, empty, dropped, retained, history }
     func detail(_ json: String) throws -> NetworkDetail {
-        try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)).networkDetail
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+        return snapshot.networkDetail
     }
     for json in ["{}", #"{"network":null}"#, #"{"network":false}"#] {
         let d = try detail(json)

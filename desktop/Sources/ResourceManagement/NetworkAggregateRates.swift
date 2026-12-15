@@ -14,7 +14,7 @@ struct NetworkAggregateRates {
         uploadText = Self.rateText(history?.tx.last, locale: locale)
     }
 
-    private static func rateText(_ mebibytesPerSecond: Double?, locale: Locale) -> String {
+    static func rateText(_ mebibytesPerSecond: Double?, locale: Locale) -> String {
         // Zero can mean no delta, a first sample without a baseline, or a reset.
         // The wire format supplies no way to identify a confirmed zero.
         guard let rate = mebibytesPerSecond, rate > 0 else { return "未知" }

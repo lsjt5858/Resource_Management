@@ -12,10 +12,13 @@ struct AuxiliaryPage: View {
     let openExclusions: (() -> Void)?
     let interruption: Dashboard.ReadInterruption?
     let onOpenStatus: (() -> Void)?
+    let networkSamples: [NetworkTrendSeries.Sample]
 
     init(page: DesktopPage, snapshot: Snapshot?, navigate: @escaping (DesktopPage) -> Void, preview: Bool = false,
          statusNotifications: StatusNotificationCoordinatorF070? = nil, openExclusions: (() -> Void)? = nil,
-         interruption: Dashboard.ReadInterruption? = nil, onOpenStatus: (() -> Void)? = nil) {
+         interruption: Dashboard.ReadInterruption? = nil, onOpenStatus: (() -> Void)? = nil,
+         networkSamples: [NetworkTrendSeries.Sample] = []) {
+        self.networkSamples = networkSamples
         self.openExclusions = openExclusions
         self.interruption = interruption
         self.onOpenStatus = onOpenStatus
@@ -33,7 +36,7 @@ struct AuxiliaryPage: View {
                                   statusNotifications: statusNotifications, openExclusions: openExclusions)
         case .network, .speed:
             NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate,
-                                 interruption: interruption, onOpenStatus: onOpenStatus)
+                                 interruption: interruption, onOpenStatus: onOpenStatus, networkSamples: networkSamples)
         case .menuPanel:
             MenuPanelAuxiliaryView(snapshot: snapshot)
         case .diagnostics:

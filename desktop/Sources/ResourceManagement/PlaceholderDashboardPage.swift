@@ -31,7 +31,6 @@ struct PlaceholderDashboardPage: View {
     private var buttonTitle: String {
         switch page {
         case .optimize: "优化 Mac"
-        case .ai: "扫描 AI 数据"
         default: page.title
         }
     }
@@ -39,7 +38,6 @@ struct PlaceholderDashboardPage: View {
     private var note: String {
         switch page {
         case .optimize: "优化动作尚未接入：不执行内存清理、风扇调节或任何系统设置更改。"
-        case .ai: "待补缓存、会话及工作树的归属判定；当前不会扫描或修改这些数据。"
         default: "该入口尚未接入后端动作；导航可到达，不执行系统更改。"
         }
     }

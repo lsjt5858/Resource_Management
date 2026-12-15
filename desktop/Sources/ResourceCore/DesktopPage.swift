@@ -47,7 +47,7 @@ public enum DesktopPage: String, CaseIterable, Identifiable, Sendable {
     public var isPlaceholder: Bool {
         switch self {
         case .clean, .apps, .updates, .startup, .disk, .status, .mainMenu, .menuPanel, .diagnostics,
-             .network, .tools, .preferencesGeneral, .preferencesMenu, .about: false
+             .network, .ai, .tools, .preferencesGeneral, .preferencesMenu, .about: false
         default: true
         }
     }

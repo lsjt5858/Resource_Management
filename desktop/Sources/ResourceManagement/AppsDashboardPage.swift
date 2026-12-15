@@ -38,6 +38,10 @@ struct AppsDashboardPage: View {
 
     /// 容量过滤只作用于本页。预览场景可由 harness 注入初始值；正常模式恒为 `.all`。
     @State var sizeFilter: AppSizeFilter
+    @State private var evidenceFilter: AppListEvidence.Filter = .all
+    @State private var runningEvidence: Set<AppListEvidence.Identity> = []
+    @State private var updateEvidence: Set<AppListEvidence.Identity> = []
+    @Binding private var knownUpdates: AppListEvidence.Updates
 
     /// 表格选中身份集合。仅用于行高亮，不触发卸载或任何写操作；身份键 = 清单直出
     /// 的绝对路径，刷新 / 筛选 / 排序后仍能对上同一行。
@@ -62,6 +66,7 @@ struct AppsDashboardPage: View {
         ordering: Binding<AppOrdering>,
         previewSizeFilter: AppSizeFilter? = nil,
         previewUpdateIgnored: Bool = false,
+        knownUpdates: Binding<AppListEvidence.Updates> = .constant(.init()),
         cancelled: Bool = false,
         onStop: @escaping () -> Void = {}
     ) {
@@ -82,6 +87,7 @@ struct AppsDashboardPage: View {
         _source = source
         _reverse = reverse
         _ordering = ordering
+        _knownUpdates = knownUpdates
         // 仅预览模式采纳注入值；正常运行忽略该参数，回到默认“全部容量”。
         let initialFilter: AppSizeFilter = (preview ? previewSizeFilter : nil) ?? .all
         _sizeFilter = State(initialValue: initialFilter)
@@ -114,7 +120,22 @@ struct AppsDashboardPage: View {
             size: sizeFilter,
             ordering: ordering,
             descending: reverse
-        )
+        ).filter { AppListEvidence.matches($0, filter: evidenceFilter, running: runningEvidence, updates: updateEvidence) }
+    }
+
+    private func updateFilterEvidence() {
+        guard !preview else { return }
+        if evidenceFilter == .running { runningEvidence = AppListEvidence.runningApplications() }
+        if evidenceFilter == .knownUpdate {
+            updateEvidence = knownUpdates.validated { url in
+                guard case .success(let current) = AppStoreUpdateBundleReader.read(at: url) else { return nil }
+                return current
+            }
+        }
+    }
+
+    private func recordUpdate(_ outcome: AppStoreUpdateOutcome, _ selected: LocalMASApp?) {
+        knownUpdates.record(outcome, selected: selected)
     }
 
     var body: some View {
@@ -122,7 +143,9 @@ struct AppsDashboardPage: View {
             tabStrip
             switch active {
             case .apps: appsBody
-            case .updates: AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored)
+            case .updates:
+                AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored,
+                                   onCheckedUpdate: recordUpdate)
             case .startup: StartupInventoryPage(preview: preview, scenario: scenario)
             default: EmptyView()
             }
@@ -136,7 +159,12 @@ struct AppsDashboardPage: View {
             selectedAppIDs.formIntersection(ids)
         }
         .onChange(of: active) { _, page in
-            if page != .apps { searchFocused = false }
+            if page == .apps { updateFilterEvidence() }
+            else { searchFocused = false }
+        }
+        .onChange(of: evidenceFilter, initial: true) { _, _ in updateFilterEvidence() }
+        .onChange(of: busy) { _, reading in
+            if !reading && active == .apps { updateFilterEvidence() }
         }
     }
 
@@ -327,6 +355,17 @@ struct AppsDashboardPage: View {
             }
             .controlSize(.small)
             .font(.caption)
+            HStack {
+                Picker("状态", selection: $evidenceFilter) {
+                    ForEach(AppListEvidence.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .fixedSize().controlSize(.small)
+                .accessibilityIdentifier("apps.filter.evidence")
+                if evidenceFilter != .all {
+                    Text(evidenceFilter == .running ? "仅显示本次取样已确认运行的 App。" : "仅显示本次会话中手动查到更新的 App；不自动联网。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if busy {
                 ProgressView("正在刷新，下方仍显示上次清单…").controlSize(.small)
             } else if loadFailed || cancelled {
@@ -364,12 +403,13 @@ struct AppsDashboardPage: View {
                 ContentUnavailableView {
                     Label("没有匹配项", systemImage: "magnifyingglass")
                 } description: {
-                    Text("可以清空搜索或重置来源与容量筛选。")
+                    Text("可清空搜索或重置筛选。没有匹配证据，不代表 App 未运行或已是最新。")
                 } actions: {
                     Button("重置搜索和筛选") {
                         search = ""
                         source = "全部来源"
                         sizeFilter = .all
+                        evidenceFilter = .all
                     }
                 }
             case .genuinelyEmpty:
