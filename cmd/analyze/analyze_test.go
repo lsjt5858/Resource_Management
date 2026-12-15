@@ -4805,6 +4805,15 @@ func scheduledTickCount(t *testing.T, cmd tea.Cmd) int {
 	return 0
 }
 
+// writeTickLoopDeleteFixture materialises a row so the delete confirmation can
+// capture a real file identity; the tick-loop fixture paths are otherwise absent.
+func writeTickLoopDeleteFixture(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newTickLoopTestModel(t *testing.T, overview bool) model {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -4884,11 +4893,18 @@ func TestTickLoopEntrypoints(t *testing.T) {
 		}, tea.KeyMsg{Type: tea.KeyEnter}},
 		{"stale scan result", func(m *model) { m.liveScanID, m.path = 1, "/fixture" }, scanResultMsg{id: 1, path: "/fixture", stale: true}},
 		{"single delete", func(m *model) {
+			writeTickLoopDeleteFixture(t, m.entries[0].Path)
 			m.deleteConfirm, m.deleteTarget = true, &m.entries[0]
+			// Arm the confirmation the way the delete key does: Enter only
+			// starts deletion when the captured file identity still verifies.
+			m.captureTrashConfirmation()
 		}, tea.KeyMsg{Type: tea.KeyEnter}},
 		{"batch delete", func(m *model) {
+			writeTickLoopDeleteFixture(t, m.entries[0].Path)
+			writeTickLoopDeleteFixture(t, m.entries[1].Path)
 			m.deleteConfirm = true
 			m.multiSelected = map[string]bool{m.entries[0].Path: true, m.entries[1].Path: true}
+			m.captureTrashConfirmation()
 		}, tea.KeyMsg{Type: tea.KeyEnter}},
 		{"scan after delete", func(m *model) { m.deleting = true }, deleteProgressMsg{done: true, path: "/fixture/removed"}},
 	}
