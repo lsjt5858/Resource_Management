@@ -232,17 +232,30 @@ func TestRefreshOverviewFailureClassification(t *testing.T) {
 	})
 
 	t.Run("hard failure drops snapshot", func(t *testing.T) {
-		m := newModel(home, true)
-		m.path = "/"
-		updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
-		m = updated.(model)
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"permission denied", fs.ErrPermission},
+			{"vanished path", fs.ErrNotExist},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := storeOverviewSize(home, goodSize); err != nil {
+					t.Fatal(err)
+				}
+				m := newModel(home, true)
+				m.path = "/"
+				updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+				m = updated.(model)
 
-		pub := m.overviewScanningSet[home]
-		updated, _ = m.Update(overviewSizeMsg{publication: pub, Path: home, Err: fs.ErrPermission})
-		m = updated.(model)
+				pub := m.overviewScanningSet[home]
+				updated, _ = m.Update(overviewSizeMsg{publication: pub, Path: home, Err: tc.err})
+				m = updated.(model)
 
-		if _, _, err := loadStoredOverviewMeasurement(home); err == nil {
-			t.Fatal("expected overview snapshot removed after hard refresh failure")
+				if _, _, err := loadStoredOverviewMeasurement(home); err == nil {
+					t.Fatal("expected overview snapshot removed after hard refresh failure")
+				}
+			})
 		}
 	})
 }

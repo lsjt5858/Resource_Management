@@ -4327,9 +4327,15 @@ func TestSelectionAndConfirmationPreserveMeasurementCoverage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			target := filepath.Join(root, "target")
+			readable := filepath.Join(root, "readable")
+			// Confirmation binds real filesystem identities; use disposable files,
+			// but keep the displayed sizes synthetic to cover both states.
+			writeFileWithSize(t, target, 1)
+			writeFileWithSize(t, readable, 1)
 			m := model{path: root, width: 100, height: 24, entries: []dirEntry{
-				{Name: "target", Path: filepath.Join(root, "target"), Size: tc.size, State: tc.state},
-				{Name: "readable", Path: filepath.Join(root, "readable"), Size: 4096},
+				{Name: "target", Path: target, Size: tc.size, State: tc.state},
+				{Name: "readable", Path: readable, Size: 4096},
 			}}
 			updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
 			m = updated.(model)
@@ -4342,6 +4348,11 @@ func TestSelectionAndConfirmationPreserveMeasurementCoverage(t *testing.T) {
 				t.Fatalf("confirmation disagrees with selection: %s", m.View())
 			}
 			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyEsc})
+			m = updated.(model)
+			if len(m.multiSelected) != 0 {
+				t.Fatal("cancelling confirmation retained stale selections")
+			}
+			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
 			m = updated.(model)
 			m.selected = 1
 			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeySpace})

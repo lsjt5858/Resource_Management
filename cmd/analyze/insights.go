@@ -14,15 +14,22 @@ import (
 // to show in the overview screen alongside the standard directory entries.
 func createInsightEntries() []dirEntry {
 	home := os.Getenv("HOME")
-	if home == "" {
+	if !ordinaryOverviewPath(home) {
 		return nil
+	}
+	isLocalDir := func(path string) bool {
+		if !ordinaryOverviewPath(path) {
+			return false
+		}
+		info, err := os.Stat(path)
+		return err == nil && info.IsDir()
 	}
 
 	var entries []dirEntry
 
 	// iOS Backups: ~/Library/Application Support/MobileSync/Backup
 	backupPath := filepath.Join(home, "Library", "Application Support", "MobileSync", "Backup")
-	if info, err := os.Stat(backupPath); err == nil && info.IsDir() {
+	if isLocalDir(backupPath) {
 		entries = append(entries, dirEntry{
 			Name:  "iOS Backups",
 			Path:  backupPath,
@@ -33,7 +40,7 @@ func createInsightEntries() []dirEntry {
 
 	// Old Downloads: ~/Downloads (files older than 90 days)
 	downloadsPath := filepath.Join(home, "Downloads")
-	if info, err := os.Stat(downloadsPath); err == nil && info.IsDir() {
+	if isLocalDir(downloadsPath) {
 		entries = append(entries, dirEntry{
 			Name:  "Old Downloads (90d+)",
 			Path:  downloadsPath,
@@ -66,19 +73,25 @@ func createInsightEntries() []dirEntry {
 		{"Gradle Cache", filepath.Join(home, ".gradle", "caches")},
 		{"CocoaPods Cache", filepath.Join(home, "Library", "Caches", "CocoaPods")},
 	}
-	if matches, err := filepath.Glob(filepath.Join(home, "Library", "Group Containers", "*dev.orbstack", "data")); err == nil {
-		for _, match := range matches {
-			if info, statErr := os.Stat(match); statErr == nil && info.IsDir() {
-				cleanablePaths = append(cleanablePaths, struct {
-					name string
-					path string
-				}{"OrbStack Data", match})
-				break
+	groupContainers := filepath.Join(home, "Library", "Group Containers")
+	if isLocalDir(groupContainers) {
+		// Glob on the verified parent only: the direct matching container
+		// may itself be a link to a volume and is checked before probing data.
+		if matches, err := filepath.Glob(filepath.Join(groupContainers, "*dev.orbstack")); err == nil {
+			for _, match := range matches {
+				data := filepath.Join(match, "data")
+				if isLocalDir(match) && isLocalDir(data) {
+					cleanablePaths = append(cleanablePaths, struct {
+						name string
+						path string
+					}{"OrbStack Data", data})
+					break
+				}
 			}
 		}
 	}
 	for _, c := range cleanablePaths {
-		if info, err := os.Stat(c.path); err == nil && info.IsDir() {
+		if isLocalDir(c.path) {
 			entries = append(entries, dirEntry{
 				Name:  c.name,
 				Path:  c.path,

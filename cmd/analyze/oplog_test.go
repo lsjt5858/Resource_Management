@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // TestMain keeps every test in this package off the user's real Mole logs:
@@ -164,6 +166,55 @@ func TestAnalyzeAuditReportsAnUnwritableLog(t *testing.T) {
 	audit.end()
 	if audit.warning() == "" {
 		t.Fatalf("a failed log write must surface a warning")
+	}
+}
+
+func TestConfirmTrashAuditRecordsSuccessInIsolatedLogsWithoutMoving(t *testing.T) {
+	for _, writable := range []bool{true, false} {
+		name := "unwritable deletion log"
+		if writable {
+			name = "writable logs"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, target := f097Fixture(t)
+			opLog, delLog := enableAnalyzeLogs(t)
+			if !writable {
+				t.Setenv("MO_NO_OPLOG", "1")
+				// Equivalent log failure to the real acceptance sandbox, only
+				// under the fixture HOME and without any privileged action.
+				if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "Library"), []byte("not a folder"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			m.trashRoutes = []trashRoute{func(path string, verify func() error) error {
+				calls++
+				if path != target {
+					t.Fatalf("unexpected route target %q", path)
+				}
+				return verify() // Recording only: never invoke or fake a system move.
+			}}
+			m, _ = f097Step(m, tea.KeyDelete)
+			_, cmd := f097Step(m, tea.KeyEnter)
+			result := f097CommandResult(t, cmd)
+			if calls != 1 || result.count != 1 || result.err != nil {
+				t.Fatalf("unexpected routing: calls=%d, result=%+v", calls, result)
+			}
+			if body, err := os.ReadFile(target); err != nil || string(body) != "original" {
+				t.Fatalf("synthetic source changed: %q, %v", body, err)
+			}
+			if !writable {
+				if result.logWarning != "audit log unavailable" {
+					t.Fatalf("isolated audit failure was not disclosed: %q", result.logWarning)
+				}
+				return
+			}
+			ops, deletions := readLogLines(t, opLog), readLogLines(t, delLog)
+			if result.logWarning != "" || len(ops) != 4 || !strings.Contains(ops[2], " TRASHED "+target) ||
+				len(deletions) != 1 || !strings.HasSuffix(deletions[0], "\ttrash\t0\tok\t"+target) {
+				t.Fatalf("missing paired audit evidence: result=%+v operations=%q deletions=%q", result, ops, deletions)
+			}
+		})
 	}
 }
 

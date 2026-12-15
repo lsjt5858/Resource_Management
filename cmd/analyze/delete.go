@@ -166,9 +166,21 @@ func moveToTrash(path string) error {
 
 type trashRoute func(path string, verify func() error) error
 
+func trashFinderAllowed() bool {
+	return os.Getenv("MOLE_TEST_NO_AUTH") != "1" && os.Getenv("MOLE_TEST_MODE") != "1"
+}
+
+func defaultTrashRoutes() []trashRoute {
+	routes := []trashRoute{trashViaBinary, trashViaFilesystem}
+	if trashFinderAllowed() {
+		routes = append(routes, trashViaFinder)
+	}
+	return routes
+}
+
 func runTrashRoutes(path string, verify func() error, routes []trashRoute) error {
 	if routes == nil {
-		routes = []trashRoute{trashViaBinary, trashViaFilesystem, trashViaFinder}
+		routes = defaultTrashRoutes()
 	}
 	var routeErr error
 	for _, route := range routes {
@@ -185,8 +197,8 @@ func runTrashRoutes(path string, verify func() error, routes []trashRoute) error
 	return routeErr
 }
 
-// moveToTrashViaBinary moves absPath to Trash using trash(8). Returns an error
-// when the binary is missing so callers fall back to Finder.
+// moveToTrashViaBinary moves absPath to Trash using trash(8). A missing
+// binary leaves fallback selection to the caller.
 func moveToTrashViaBinary(absPath string) error {
 	return trashViaBinary(absPath, nil)
 }
@@ -325,8 +337,13 @@ func ensureOwnedTrashDirectory(path string, create bool) error {
 	return nil
 }
 
-// moveToTrashViaFinder remains as a last fallback for unusual volume layouts.
+// trashViaFinder remains as a last fallback for unusual volume layouts.
 func trashViaFinder(absPath string, verify func() error) error {
+	// Test/no-auth launches must not send an Apple Event or raise the Finder
+	// authorization dialog, even if both headless routes failed.
+	if !trashFinderAllowed() {
+		return fmt.Errorf("Finder Trash fallback is disabled in no-auth mode")
+	}
 	// Escape path for AppleScript (handle quotes and backslashes).
 	escapedPath := strings.ReplaceAll(absPath, "\\", "\\\\")
 	escapedPath = strings.ReplaceAll(escapedPath, "\"", "\\\"")

@@ -259,16 +259,15 @@ func createOverviewEntriesWithInsights(insightEntries []dirEntry) []dirEntry {
 	entries := []dirEntry{}
 
 	// Separate Home and ~/Library to avoid double counting.
-	if home != "" {
+	if ordinaryOverviewPath(home) {
 		home = filepath.Clean(home)
 		entries = append(entries, dirEntry{Name: "Home", Path: home, IsDir: true, Size: -1})
 
 		userLibrary := filepath.Join(home, "Library")
-		if _, err := os.Stat(userLibrary); err == nil {
-			// Renamed from "App Library" to "User Library" so it parallels
-			// "System Library" (`/Library`) and is not confused with
-			// `/Applications`. Path unchanged.
-			entries = append(entries, dirEntry{Name: "User Library", Path: userLibrary, IsDir: true, Size: -1})
+		if ordinaryOverviewPath(userLibrary) {
+			if info, err := os.Stat(userLibrary); err == nil && info.IsDir() {
+				entries = append(entries, dirEntry{Name: "User Library", Path: userLibrary, IsDir: true, Size: -1})
+			}
 		}
 	}
 

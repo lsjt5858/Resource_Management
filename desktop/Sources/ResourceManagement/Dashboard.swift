@@ -427,8 +427,9 @@ struct Dashboard: View {
             onRefresh: refresh,
             onStop: stop,
             onPick: { url in
-                if diskRoot == nil, url.standardizedFileURL.path == "/" { showOverview() }
-                else { pick(url) }
+                // 概览下钻产生的无边界选中目录，作为新的面包屑根锚定；目录点按不在这里
+                // 隐式切回概览（概览只走显式 `onOpenOverview`），也不对 `/` 发起正式根扫描。
+                if diskRoot == nil { pickRoot(url) } else { pick(url) }
             },
             onReveal: reveal,
             showLargeFiles: $showLargeFiles,

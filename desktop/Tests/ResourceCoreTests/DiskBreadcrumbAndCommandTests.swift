@@ -222,6 +222,13 @@ import Testing
         #expect(invocation.arguments == ["--json"])
         #expect(invocation.seconds == 90)
     }
+
+    @Test func overviewChildEnvironmentDoesNotInjectRealHomeDiscovery() {
+        // 概览子进程只拿基础只读环境；用户目录发现变量仅属于应用清单渠道，
+        // 不得借此把真实 HOME 下的发现根带进概览读取。
+        let env = ReadOnlyCLI.childEnvironment(for: .overview)
+        #expect(env.allSatisfy { !$0.hasPrefix("MOLE_UNINSTALL_") })
+    }
 }
 
 @Suite struct DiskReadOnlyCommandModelTests {    @Test func plainAbsolutePathBuildsQuotedAnalyzeCommand() {

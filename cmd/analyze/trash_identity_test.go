@@ -168,6 +168,41 @@ func TestF097IdentityBindsMultiSelectionAndParent(t *testing.T) {
 	}
 }
 
+func TestF097NoAuthExcludesAndGuardsFinderFallback(t *testing.T) {
+	for _, mode := range []string{"default", "MOLE_TEST_NO_AUTH", "MOLE_TEST_MODE"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("MOLE_TEST_NO_AUTH", "")
+			t.Setenv("MOLE_TEST_MODE", "")
+			want := []trashRoute{trashViaBinary, trashViaFilesystem}
+			if mode == "default" {
+				want = append(want, trashViaFinder)
+			} else {
+				t.Setenv(mode, "1")
+			}
+			got := defaultTrashRoutes()
+			if len(got) != len(want) {
+				t.Fatalf("unexpected number of routes: %d, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if reflect.ValueOf(got[i]).Pointer() != reflect.ValueOf(want[i]).Pointer() {
+					t.Fatalf("unexpected route at index %d", i)
+				}
+			}
+			if mode != "default" {
+				// No fixture is moved. A refusal must occur before verifying or
+				// invoking any AppleScript with the supplied path.
+				err := trashViaFinder(filepath.Join(t.TempDir(), "synthetic.txt"), func() error {
+					t.Fatal("Finder fallback ran verification despite no-auth mode")
+					return nil
+				})
+				if err == nil || !strings.Contains(err.Error(), "disabled in no-auth mode") {
+					t.Fatalf("Finder fallback did not refuse: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestF096QuickLookCommandUsesFixedBackendForRegularFile(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "quoted ' and spaced.txt")

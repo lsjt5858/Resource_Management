@@ -597,6 +597,11 @@ func TestCollectDisksReadsDiskutilPlistOncePerVolume(t *testing.T) {
 	if got[0].Used != correctedUsed || got[0].Purgeable != 0 {
 		t.Fatalf("Used/Purgeable = %d/%d, want %d/0", got[0].Used, got[0].Purgeable, correctedUsed)
 	}
+	// APFSContainerFree is a container-level reading: it may correct used
+	// space but must not be promoted to Finder-grade Available.
+	if got[0].Available != nil {
+		t.Fatalf("Available = %d, want nil (container-free is not Finder available)", *got[0].Available)
+	}
 }
 
 func TestCounterDeltaClampsCounterReset(t *testing.T) {

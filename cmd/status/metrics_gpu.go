@@ -184,8 +184,9 @@ func (c *Collector) getMacGPUUsage(now time.Time) float64 {
 }
 
 // ioAcceleratorGPUStats is the unprivileged IOAccelerator evidence parsed
-// from ioreg. It is an internal reading pending schema/render approval: it is
-// not serialized into the GPU JSON contract yet. Renderer and Tiler
+// from ioreg. Device utilization and in-use system memory feed the existing
+// GPU JSON usage/memory_used fields; Renderer/Tiler stages and allocated
+// memory stay internal and are never published. Renderer and Tiler
 // utilization are separate pipeline stages and must never be added to Device.
 type ioAcceleratorGPUStats struct {
 	deviceUtilizationPct   float64
