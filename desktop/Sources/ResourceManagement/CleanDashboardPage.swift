@@ -1,9 +1,7 @@
 import ResourceCore
 import SwiftUI
 
-/// Cleanup surface (reference 01). The only real action is a read-only
-/// candidate review of a user-selected project root; deletion, uninstall and
-/// any system change are not performed here.
+/// Secondary, user-selected project review. Never deletes or changes the system.
 struct CleanDashboardPage: View {
     let preview: Bool
     let busy: Bool

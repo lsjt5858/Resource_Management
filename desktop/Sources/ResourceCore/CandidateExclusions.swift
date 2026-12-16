@@ -36,8 +36,11 @@ public struct CandidateExclusions: Codable, Equatable, Sendable {
     /// excludes the candidate.
     func excludesCandidate(_ url: URL, category: CandidateScan.Category) -> Bool {
         guard url.isFileURL else { return false }
-        if categories.contains(category) { return true }
-        guard !paths.isEmpty, let components = Self.normalizedComponents(url.path) else { return false }
+        return categories.contains(category) || overlapsProtectedPath(url)
+    }
+
+    func overlapsProtectedPath(_ url: URL) -> Bool {
+        guard url.isFileURL, !paths.isEmpty, let components = Self.normalizedComponents(url.path) else { return false }
         return paths.contains { rule in
             guard let ruleComponents = Self.normalizedComponents(rule) else { return false }
             return components.starts(with: ruleComponents) || ruleComponents.starts(with: components)

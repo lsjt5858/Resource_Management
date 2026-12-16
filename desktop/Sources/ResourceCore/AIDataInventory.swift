@@ -5,12 +5,14 @@ import Foundation
 public enum AIDataInventory {
     public enum Category: String, Sendable {
         case cache = "缓存", versions = "版本目录（未判定新旧）", sessions = "会话数据", worktrees = "工作树"
+        case appCache = "应用缓存", browserCache = "浏览器缓存", appLogs = "用户日志", developerCache = "开发工具缓存"
     }
 
     public struct Item: Identifiable, Equatable, Sendable {
         public enum State: Equatable, Sendable { case measured, partial, unavailable }
         public let id: String
         public let tool: String
+        public let path: String
         public let category: Category
         public let state: State
         public let logicalBytes: UInt64?
@@ -44,12 +46,31 @@ public enum AIDataInventory {
         .init("OpenCode", .cache, ".cache", "opencode")
     ]
 
-    public static func scan(_ url: URL) async throws -> [Item] {
-        let worker = Task.detached(priority: .utility) { try scan(url, entryLimit: 20_000) }
+    // Fixed roots only: never enumerate top-level Library/Caches, Logs, or a browser profile.
+    private static let macRules: [Rule] = [
+        .init("地图", .appCache, "Library/Caches", "com.apple.Maps"),
+        .init("App Store", .appCache, "Library/Caches", "com.apple.appstore"),
+        .init("Chrome", .browserCache, "Library/Caches/Google", "Chrome"),
+        .init("Firefox", .browserCache, "Library/Caches", "Firefox"),
+        .init("诊断报告", .appLogs, "Library/Logs", "DiagnosticReports"),
+        .init("Homebrew", .developerCache, "Library/Caches", "Homebrew"),
+        .init("SwiftPM", .developerCache, "Library/Caches", "org.swift.swiftpm"),
+        .init("pip", .developerCache, "Library/Caches", "pip"),
+        .init("npm", .developerCache, ".npm", "_cacache")
+    ]
+
+    public enum Scope: Equatable, Sendable { case mac, ai, selectedAI }
+
+    public static func scan(_ url: URL, scope: Scope = .selectedAI,
+                            exclusions: CandidateExclusions = .init()) async throws -> [Item] {
+        let worker = Task.detached(priority: .utility) {
+            try scan(url, entryLimit: 20_000, scope: scope, exclusions: exclusions)
+        }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
-    static func scan(_ url: URL, entryLimit: Int) throws -> [Item] {
+    static func scan(_ url: URL, entryLimit: Int, scope: Scope = .selectedAI,
+                     exclusions: CandidateExclusions = .init()) throws -> [Item] {
         // Resolve macOS aliases such as /var → /private/var before opening each
         // component without following links; descendants never resolve links.
         let access = url.startAccessingSecurityScopedResource()
@@ -74,23 +95,26 @@ public enum AIDataInventory {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(4))
         let selected = root.pathComponents.dropFirst()
-        let paths = rules.map { rule in
+        let paths = (scope == .mac ? macRules : rules).map { rule in
             let full = rule.root.split(separator: "/").map(String.init) + [rule.leaf]
-            let overlap = (0...min(selected.count, full.count)).reversed().first {
+            let overlap = scope == .selectedAI ? ((0...min(selected.count, full.count)).reversed().first {
                 selected.suffix($0).elementsEqual(full.prefix($0))
-            } ?? 0
+            } ?? 0) : 0
             return (rule, full, overlap)
         }
         let bestOverlap = paths.map { $0.2 }.max() ?? 0
+        var budget = max(0, entryLimit)
         return try paths.filter { $0.2 == bestOverlap }.compactMap { rule, full, overlap in
             try Task.checkCancellation()
             let relative = full.dropFirst(overlap)
             let title = "\(rule.root)/\(rule.leaf)"
+            let target = relative.reduce(root) { $0.appendingPathComponent($1) }
+            if exclusions.overlapsProtectedPath(target) { return nil }
+            func unavailable(_ reason: String) -> Item {
+                Item(id: title, tool: rule.tool, path: target.path, category: rule.category, state: .unavailable, logicalBytes: nil, reason: reason)
+            }
             var cursor = dup(fd)
             defer { if cursor >= 0 { close(cursor) } }
-            func unavailable(_ reason: String) -> Item {
-                Item(id: title, tool: rule.tool, category: rule.category, state: .unavailable, logicalBytes: nil, reason: reason)
-            }
             guard cursor >= 0 else { return unavailable("无法读取目录") }
             for component in relative {
                 let next = openat(cursor, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -107,12 +131,11 @@ public enum AIDataInventory {
             }
             var info = stat()
             guard fstat(cursor, &info) == 0 else { return unavailable("目录元数据不可用") }
-            var budget = max(0, entryLimit)
             var bytes: UInt64 = 0
             var reason: String?
             try walk(cursor, device: info.st_dev, depth: 0, deadline: deadline,
                      budget: &budget, bytes: &bytes, reason: &reason)
-            return Item(id: title, tool: rule.tool, category: rule.category, state: reason == nil ? .measured : .partial,
+            return Item(id: title, tool: rule.tool, path: target.path, category: rule.category, state: reason == nil ? .measured : .partial,
                         logicalBytes: bytes, reason: reason)
         }
     }

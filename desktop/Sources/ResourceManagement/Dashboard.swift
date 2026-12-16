@@ -24,14 +24,20 @@ private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelega
         // 通过 swift run 启动的可执行文件需要显式注册为普通应用，才会出现在 Dock。
         _ = app.setActivationPolicy(.regular)
 
-        // SwiftPM's Bundle.module traps if the executable's resource bundle is missing.
-        let bundleURL = Bundle.main.bundleURL.appendingPathComponent("ResourceManagement_ResourceManagement.bundle")
-        guard Bundle(url: bundleURL) != nil,
-              let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
-              let image = NSImage(contentsOf: url), image.isValid else { return }
-
-        app.applicationIconImage = image
+        if let image = projectLogoImage() { app.applicationIconImage = image }
     }
+}
+
+@MainActor private func projectLogoImage() -> NSImage? {
+    // The .app ships resources under Contents/Resources; swift run uses a sibling bundle.
+    // Check both layouts without triggering Bundle.module's fatal error if the bundle is missing.
+    let main = Bundle.main
+    for directory in [main.resourceURL, main.bundleURL].compactMap({ $0 }) {
+        let url = directory.appendingPathComponent("ResourceManagement_ResourceManagement.bundle")
+        if let logo = Bundle(url: url)?.url(forResource: "ProjectLogo", withExtension: "png"),
+           let image = NSImage(contentsOf: logo), image.isValid { return image }
+    }
+    return nil
 }
 
 struct DiskReportPresentation {
@@ -124,7 +130,12 @@ struct Dashboard: View {
     /// 显式点按后的机器概览口径；无 picked 目录，不复用目录容量与增长对比。
     @State private var diskOverview = false
     @State private var showingPicker = false
-    @State private var aiSelectedFolder: URL?
+    @State private var selectingAIFolder = false
+    @State private var cleanMode: CleanPlanetMode = .mac
+    @State private var showProjectReview = false
+    @StateObject private var macInventory = LocalCleanInventoryState()
+    @StateObject private var aiInventory = LocalCleanInventoryState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     @State private var source = "全部来源"
     @State private var reverse = false
@@ -170,7 +181,8 @@ struct Dashboard: View {
         self.previewLargeFiles = previewLargeFiles
         // `.mainMenu` is the open-menu state over the clean background, not a
         // standalone body route.
-        _navigation = State(initialValue: DashboardNavigation(initialPage))
+        _navigation = State(initialValue: DashboardNavigation(initialPage == .ai ? .clean : initialPage))
+        _cleanMode = State(initialValue: initialPage == .ai ? .ai : .mac)
         _menuOpen = State(initialValue: initialPage == .mainMenu)
         _showLargeFiles = State(initialValue: previewLargeFiles)
         if preview {
@@ -193,6 +205,9 @@ struct Dashboard: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             DashboardTheme.background(navigation.panel ?? visible).ignoresSafeArea()
+            if navigation.panel == nil, visible == .clean, cleanMode == .ai, !showProjectReview {
+                DashboardTheme.background(.ai).ignoresSafeArea().transition(.opacity)
+            }
 
             VStack(spacing: 0) {
                 topBar
@@ -224,8 +239,9 @@ struct Dashboard: View {
             if snapshot == nil, visible == .status { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
-        .onDisappear { candidates?.resetSelection(); stop() }
+        .onDisappear { candidates?.resetSelection(); stop(); macInventory.stop(); aiInventory.stop() }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
+            defer { selectingAIFolder = false }
             switch result {
             case .success(let url):
                 applyPickedFolder(url)
@@ -285,8 +301,7 @@ struct Dashboard: View {
             if menuOpen { closeMenu() } else { menuOpen = true }
         } label: {
             Group {
-                if let url = Bundle.module.url(forResource: "ProjectLogo", withExtension: "png"),
-                   let image = NSImage(contentsOf: url), image.isValid {
+                if let image = projectLogoImage() {
                     Image(nsImage: image).resizable().scaledToFit()
                 } else {
                     Image(systemName: "circle.fill")
@@ -323,9 +338,11 @@ struct Dashboard: View {
         }
         .buttonStyle(.plain)
         .focusable()
+        // The active route is the sole visual highlight; focus still drives keyboard navigation.
+        .focusEffectDisabled()
         .focused($navFocus, equals: .tab(tab))
-        .onKeyPress(.leftArrow) { moveTab(from: tab, by: -1) }
-        .onKeyPress(.rightArrow) { moveTab(from: tab, by: 1) }
+        .onKeyPress(.leftArrow) { moveTab(by: -1) }
+        .onKeyPress(.rightArrow) { moveTab(by: 1) }
         .help("聚焦标签后，用左右方向键切换")
         .accessibilityIdentifier("route.\(tab.rawValue)")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -352,7 +369,18 @@ struct Dashboard: View {
     @ViewBuilder private var content: some View {
         switch visible {
         case .clean:
-            cleanPage
+            let projectPage = cleanPage
+            if showProjectReview {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button("返回清理首页") { if busy { stop() }; showProjectReview = false }
+                        Spacer()
+                    }.padding(.horizontal, 24)
+                    projectPage
+                }
+            } else {
+                localCleanPage
+            }
         case .apps, .updates, .startup:
             appsPage
         case .optimize:
@@ -380,10 +408,7 @@ struct Dashboard: View {
             }
             .padding(.horizontal, 24)
             .padding(.top, 4)
-            if route == .ai {
-                AIDataInventoryPage(preview: preview, pickedFolder: $aiSelectedFolder,
-                                    onChoose: { showingPicker = true })
-            } else { auxiliaryPage(route) }
+            auxiliaryPage(route)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(!menuOpen)
@@ -404,9 +429,84 @@ struct Dashboard: View {
     }
 
     private func applyPickedFolder(_ url: URL) {
-        if navigation.panel == .ai { aiSelectedFolder = url }
-        else if visible == .clean { candidateRoot = url; refresh() }
-        else if visible == .disk { showLargeFiles = false; pickRoot(url) }
+        if visible == .clean, selectingAIFolder {
+            startInventory(aiInventory, scope: .selectedAI, at: url)
+        } else if visible == .clean {
+            showProjectReview = true
+            candidateRoot = url
+            refresh()
+        } else if visible == .disk { showLargeFiles = false; pickRoot(url) }
+    }
+
+    private var currentInventory: LocalCleanInventoryState { cleanMode == .mac ? macInventory : aiInventory }
+    private var cleanScope: AIDataInventory.Scope { cleanMode == .mac ? .mac : .ai }
+    private var inventoryBusy: Bool { macInventory.busy || aiInventory.busy }
+
+    private func startInventory(_ inventory: LocalCleanInventoryState, scope: AIDataInventory.Scope, at root: URL) {
+        guard !preview, !busy, !inventoryBusy, let rules = exclusionPreferences.reloadRules() else { return }
+        inventory.start(root: root, scope: scope, rules: rules)
+    }
+
+    private func setCleanMode(_ mode: CleanPlanetMode) {
+        guard !inventoryBusy else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.55)) { cleanMode = mode }
+    }
+
+    @ViewBuilder private var localCleanPage: some View {
+        let inventory = currentInventory
+        if inventory.showingResult, let items = inventory.items {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("返回清理首页") { inventory.showingResult = false }
+                    Text(cleanMode == .mac ? "Mac 扫描结果" : "AI 数据扫描结果").font(.title2.bold())
+                    Spacer()
+                    Button("重新扫描") {
+                        if let root = inventory.root, let scope = inventory.scope {
+                            startInventory(inventory, scope: scope, at: root)
+                        }
+                    }.disabled(preview || busy || inventoryBusy)
+                }
+                Text("以下是逻辑大小，不等于可释放空间；不删除任何数据。")
+                    .font(.callout).foregroundStyle(.secondary)
+                LocalCleanInventoryResults(items: items)
+            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            CleanOrbitView(mode: cleanMode, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
+                VStack(spacing: 10) {
+                    if inventory.busy {
+                        ProgressView().controlSize(.small).accessibilityLabel("正在只读扫描")
+                        Button("取消扫描", action: inventory.stop).accessibilityIdentifier("clean.local.cancel")
+                    } else {
+                        Button(cleanMode.action) {
+                            startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
+                        }
+                        .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                        .accessibilityIdentifier("clean.local.scan")
+                        .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
+                    }
+                    HStack(spacing: 16) {
+                        if cleanMode == .mac {
+                            Button("扫描项目…") { selectingAIFolder = false; showingPicker = true }
+                                .disabled(preview || busy || inventoryBusy)
+                        } else {
+                            Button("选择目录并盘点…") { selectingAIFolder = true; showingPicker = true }
+                                .disabled(preview || busy || inventoryBusy)
+                        }
+                        Button("排除规则…", action: openExclusions).disabled(preview)
+                        if let _ = inventory.items {
+                            Button("查看上次结果") { inventory.showingResult = true }
+                        }
+                        if preview { SampleBadge() }
+                    }.buttonStyle(.link).font(.caption)
+                    if !preview, exclusionPreferences.rules == nil {
+                        Button("排除规则不可用，重试读取") { _ = exclusionPreferences.reloadRules() }
+                            .buttonStyle(.link)
+                    } else if let message = inventory.message {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 
     private var cleanPage: some View {
@@ -504,9 +604,10 @@ struct Dashboard: View {
             onReviewCleanable: { parent in
                 discardCandidates()
                 candidateRoot = parent
+                showProjectReview = true
                 navigate(.clean)
             },
-            onOpenCleanReview: { navigate(.clean) },
+            onOpenCleanReview: { showProjectReview = true; navigate(.clean) },
             commandSender: diskCommandSender
         ).withCapacityEvidence(systemUsed: diskSystemUsed, unavailable: diskUnavailable, cancelled: diskCancelled)
             .withGrowth(diskPresentation.growth)
@@ -545,6 +646,8 @@ struct Dashboard: View {
     }
 
     private func exclusionsChanged(_ rules: CandidateExclusions?) {
+        macInventory.updateRules(rules)
+        aiInventory.updateRules(rules)
         if let candidateScanRevision, candidateScanRevision != exclusionPreferences.revision {
             stop()
             if visible == .clean, rules != nil {
@@ -760,7 +863,7 @@ struct Dashboard: View {
 
     private var canUseKeyboardRefresh: Bool {
         DashboardKeyboardF077.canRefresh(visible, preview: preview, busy: busy || hasModal || menuOpen || navigation.panel != nil,
-                                        hasDisk: directory != nil || diskOverview, hasProject: candidateRoot != nil)
+                                        hasDisk: directory != nil || diskOverview, hasProject: showProjectReview && candidateRoot != nil)
     }
 
     private func refreshFromKeyboard() {
@@ -773,9 +876,11 @@ struct Dashboard: View {
         navFocus = .tab(page)
     }
 
-    private func moveTab(from page: DesktopPage, by offset: Int) -> KeyPress.Result {
+    private func moveTab(by offset: Int) -> KeyPress.Result {
         guard !preview, !hasModal, !menuOpen, navigation.panel == nil else { return .ignored }
-        guard let next = DashboardKeyboardF077.adjacent(to: page, offset: offset) else { return .handled }
+        // AppKit can leave focus on the previous button after selection changes.
+        // Advance from the visible page so repeated arrows never reuse a stale tab.
+        guard let next = DashboardKeyboardF077.adjacent(to: visible, offset: offset) else { return .handled }
         navigateFromKeyboard(next)
         return .handled
     }
@@ -794,6 +899,15 @@ struct Dashboard: View {
     private func navigate(_ page: DesktopPage) {
         guard !hasModal else { return }
         if menuOpen { closeMenu() }
+        if page == .ai {
+            guard !inventoryBusy else { return }
+            if navigation.panel != nil { closePanel() }
+            if visible != .clean { navigate(.clean) }
+            if showProjectReview && busy { stop() }
+            showProjectReview = false
+            setCleanMode(.ai)
+            return
+        }
         if DashboardNavigation.isPanel(page) {
             navigation.open(page)
             navFocus = .panelClose
