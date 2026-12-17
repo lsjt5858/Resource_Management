@@ -6,10 +6,20 @@ struct OptimizeCommandPage: View {
     @State private var run: UUID?
     @State private var report: AppCommandAudit.Report?
     @State private var failure: String?
+    @State private var showingMaintenance = false
 
     var body: some View {
         Group {
-            if let report {
+            if showingMaintenance {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button("返回优化首页") { showingMaintenance = false }
+                            .accessibilityIdentifier("optimize.maintenance.back")
+                        Spacer()
+                    }.padding(.horizontal, 24).padding(.top, 14)
+                    MaintenanceAuditPage(preview: preview)
+                }
+            } else if let report {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         Button("返回优化首页") { self.report = nil }
@@ -39,7 +49,15 @@ struct OptimizeCommandPage: View {
             } else {
                 DashboardHero(page: .optimize, note: failure ?? "检查本机命令链接是否仍指向已安装的 App，不更改系统。") {
                     if run != nil { ProgressView("正在检查…") }
-                    else { Button("检查失效命令", action: start).buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview).accessibilityIdentifier("optimize.commandAudit") }
+                    else {
+                        VStack(spacing: 12) {
+                            Button("检查失效命令", action: start).buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview).accessibilityIdentifier("optimize.commandAudit")
+                            Button("维护任务只读检查…") { showingMaintenance = true }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .accessibilityIdentifier("optimize.maintenanceAudit")
+                        }
+                    }
                 }
             }
         }.task(id: run) {

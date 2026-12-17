@@ -133,6 +133,7 @@ struct Dashboard: View {
     @State private var selectingAIFolder = false
     @State private var cleanMode: CleanPlanetMode = .mac
     @State private var showProjectReview = false
+    @State private var showAIReview = false
     @StateObject private var macInventory = LocalCleanInventoryState()
     @StateObject private var aiInventory = LocalCleanInventoryState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -370,7 +371,16 @@ struct Dashboard: View {
         switch visible {
         case .clean:
             let projectPage = cleanPage
-            if showProjectReview {
+            if showAIReview {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button("返回清理首页") { showAIReview = false }
+                            .accessibilityIdentifier("clean.aiReview.back")
+                        Spacer()
+                    }.padding(.horizontal, 24).padding(.top, 12)
+                    AIReviewPage(preview: preview)
+                }
+            } else if showProjectReview {
                 VStack(spacing: 0) {
                     HStack {
                         Button("返回清理首页") { if busy { stop() }; showProjectReview = false }
@@ -479,6 +489,9 @@ struct Dashboard: View {
                         } else {
                             Button("选择目录并盘点…") { selectingAIFolder = true; showingPicker = true }
                                 .disabled(preview || busy || inventoryBusy)
+                            Button("AI 数据审查…") { showAIReview = true }
+                                .disabled(inventoryBusy)
+                                .accessibilityIdentifier("clean.ai.review")
                         }
                         Button("排除规则…", action: openExclusions).disabled(preview)
                         if let _ = inventory.items {
@@ -887,6 +900,7 @@ struct Dashboard: View {
     private func navigate(_ page: DesktopPage) {
         guard !hasModal else { return }
         if menuOpen { closeMenu() }
+        showAIReview = false
         if page == .ai {
             guard !inventoryBusy else { return }
             if navigation.panel != nil { closePanel() }
