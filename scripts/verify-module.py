@@ -126,6 +126,29 @@ SWIFT = {
         "occupancyPreviewShowsDeterministicSamplesWithoutReadingHost",
         "liveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "ai-worktree": tuple("ResourceCoreTests." + name + "()" for name in [
+        "worktreeScanUsesFixedContainerOrderAndSkipsLinkedAndNonDirectoryChildren",
+        "worktreeScanSkipsLinkedOrNonDirectoryContainersAndHandlesMissingGitOrRunnerFailure",
+        "statusParsingCoversCleanDirtyUntrackedMixedRenameAndMalformedOutput",
+        "uniqueCommitsRequireRemoteRefsAndNeverTreatAllLocalHistoryAsUnique",
+        "lockDetectionUsesGitdirLockedRegularFileAndStaysConservativeOnBadPaths",
+        "submoduleConfigIsRegularFileOnlyAndNeverFollowsSymlinks",
+        "idleThresholdUsesStrictBoundaryAndCompletedRequiresAllConditions",
+        "reportIsDeterministicReadOnlyAndNeverLeaksHostPathsOrDiagnostics",
+        "cancellationTimeoutAndDeadlineAreReportedConservativelyWithoutCrashing",
+        "activityTimeoutsAndOutputLimitsKeepOtherIndependentReadings",
+    ]) + tuple(["DesktopPresentationTests.AIWorktreeViewTests/" + name + "()" for name in [
+        "worktreePreviewShowsDeterministicSamplesWithoutReadingHost",
+        "worktreeLiveViewStartsEmptyAndDoesNotAutoScan",
+    ]]),
+    "app-behavior": tuple("DesktopPresentationTests.AppBehaviorPreferencesTests/" + name + "()" for name in [
+        "preferenceDefaultsOffAndPersistsExplicitValues",
+        "wrongTypedOrMissingValuesFallBackToOff",
+        "separateSuitesKeepIndependentValues",
+        "quitBehaviorMapsPreferenceToMenuEntriesAndActions",
+        "generalSettingsExposeLiveQuitWindowToggleInPlace",
+        "previewSettingsRendersOffscreenWithoutWritingStandardPreference",
+    ]),
 }
 GO = {"analyze-go": "./cmd/analyze", "status-go": "./cmd/status"}
 

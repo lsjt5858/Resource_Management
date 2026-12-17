@@ -13,7 +13,10 @@ import UniformTypeIdentifiers
             Dashboard(exclusionPreferences: exclusionPreferences, statusNotifications: statusNotifications).frame(minWidth: 820, minHeight: 530)
         }
         .defaultSize(width: 1200, height: 768)
-        .commands { DashboardCommandsF077() }
+        .commands {
+            DashboardCommandsF077()
+            AppBehaviorCommands()
+        }
     }
 }
 

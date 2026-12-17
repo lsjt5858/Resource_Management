@@ -30,7 +30,7 @@ struct SettingsAuxiliaryView: View {
                     }
                     ForEach(sections, id: \.heading) { section in
                         SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate,
-                                            openExclusions: preview ? nil : openExclusions)
+                                            openExclusions: preview ? nil : openExclusions, preview: preview)
                     }
                     footnote
                 }
@@ -153,6 +153,8 @@ struct SettingsRow: Identifiable {
         /// A preference toggle with no persisted state; rendered as a neutral
         /// placeholder instead of an on/off value.
         case unconfiguredToggle
+        /// Local app behavior preference persisted through AppBehaviorPreferences.
+        case appQuitWindowToggle
         /// A preference menu with no persisted selection; placeholder only.
         case unconfiguredMenu
         /// A button that would open system settings, a manager or a license
@@ -169,6 +171,7 @@ private struct SettingsSectionView: View {
     let rows: [SettingsRow]
     let navigate: (DesktopPage) -> Void
     let openExclusions: (() -> Void)?
+    let preview: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -177,7 +180,7 @@ private struct SettingsSectionView: View {
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 4)
             ForEach(rows) { row in
-                SettingsRowView(row: row, navigate: navigate, openExclusions: openExclusions)
+                SettingsRowView(row: row, navigate: navigate, openExclusions: openExclusions, preview: preview)
                 if row.id != rows.last?.id {
                     Divider().opacity(0.4)
                 }
@@ -190,6 +193,7 @@ private struct SettingsRowView: View {
     let row: SettingsRow
     let navigate: (DesktopPage) -> Void
     let openExclusions: (() -> Void)?
+    let preview: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -207,6 +211,8 @@ private struct SettingsRowView: View {
         switch row.control {
         case .unconfiguredToggle, .unconfiguredMenu:
             placeholderCapsule("未接入")
+        case .appQuitWindowToggle:
+            AppQuitWindowToggle(preview: preview)
         case .unconfiguredAction:
             Button("未接入") { }
                 .disabled(true)
@@ -238,6 +244,41 @@ private struct SettingsRowView: View {
     }
 }
 
+private struct AppQuitWindowToggle: View {
+    let preview: Bool
+
+    var body: some View {
+        if preview {
+            AppQuitWindowToggleControl(isOn: .constant(AppBehaviorPreferences.defaultQuitClosesWindow), disabled: true)
+        } else {
+            LiveAppQuitWindowToggle()
+        }
+    }
+}
+
+private struct LiveAppQuitWindowToggle: View {
+    @AppStorage(AppBehaviorPreferences.quitClosesWindowKey)
+    private var quitClosesWindow = AppBehaviorPreferences.defaultQuitClosesWindow
+
+    var body: some View {
+        AppQuitWindowToggleControl(isOn: $quitClosesWindow, disabled: false)
+    }
+}
+
+private struct AppQuitWindowToggleControl: View {
+    @Binding var isOn: Bool
+    let disabled: Bool
+
+    var body: some View {
+        Toggle("⌘Q 仅关闭窗口", isOn: $isOn)
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .disabled(disabled)
+            .accessibilityLabel("⌘Q 仅关闭窗口")
+            .accessibilityIdentifier("settings.quitClosesWindow")
+    }
+}
+
 // MARK: - Reference layouts (grouping and wording only; no live values)
 
 extension SettingsAuxiliaryView {
@@ -246,7 +287,7 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "界面语言", description: "跟随系统 中文，修改后重启本工具生效", control: .unconfiguredMenu),
             SettingsRow(title: "登录时自动启动", description: "登录后菜单栏工具随时可用（未接入，不代表当前已开启）", control: .unconfiguredToggle),
             SettingsRow(title: "隐藏程序坞图标", description: "关闭主窗口后，程序坞里不再显示本工具", control: .unconfiguredToggle),
-            SettingsRow(title: "⌘Q 仅关闭窗口", description: "本工具留在菜单栏，要退出时从菜单栏里选择退出", control: .unconfiguredToggle),
+            SettingsRow(title: "⌘Q 仅关闭窗口", description: "默认关闭。开启后 ⌘Q 只关闭当前窗口，应用不退出，可从 Dock 重新打开；退出请使用「资源管理 → 退出资源管理」菜单。其他后台与登录项偏好仍未接入。", control: .appQuitWindowToggle),
             SettingsRow(title: "主窗口快捷键", description: "在任意 App 中显示主窗口，保留当前页面", control: .unconfiguredMenu)
         ]),
         SettingsSection(heading: "清理", rows: [
