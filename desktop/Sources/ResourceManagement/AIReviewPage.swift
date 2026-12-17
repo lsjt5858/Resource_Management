@@ -28,6 +28,12 @@ struct AIReviewPage: View {
                 AIAgentVersionsView(preview: preview)
                 Divider()
                 OllamaModelsView(preview: preview)
+                Divider()
+                AIHistoryArchiveView(preview: preview)
+                Divider()
+                AIUninstalledResidueView(preview: preview)
+                Divider()
+                AIDataOccupancyView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
