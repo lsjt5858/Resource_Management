@@ -43,7 +43,12 @@ public enum AIDataInventory {
         .init("Codex", .sessions, ".codex", "sessions"),
         .init("Codex", .sessions, ".codex", "archived_sessions"),
         .init("Codex", .worktrees, ".codex", "worktrees"),
-        .init("OpenCode", .cache, ".cache", "opencode")
+        .init("OpenCode", .cache, ".cache", "opencode"),
+        .init("Cursor", .cache, "Library/Application Support/Cursor", "Cache"),
+        .init("Cursor", .cache, "Library/Application Support/Cursor", "Code Cache"),
+        .init("Cursor", .cache, "Library/Application Support/Cursor", "GPUCache"),
+        .init("Cursor", .cache, "Library/Application Support/Cursor", "CachedData"),
+        .init("Cursor", .cache, "Library/Application Support/Cursor", "CachedExtensionVSIXs")
     ]
 
     // Fixed roots only: never enumerate top-level Library/Caches, Logs, or a browser profile.
@@ -56,21 +61,34 @@ public enum AIDataInventory {
         .init("Homebrew", .developerCache, "Library/Caches", "Homebrew"),
         .init("SwiftPM", .developerCache, "Library/Caches", "org.swift.swiftpm"),
         .init("pip", .developerCache, "Library/Caches", "pip"),
-        .init("npm", .developerCache, ".npm", "_cacache")
+        .init("npm", .developerCache, ".npm", "_cacache"),
+        .init("Edge", .browserCache, "Library/Caches", "com.microsoft.edgemac"),
+        .init("Brave", .browserCache, "Library/Caches/BraveSoftware", "Brave-Browser"),
+        .init("Yarn", .developerCache, "Library/Caches", "Yarn"),
+        .init("uv（默认路径）", .developerCache, ".cache", "uv"),
+        .init("VS Code", .developerCache, "Library/Application Support/Code", "Cache")
     ]
 
     public enum Scope: Equatable, Sendable { case mac, ai, selectedAI }
 
+    public struct Progress: Equatable, Sendable {
+        public let logicalBytes: UInt64
+        public let path: String    // Fixed rule directory, never session or document names.
+        public let ordinal: Int
+        public let total: Int
+    }
+    public typealias ProgressSink = @Sendable (Progress) -> Void
+
     public static func scan(_ url: URL, scope: Scope = .selectedAI,
-                            exclusions: CandidateExclusions = .init()) async throws -> [Item] {
+                            exclusions: CandidateExclusions = .init(), onProgress: ProgressSink? = nil) async throws -> [Item] {
         let worker = Task.detached(priority: .utility) {
-            try scan(url, entryLimit: 20_000, scope: scope, exclusions: exclusions)
+            try scan(url, entryLimit: 20_000, scope: scope, exclusions: exclusions, onProgress: onProgress)
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
     static func scan(_ url: URL, entryLimit: Int, scope: Scope = .selectedAI,
-                     exclusions: CandidateExclusions = .init()) throws -> [Item] {
+                     exclusions: CandidateExclusions = .init(), onProgress: ProgressSink? = nil) throws -> [Item] {
         // Resolve macOS aliases such as /var → /private/var before opening each
         // component without following links; descendants never resolve links.
         let access = url.startAccessingSecurityScopedResource()
@@ -104,12 +122,23 @@ public enum AIDataInventory {
         }
         let bestOverlap = paths.map { $0.2 }.max() ?? 0
         var budget = max(0, entryLimit)
-        return try paths.filter { $0.2 == bestOverlap }.compactMap { rule, full, overlap in
+        let active = paths.filter { part in
+            guard part.2 == bestOverlap else { return false }
+            let url = part.1.dropFirst(part.2).reduce(root) { $0.appendingPathComponent($1) }
+            return !exclusions.overlapsProtectedPath(url)
+        }
+        var measured: UInt64 = 0
+        return try active.enumerated().compactMap { index, part in
+            let (rule, full, overlap) = part
             try Task.checkCancellation()
             let relative = full.dropFirst(overlap)
             let title = "\(rule.root)/\(rule.leaf)"
             let target = relative.reduce(root) { $0.appendingPathComponent($1) }
-            if exclusions.overlapsProtectedPath(target) { return nil }
+            func send(_ current: UInt64) {
+                let (sum, overflow) = measured.addingReportingOverflow(current)
+                onProgress?(.init(logicalBytes: overflow ? .max : sum, path: target.path, ordinal: index + 1, total: active.count))
+            }
+            send(0)
             func unavailable(_ reason: String) -> Item {
                 Item(id: title, tool: rule.tool, path: target.path, category: rule.category, state: .unavailable, logicalBytes: nil, reason: reason)
             }
@@ -134,14 +163,17 @@ public enum AIDataInventory {
             var bytes: UInt64 = 0
             var reason: String?
             try walk(cursor, device: info.st_dev, depth: 0, deadline: deadline,
-                     budget: &budget, bytes: &bytes, reason: &reason)
+                     budget: &budget, bytes: &bytes, reason: &reason, tick: send)
+            send(bytes)
+            let (sum, overflow) = measured.addingReportingOverflow(bytes)
+            measured = overflow ? .max : sum
             return Item(id: title, tool: rule.tool, path: target.path, category: rule.category, state: reason == nil ? .measured : .partial,
                         logicalBytes: bytes, reason: reason)
         }
     }
 
     private static func walk(_ fd: Int32, device: dev_t, depth: Int, deadline: ContinuousClock.Instant,
-                             budget: inout Int, bytes: inout UInt64, reason: inout String?) throws {
+                             budget: inout Int, bytes: inout UInt64, reason: inout String?, tick: (UInt64) -> Void) throws {
         try Task.checkCancellation()
         guard depth < 32, budget > 0, ContinuousClock().now < deadline else {
             reason = "已达读取上限，大小仅为下界"; return
@@ -162,6 +194,7 @@ public enum AIDataInventory {
                     if name[0] == 46 && (name[1] == 0 || (name[1] == 46 && name[2] == 0)) { return }
                     guard budget > 0, ContinuousClock().now < deadline else { budget = 0; reason = "已达读取上限，大小仅为下界"; return }
                     budget -= 1
+                    if budget.isMultiple(of: 256) { tick(bytes) }
                     var info = stat()
                     guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { reason = "部分条目元数据无法读取"; return }
                     switch info.st_mode & S_IFMT {
@@ -176,7 +209,7 @@ public enum AIDataInventory {
                         var opened = stat()
                         guard fstat(child, &opened) == 0, opened.st_dev == device,
                               opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else { reason = "跳过跨卷或已变更的目录"; return }
-                        try walk(child, device: device, depth: depth + 1, deadline: deadline, budget: &budget, bytes: &bytes, reason: &reason)
+                        try walk(child, device: device, depth: depth + 1, deadline: deadline, budget: &budget, bytes: &bytes, reason: &reason, tick: tick)
                     default:
                         reason = "跳过链接或特殊文件"
                     }

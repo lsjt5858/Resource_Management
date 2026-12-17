@@ -122,6 +122,7 @@ struct LocalCleanInventoryResults: View {
 }
 
 @MainActor final class LocalCleanInventoryState: ObservableObject {
+    @Published private(set) var progress: AIDataInventory.Progress?
     @Published private(set) var busy = false
     @Published private(set) var items: [AIDataInventory.Item]?
     @Published private(set) var message: String?
@@ -139,13 +140,20 @@ struct LocalCleanInventoryResults: View {
         self.rules = rules
         self.root = root
         self.scope = scope
+        progress = nil
         busy = true
         items = nil
         message = nil
         showingResult = false
         task = Task { [weak self] in
             do {
-                let result = try await AIDataInventory.scan(root, scope: scope, exclusions: rules)
+                let result = try await AIDataInventory.scan(root, scope: scope, exclusions: rules) { [weak self] update in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.busy, self.generation == ticket else { return }
+                        if let old = self.progress, old.ordinal > update.ordinal || old.logicalBytes > update.logicalBytes { return }
+                        self.progress = update
+                    }
+                }
                 guard let self, self.generation == ticket, !Task.isCancelled else { return }
                 self.items = result
                 self.showingResult = true

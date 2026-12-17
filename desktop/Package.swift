@@ -10,7 +10,7 @@ let package = Package(
         .executableTarget(
             name: "ResourceManagement",
             dependencies: ["ResourceCore"],
-            resources: [.copy("Resources/ProjectLogo.png")]
+            resources: [.copy("Resources/ProjectLogo.png"), .copy("Resources/ScanEarth.png")]
         ),
         .testTarget(name: "ResourceCoreTests", dependencies: ["ResourceCore"]),
         .testTarget(name: "DesktopPresentationTests", dependencies: ["ResourceManagement", "ResourceCore"])

@@ -210,7 +210,7 @@ struct Dashboard: View {
             }
 
             VStack(spacing: 0) {
-                topBar
+                if !(navigation.panel == nil && !menuOpen && visible == .clean && !showProjectReview && currentInventory.showingResult && currentInventory.items != nil) { topBar }
                 ZStack {
                     VStack(spacing: 0) {
                         chrome
@@ -384,7 +384,7 @@ struct Dashboard: View {
         case .apps, .updates, .startup:
             appsPage
         case .optimize:
-            PlaceholderDashboardPage(page: .optimize, preview: preview)
+            OptimizeCommandPage(preview: preview)
         case .disk:
             diskPage
         case .status:
@@ -454,36 +454,21 @@ struct Dashboard: View {
 
     @ViewBuilder private var localCleanPage: some View {
         let inventory = currentInventory
-        if inventory.showingResult, let items = inventory.items {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button("返回清理首页") { inventory.showingResult = false }
-                    Text(cleanMode == .mac ? "Mac 扫描结果" : "AI 数据扫描结果").font(.title2.bold())
-                    Spacer()
-                    Button("重新扫描") {
-                        if let root = inventory.root, let scope = inventory.scope {
-                            startInventory(inventory, scope: scope, at: root)
-                        }
-                    }.disabled(preview || busy || inventoryBusy)
-                }
-                Text("以下是逻辑大小，不等于可释放空间；不删除任何数据。")
-                    .font(.callout).foregroundStyle(.secondary)
-                LocalCleanInventoryResults(items: items)
-            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        if inventory.busy {
+            LocalScanActivityView(mode: cleanMode, progress: inventory.progress, cancel: inventory.stop)
+        } else if inventory.showingResult, let items = inventory.items {
+            LocalScanReviewPage(items: items, mode: cleanMode, close: { inventory.showingResult = false }, rescan: {
+                if let root = inventory.root, let scope = inventory.scope { startInventory(inventory, scope: scope, at: root) }
+            }, canRescan: !preview && !busy && !inventoryBusy && exclusionPreferences.rules != nil)
         } else {
             CleanOrbitView(mode: cleanMode, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
                 VStack(spacing: 10) {
-                    if inventory.busy {
-                        ProgressView().controlSize(.small).accessibilityLabel("正在只读扫描")
-                        Button("取消扫描", action: inventory.stop).accessibilityIdentifier("clean.local.cancel")
-                    } else {
-                        Button(cleanMode.action) {
-                            startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
-                        }
-                        .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
-                        .accessibilityIdentifier("clean.local.scan")
-                        .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
+                    Button(cleanMode.action) {
+                        startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
                     }
+                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                    .accessibilityIdentifier("clean.local.scan")
+                    .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
                     HStack(spacing: 16) {
                         if cleanMode == .mac {
                             Button("扫描项目…") { selectingAIFolder = false; showingPicker = true }
