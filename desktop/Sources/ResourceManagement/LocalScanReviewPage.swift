@@ -17,8 +17,11 @@ struct LocalScanActivityView: View {
             ZStack {
                 let diameter = min(244, s.height * 0.39, s.width * 0.32)
                 Group {
-                    if mode == .mac, let earth = Self.earth { Image(nsImage: earth).resizable().interpolation(.high).scaledToFit() }
-                    else { DashboardCenterpiece(page: mode == .mac ? .clean : .ai, diameter: diameter) }
+                    if mode == .mac, PlanetSurface.earth.artwork == nil, PlanetSurface.earth.bundledTexture == nil, let earth = Self.earth {
+                        Image(nsImage: earth).resizable().interpolation(.high).scaledToFit()
+                    } else {
+                        DashboardCenterpiece(page: mode == .mac ? .clean : .ai, diameter: diameter)
+                    }
                 }.frame(width: diameter, height: diameter).accessibilityHidden(true)
                     .position(x: s.width / 2, y: s.height * 0.39)
                 VStack(spacing: 12) {
@@ -81,8 +84,11 @@ struct LocalScanReviewPage: View {
     @State private var expanded = Set<LocalScanGroup>()
     @State private var inspecting = false
     @State private var copied: String?
-    init(items: [AIDataInventory.Item], mode: CleanPlanetMode, close: @escaping () -> Void, rescan: @escaping () -> Void, canRescan: Bool) {
-        self.items = items; self.mode = mode; self.close = close; self.rescan = rescan; self.canRescan = canRescan
+    typealias PathHandler = (AIDataInventory.Item, LocalCleanInventoryState.PathAction) -> String
+    let pathAction: PathHandler
+    @State private var pathNotice: String?
+    init(items: [AIDataInventory.Item], mode: CleanPlanetMode, close: @escaping () -> Void, rescan: @escaping () -> Void, canRescan: Bool, pathAction: @escaping PathHandler) {
+        self.items = items; self.mode = mode; self.close = close; self.rescan = rescan; self.canRescan = canRescan; self.pathAction = pathAction
         _selected = State(initialValue: LocalScanGroup.recommended(items))
     }
     private var chosen: [AIDataInventory.Item] { items.filter { selected.contains($0.id) && LocalScanGroup.eligible($0) } }
@@ -106,6 +112,7 @@ struct LocalScanReviewPage: View {
                 VStack(spacing: 8) { ForEach(groups) { group in card(group) } }
                     .padding(.vertical, 2)
             }.padding(.top, 21)
+            if let pathNotice { Text(pathNotice).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("clean.local.pathNotice") }
             HStack(spacing: 9) {
                 Text("已选 \(chosen.count) 项").fontWeight(.semibold)
                 Button("全选") { selected = Set(items.filter(LocalScanGroup.eligible).map(\.id)) }
@@ -136,8 +143,7 @@ struct LocalScanReviewPage: View {
         let rows = items.filter { LocalScanGroup.group($0) == group }
         let ids = Set(rows.filter(LocalScanGroup.eligible).map(\.id))
         let picked = ids.intersection(selected)
-        let unsupported = group == .leftovers || (mode == .mac && [.ai, .manual].contains(group))
-        let empty = unsupported ? (group == .ai || group == .manual ? "请使用 AI 扫描" : "未接入扫描") : "未发现匹配目录"
+        let empty = group == .leftovers ? "未接入扫描" : (group == .manual && mode == .mac ? "请使用 AI 扫描" : "未发现匹配目录")
         let selectedSize = picked.isEmpty ? DashboardFormat.bytes(0) : LocalScanGroup.size(rows.filter { picked.contains($0.id) })
         let amount = !ids.isEmpty && picked.count != rows.count ? selectedSize + " / " + LocalScanGroup.size(rows) : LocalScanGroup.size(rows)
         return VStack(alignment: .leading, spacing: 0) {
@@ -163,7 +169,15 @@ struct LocalScanReviewPage: View {
                 ForEach(rows) { row in
                     HStack(alignment: .top, spacing: 10) {
                         Toggle("选择 " + row.tool, isOn: Binding(get: { selected.contains(row.id) }, set: { if $0 && LocalScanGroup.eligible(row) { selected.insert(row.id) } else { selected.remove(row.id) } })).toggleStyle(.checkbox).labelsHidden().disabled(!LocalScanGroup.eligible(row))
-                        VStack(alignment: .leading, spacing: 3) { Text(row.tool); Text(row.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled); if let reason = row.reason { Text(reason).font(.caption).foregroundStyle(.orange) } }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.tool)
+                            Text(row.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            if let reason = row.reason { Text(reason).font(.caption).foregroundStyle(.orange) }
+                            HStack(spacing: 12) {
+                                Button("复制路径") { pathNotice = pathAction(row, .copy) }
+                                Button("在访达中显示") { pathNotice = pathAction(row, .reveal) }.disabled(row.state == .unavailable)
+                            }.font(.caption).buttonStyle(.link)
+                        }
                         Spacer(); Text(LocalScanGroup.size([row])).font(.caption).monospacedDigit()
                     }.padding(.horizontal, 15).padding(.vertical, 7)
                 }

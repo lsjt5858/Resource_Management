@@ -47,11 +47,11 @@ enum DashboardTheme {
     }
 }
 
-/// The reference supplies composition, not artwork. These static procedural
-/// textures are drawn locally without importing images from the reference app.
+/// Original animated surface with a procedural static fallback if a texture is unavailable.
 struct DashboardCenterpiece: View {
     let page: DesktopPage
     let diameter: CGFloat
+    var previewPhase: Double? = nil
 
     private var palette: (UInt32, UInt32, UInt32) {
         switch page {
@@ -63,9 +63,23 @@ struct DashboardCenterpiece: View {
     }
 
     var body: some View {
+        let surface = PlanetSurface(page: page)
+        let artwork = surface.artwork
+        let texture = artwork?.texture ?? surface.bundledTexture
+        if artwork != nil || texture != nil {
+            PlanetRotation(texture: texture, still: artwork?.still, previewPhase: previewPhase)
+                .background { Circle().fill(DashboardTheme.accent(page).opacity(0.26)).blur(radius: diameter * 0.16) }
+                .frame(width: diameter, height: diameter)
+                .accessibilityHidden(true)
+        } else {
+            fallback
+        }
+    }
+
+    private var fallback: some View {
         let (light, mid, highlight) = palette
         let edge = DashboardTheme.color(highlight)
-        ZStack {
+        return ZStack {
             Circle().fill(DashboardTheme.color(mid).opacity(0.30)).blur(radius: diameter * 0.19)
                 .padding(diameter * 0.04)
             Circle().fill(RadialGradient(colors: [DashboardTheme.color(light), DashboardTheme.color(mid)],

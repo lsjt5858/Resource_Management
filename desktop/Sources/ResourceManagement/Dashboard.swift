@@ -459,7 +459,10 @@ struct Dashboard: View {
         } else if inventory.showingResult, let items = inventory.items {
             LocalScanReviewPage(items: items, mode: cleanMode, close: { inventory.showingResult = false }, rescan: {
                 if let root = inventory.root, let scope = inventory.scope { startInventory(inventory, scope: scope, at: root) }
-            }, canRescan: !preview && !busy && !inventoryBusy && exclusionPreferences.rules != nil)
+            }, canRescan: !preview && !busy && !inventoryBusy && exclusionPreferences.rules != nil,
+            pathAction: inventory.pathHandler(currentRules: exclusionPreferences.reloadRules, copy: { path in
+                let board = NSPasteboard.general; board.clearContents(); return board.setString(path, forType: .string)
+            }, reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) }))
         } else {
             CleanOrbitView(mode: cleanMode, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
                 VStack(spacing: 10) {

@@ -15,7 +15,8 @@ import Testing
     partialRows: Int = 0,
     loadFailed: Bool = false,
     busy: Bool = false,
-    query: String = ""
+    query: String = "",
+    cancelled: Bool = false
 ) -> AppsDashboardPage {
     AppsDashboardPage(
         active: .apps,
@@ -31,7 +32,8 @@ import Testing
         search: .constant(query),
         source: .constant("全部来源"),
         reverse: .constant(false),
-        ordering: .constant(.name)
+        ordering: .constant(.name),
+        cancelled: cancelled
     )
 }
 
@@ -115,6 +117,44 @@ private func sampleApps() -> [InstalledApp] {
     @MainActor @Test func partialRowsAreSurfacedToView() {
         let page = makePage(apps: sampleApps(), partialRows: 2)
         #expect(page.partialRows == 2)
+    }
+
+    @MainActor @Test func uninstallStatusRendersMarsOffscreenOnlyWhileWaitingForAList() async throws {
+        let app = NSApplication.shared
+        _ = app.setActivationPolicy(.prohibited)
+        let cases: [(String, AppsDashboardPage, AppsDashboardPage.ListState)] = [
+            ("uninstall-idle", makePage(apps: nil), .notLoaded),
+            ("uninstall-loading", makePage(apps: nil, busy: true), .loading),
+            ("uninstall-cancelled", makePage(apps: nil, cancelled: true), .cancelled),
+            ("uninstall-failed", makePage(apps: nil, loadFailed: true), .failed),
+            ("uninstall-list-retained", makePage(apps: sampleApps(), cancelled: true), .loaded)
+        ]
+        for (name, page, state) in cases {
+            #expect(page.listState == state)
+            let frame = CGRect(x: 0, y: 0, width: 1200, height: 690)
+            let host = NSHostingView(rootView: page.frame(width: frame.width, height: frame.height)
+                .background(DashboardTheme.background(.apps))
+                .environment(\.colorScheme, .dark))
+            let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host; host.frame = frame
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            window.displayIfNeeded()
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            let centerX = image.pixelsWide / 2, centerY = image.pixelsHigh * 4 / 10
+            let scale = max(1, image.pixelsWide / 1200)
+            let colors = try [-60, -30, 0, 30, 60].map { offset in
+                try #require(image.colorAt(x: centerX + offset * scale, y: centerY)?.usingColorSpace(.deviceRGB))
+            }
+            #expect(colors.contains { $0.redComponent > 0.4 && $0.redComponent - $0.blueComponent > 0.15 } == (state != .loaded))
+            if let output = ProcessInfo.processInfo.environment["RESOURCE_PLANET_RENDER_DIR"] {
+                let png = try #require(image.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+            }
+            #expect(!window.isVisible && !app.isActive)
+        }
     }
 
     @MainActor @Test func offscreenRenderDoesNotActivateOrReadHost() async throws {

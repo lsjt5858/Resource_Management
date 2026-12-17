@@ -28,7 +28,7 @@ private final class ProgressTape: @unchecked Sendable {
     let ai = try await AIDataInventory.scan(home, scope: .ai); let session = try #require(ai.first); #expect(ai.count == 1 && !LocalScanGroup.eligible(session))
     let partial = try AIDataInventory.scan(home, entryLimit: 0, scope: .mac); #expect(!partial.isEmpty && partial.allSatisfy { !LocalScanGroup.eligible($0) }); #expect(LocalScanGroup.size(partial) == "大小未核实")
     let step = try #require(progress.first(where: { $0.logicalBytes > 0 }))
-    let pages: [(String, AnyView)] = [("activity", AnyView(LocalScanActivityView(mode: .mac, progress: step, cancel: {}))), ("review", AnyView(LocalScanReviewPage(items: rows, mode: .mac, close: {}, rescan: {}, canRescan: true)))]
+    let pages: [(String, AnyView)] = [("activity", AnyView(LocalScanActivityView(mode: .mac, progress: step, cancel: {}))), ("review", AnyView(LocalScanReviewPage(items: rows, mode: .mac, close: {}, rescan: {}, canRescan: true, pathAction: { _,_ in "" })))]
     var images: [Data] = []
     for (name, page) in pages {
         let canvas = page.frame(width: 1200, height: 700).background(DashboardTheme.background(.clean)).environment(\.colorScheme, .dark)

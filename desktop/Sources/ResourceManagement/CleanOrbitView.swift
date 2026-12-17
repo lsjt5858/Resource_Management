@@ -166,6 +166,25 @@ struct LocalCleanInventoryResults: View {
         }
     }
 
+    enum PathAction { case copy, reveal }
+
+    /// Bind to this result, not to whichever scan happens to be visible later.
+    func pathHandler(currentRules: @escaping () -> CandidateExclusions?,
+                     copy: @escaping (String) -> Bool, reveal: @escaping (URL) -> Void)
+    -> (AIDataInventory.Item, PathAction) -> String {
+        let ticket = generation
+        return { [weak self] row, action in
+            guard let self, let fresh = currentRules(), self.rules == fresh, self.generation == ticket,
+                  self.showingResult, !self.busy, self.items?.contains(row) == true else { return "扫描结果已失效，请重新扫描。" }
+            switch action {
+            case .copy: return copy(row.path) ? "已复制路径" : "复制路径失败"
+            case .reveal:
+                guard let target = row.verifiedRevealURL() else { return "目录已变更或不可访问，请重新扫描。" }
+                reveal(target); return "已请求在访达中显示"
+            }
+        }
+    }
+
     private func finish() { busy = false; task = nil }
 
     func stop() {

@@ -250,11 +250,7 @@ struct AppsDashboardPage: View {
             case .loading:
                 loadingBody
             case .cancelled:
-                ContentUnavailableView {
-                    Label("已取消应用清单读取", systemImage: "stop.circle")
-                } actions: {
-                    Button("重新读取", action: onRefresh).disabled(preview)
-                }
+                planetState("已取消应用清单读取", note: "没有完成清单读取。", button: "重新读取", action: onRefresh)
             case .failed:
                 failureBody
             case .loaded:
@@ -307,32 +303,37 @@ struct AppsDashboardPage: View {
     }
 
     private var idleBody: some View {
-        ContentUnavailableView(
-            preview ? "预览样例 · 尚未生成清单" : "暂无应用清单",
-            systemImage: "square.grid.2x2",
-            description: Text(preview ? "此为离屏预览状态，不会读取本机目录。" : "点击工具栏的刷新按钮，只读获取应用清单。")
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        planetState(preview ? "预览样例 · 尚未生成清单" : "暂无应用清单",
+                    note: preview ? "此为离屏预览状态，不会读取本机目录。" : "只读查看本机已安装的应用。",
+                    button: "读取应用清单", action: onRefresh)
     }
 
     private var loadingBody: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("正在读取应用清单…").foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        planetState("正在读取应用清单…", note: "正在获取应用列表，不会修改文件。",
+                    button: "取消读取", action: onStop)
     }
 
     private var failureBody: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ContentUnavailableView(
-                "应用清单读取失败",
-                systemImage: "exclamationmark.triangle",
-                description: Text("本次读取没有返回可用清单，也没有可保留的旧结果。未执行任何修改，可重试。")
-            )
-            Button("重试", action: onRefresh).disabled(preview)
+        planetState("应用清单读取失败", note: "没有可保留的旧清单。未执行任何修改，可重试。",
+                    button: "重试", action: onRefresh)
+    }
+
+    private func planetState(_ title: String, note: String, button: String, action: @escaping () -> Void) -> some View {
+        GeometryReader { proxy in
+            let diameter = min(232, proxy.size.width * 0.28, proxy.size.height * 0.43)
+            VStack(spacing: 18) {
+                DashboardCenterpiece(page: .apps, diameter: diameter)
+                VStack(spacing: 8) {
+                    Text(title).font(.system(size: 23, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(note).font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+                Button(button, action: action)
+                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview)
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private var loadedBody: some View {

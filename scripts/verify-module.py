@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Run only the selected first-level project module; never fall back to a full suite."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+# SwiftPM currently keeps business modules in two shared, flat test targets.
+# Keep exact discovered identifiers here, not broad substrings or whole targets.
+SWIFT = {
+    "clean-orbit": (
+        "ResourceCoreTests.aiDataInventoryReadsOnlyMetadataAndDoesNotFollowLinks()",
+        "ResourceCoreTests.macAndAIPresetsStaySeparateAndHonorProtectedPaths()",
+        "ResourceCoreTests.expandedOrbitCacheRulesMeasureOnlyTheNamedCacheLeaves()",
+        "DesktopPresentationTests.localScanProgressAndReviewScreensUseMeasuredFixtureData()",
+        "DesktopPresentationTests.ordinaryScanSharesOnlyCacheRulesAndValidatesPathActions()",
+        "DesktopPresentationTests.stoppedLocalScanCannotReplaceTheResultOfTheNextScan()",
+        "DesktopPresentationTests.twoCleanPlanetsFollowDistinctArcsIntoAndOutOfTheSameCenter()",
+    ),
+    "optimize-command": ("ResourceCoreTests.appCommandAuditRejectsBrokenHelpersValidAppsAndUnrelatedLinks()",),
+    "planet-motion": ("DesktopPresentationTests.planetTexturesRotateContinuouslyAtDisplayRefresh()",),
+    "software-inventory": (
+        "DesktopPresentationTests.AppsDashboardPageF184Tests/uninstallStatusRendersMarsOffscreenOnlyWhileWaitingForAList()",
+        "DesktopPresentationTests.AppsDashboardPageF184Tests/retainedOldListAfterFailureStaysLoaded()",
+        "DesktopPresentationTests.AppsDashboardPageF184Tests/countOnlyShownWithCredibleList()",
+    ),
+    "disk-presentation": ("DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",),
+    "status-presentation": ("DesktopPresentationTests.StatusDashboardProcessRankingTests/statusRouteShowsTheRankingAndPreservesMissingMetrics()",),
+}
+GO = {"analyze-go": "./cmd/analyze", "status-go": "./cmd/status"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("modules", nargs="*", metavar="模块")
+    parser.add_argument("--list", action="store_true", help="列出模块及验证范围，不编译、不执行")
+    args = parser.parse_args()
+    if args.list:
+        if args.modules:
+            parser.error("--list 不接受模块参数")
+        for name, cases in SWIFT.items():
+            print(f"{name}: {len(cases)} 个精确匹配的 Swift 用例")
+        for name, directory in GO.items():
+            print(f"{name}: {directory}（不递归）")
+        return 0
+    if not args.modules:
+        parser.error("必须指定模块；用 --list 查看范围")
+    unknown = sorted(set(args.modules).difference(SWIFT, GO))
+    if unknown:
+        parser.error("未登记模块：" + ", ".join(unknown) + "；用 --list 查看范围")
+    modules = tuple(dict.fromkeys(args.modules))
+    env = dict(os.environ, MOLE_TEST_NO_AUTH="1")
+    env.setdefault("TERM", "xterm-256color")
+    # Scope must be determined by this tool, not ambient test-runner flags.
+    base = ["swift", "test", "--package-path", str(ROOT / "desktop")]
+    chosen = tuple(dict.fromkeys(case for m in modules if m in SWIFT for case in SWIFT[m]))
+    if chosen:
+        # Build test targets without running any case, then verify the mapping against discovery.
+        subprocess.run(["swift", "build", "--package-path", str(ROOT / "desktop"), "--build-tests"],
+                       cwd=ROOT, env=env, check=True)
+        discovered = subprocess.check_output(base + ["--skip-build", "--disable-xctest", "list"],
+                                             cwd=ROOT, env=env, text=True).splitlines()
+        expected = sorted(case.rsplit(".", 1)[-1].rsplit("/", 1)[-1].removesuffix("()") for case in chosen)
+        # SwiftPM's filter matches a substring of the specifier. Resolve the literal
+        # names against the complete discovery list first and refuse any overlap.
+        selector = "|".join(map(re.escape, expected))
+        matched = {case for case in discovered if re.search(selector, case)}
+        if matched != set(chosen) or len(set(expected)) != len(expected):
+            missing = sorted(set(chosen) - matched)
+            extra = sorted(matched - set(chosen))
+            raise ValueError(f"用例清单有变化，未运行任何 Swift 测试；缺失：{missing}；多匹配：{extra}")
+        print("本次只运行以下 Swift 用例：\n" + "\n".join(chosen), flush=True)
+        proc = subprocess.Popen(base + ["--skip-build", "--disable-xctest", "--no-parallel", "--filter", selector],
+                                cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with proc.stdout as output:
+            lines = []
+            for line in output:
+                print(line, end="", flush=True)
+                lines.append(line)
+        result = proc.wait()
+        if result:
+            return result
+        # An empty match may exit 0. Verify exact started/passed cases, not just exit status.
+        started = re.findall(r"(?m)^◇ Test (\w+)\(\) started\.$", "".join(lines))
+        passed = re.findall(r"(?m)^✔ Test (\w+)\(\) passed after ", "".join(lines))
+        if sorted(started) != expected or sorted(passed) != expected:
+            raise ValueError("实际执行或通过的 Swift 用例与指定范围不一致；不得记为通过")
+    for module in modules:
+        if module in GO:
+            print(f"本次 Go 验证仅运行 {GO[module]}（不递归）", flush=True)
+            subprocess.run(["go", "test", GO[module]], cwd=ROOT, env=env, check=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode or 1)
+    except (OSError, ValueError) as error:
+        print(f"模块验证失败：{error}", file=sys.stderr)
+        sys.exit(1)

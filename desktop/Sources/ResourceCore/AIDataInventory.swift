@@ -17,6 +17,29 @@ public enum AIDataInventory {
         public let state: State
         public let logicalBytes: UInt64?
         public let reason: String?
+        struct Identity: Equatable, Sendable {
+            let device: dev_t, inode: ino_t, birthSeconds: Int, birthNanoseconds: Int
+            init(_ s: stat) { device = s.st_dev; inode = s.st_ino; birthSeconds = s.st_birthtimespec.tv_sec; birthNanoseconds = s.st_birthtimespec.tv_nsec }
+        }
+        var scannedIdentity: Identity? = nil
+
+        /// Reopen the scanned canonical path without following any directory symlink.
+        /// Only Finder selection uses this; copying a historical path need not open it.
+        public func verifiedRevealURL() -> URL? {
+            guard let scannedIdentity, path.hasPrefix("/"), path != "/" else { return nil }
+            var fd = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            for part in path.split(separator: "/") {
+                guard part != ".", part != ".." else { return nil }
+                let next = openat(fd, String(part), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard next >= 0 else { return nil }
+                close(fd); fd = next
+            }
+            var s = stat()
+            guard fstat(fd, &s) == 0, scannedIdentity == Identity(s) else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
     }
 
     public enum ScanError: LocalizedError { case invalidRoot
@@ -113,7 +136,9 @@ public enum AIDataInventory {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(4))
         let selected = root.pathComponents.dropFirst()
-        let paths = (scope == .mac ? macRules : rules).map { rule in
+        // Normal Mac scans share only explicit cache leaves with the AI inventory.
+        // Sessions, installed versions and worktrees remain exclusive to AI review.
+        let paths = (scope == .mac ? macRules + rules.filter { $0.category == .cache } : rules).map { rule in
             let full = rule.root.split(separator: "/").map(String.init) + [rule.leaf]
             let overlap = scope == .selectedAI ? ((0...min(selected.count, full.count)).reversed().first {
                 selected.suffix($0).elementsEqual(full.prefix($0))
@@ -168,7 +193,7 @@ public enum AIDataInventory {
             let (sum, overflow) = measured.addingReportingOverflow(bytes)
             measured = overflow ? .max : sum
             return Item(id: title, tool: rule.tool, path: target.path, category: rule.category, state: reason == nil ? .measured : .partial,
-                        logicalBytes: bytes, reason: reason)
+                        logicalBytes: bytes, reason: reason, scannedIdentity: .init(info))
         }
     }
 

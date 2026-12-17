@@ -31,7 +31,7 @@ import Testing
     for name in mac + ai + [cursor + "User/workspaceStorage", "Library/Application Support/Code/User", "Library/Application Support/BraveSoftware/Brave-Browser/Default"] {
         let dir = root.appendingPathComponent(name); try fm.createDirectory(at: dir, withIntermediateDirectories: true); try Data([1,2,3]).write(to: dir.appendingPathComponent("fixture"))
     }
-    for (scope, expected): (AIDataInventory.Scope, [String]) in [(.mac, mac), (.ai, ai)] {
+    for (scope, expected): (AIDataInventory.Scope, [String]) in [(.mac, mac + ai), (.ai, ai)] {
         let rows = try AIDataInventory.scan(root, entryLimit: 100, scope: scope)
         #expect(Set(rows.map(\.id)) == Set(expected)); #expect(rows.allSatisfy { $0.logicalBytes == 3 && $0.state == .measured })
     }
