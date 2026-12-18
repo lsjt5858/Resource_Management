@@ -47,6 +47,12 @@ struct MaintenanceAuditPage: View {
                 MountedDiskImagesView(preview: preview)
                 Divider()
                 QuickLookCacheView(preview: preview)
+                Divider()
+                OpenWithRegistrationView(preview: preview)
+                Divider()
+                NotificationHistoryView(preview: preview)
+                Divider()
+                DatabaseVacuumView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

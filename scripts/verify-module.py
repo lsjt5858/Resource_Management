@@ -181,11 +181,38 @@ SWIFT = {
         "mountedDiskImageAuditMapsRunnerFailuresTimeoutsAndCancellation",
         "quickLookCacheAuditMeasuresFixedTargetsWithoutFollowingLinks",
         "quickLookCacheAuditHandlesLinksEmptyUnreadableZeroAndLimits",
+        "openWithRegistrationAuditFlagsMissingAppRolesAndKeepsAppleAndValidApps",
+        "openWithRegistrationAuditHandlesCorruptLinkedPreferencesAndIncompleteAppScan",
+        "notificationAuditReadsOldRecordCountAndSizeReadOnly",
+        "notificationAuditSkipsMissingLinkedAndFallsBackToAlternatePath",
+        "notificationAuditMapsRunnerFailuresTimeoutsAndCancellation",
+        "databaseVacuumAuditClassifiesHealthyCandidateTooLargeAndNotSQLite",
+        "databaseVacuumAuditSkipsLinksUnreadableAndHandlesLimits",
     ]) + tuple(["DesktopPresentationTests.OptimizeTaskAuditViewTests/" + name + "()" for name in [
         "optimizeTaskViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskViewsLiveStartEmptyAndDoNotAutoScan",
         "optimizeTaskFollowupViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskFollowupViewsLiveStartEmptyAndDoNotAutoScan",
+        "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
+        "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
+    ]]),
+    "operation-queue": tuple("ResourceCoreTests." + name + "()" for name in [
+        "operationQueueRunsFirstImmediatelyAndQueuesConflictsFIFO",
+        "operationQueueRejectsInvalidFinishAndOnlyCancelsQueuedTickets",
+        "operationQueueKindsHaveStableLabelsAndSnapshotHelpers",
+    ]),
+    "cache-removal": tuple("ResourceCoreTests." + name + "()" for name in [
+        "cacheRemovalPreferenceDefaultsAndUnknownValuesFallBackToTrash",
+        "cacheRemovalPreferencePersistsInIsolatedDefaults",
+    ]) + (
+        "DesktopPresentationTests.CacheRemovalSettingsViewTests/cacheRemovalSettingsExposeLivePickerAndPreviewDoesNotWriteStandardDefaults()",
+    ),
+    "parallels-vm": tuple("ResourceCoreTests." + name + "()" for name in [
+        "parallelsVMDiskAuditFindsDefaultVMsAndMeasuresDiskSizes",
+        "parallelsVMDiskAuditSkipsLinkedDisksHandlesBudgetAndLinkedRoots",
+    ]) + tuple(["DesktopPresentationTests.ParallelsVMDiskViewTests/" + name + "()" for name in [
+        "parallelsVMViewPreviewShowsDeterministicSampleWithoutReadingHost",
+        "parallelsVMViewLiveStartsEmptyAndDoesNotAutoScan",
     ]]),
     "app-behavior": tuple("DesktopPresentationTests.AppBehaviorPreferencesTests/" + name + "()" for name in [
         "preferenceDefaultsOffAndPersistsExplicitValues",

@@ -21,6 +21,8 @@ struct LocalCleanupReviewPage: View {
                 TrashReviewF006View(preview: preview)
                 Divider()
                 LocalSnapshotsF007View(preview: preview)
+                Divider()
+                ParallelsVMDiskAuditView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)

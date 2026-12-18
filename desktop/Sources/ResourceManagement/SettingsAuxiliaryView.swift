@@ -155,6 +155,8 @@ struct SettingsRow: Identifiable {
         case unconfiguredToggle
         /// Local app behavior preference persisted through AppBehaviorPreferences.
         case appQuitWindowToggle
+        /// Local cache removal destination preference persisted in UserDefaults.
+        case cacheRemovalMenu
         /// A preference menu with no persisted selection; placeholder only.
         case unconfiguredMenu
         /// A button that would open system settings, a manager or a license
@@ -213,6 +215,8 @@ private struct SettingsRowView: View {
             placeholderCapsule("未接入")
         case .appQuitWindowToggle:
             AppQuitWindowToggle(preview: preview)
+        case .cacheRemovalMenu:
+            CacheRemovalMenuControl(preview: preview)
         case .unconfiguredAction:
             Button("未接入") { }
                 .disabled(true)
@@ -279,6 +283,37 @@ private struct AppQuitWindowToggleControl: View {
     }
 }
 
+/// F005 · 缓存删除去向偏好：只保存选择并显示范围说明，清理执行尚未接入。
+private struct CacheRemovalMenuControl: View {
+    let preview: Bool
+    @AppStorage(CacheRemovalPreference.preferenceKey)
+    private var rawValue = CacheRemovalPreference.defaultDestination.rawValue
+
+    var body: some View {
+        let selection = Binding<CacheRemovalDestination>(
+            get: { CacheRemovalPreference.destination(from: rawValue) },
+            set: { rawValue = $0.rawValue }
+        )
+        VStack(alignment: .trailing, spacing: 4) {
+            Picker("缓存删除方式", selection: selection) {
+                ForEach(CacheRemovalDestination.allCases, id: \.self) { destination in
+                    Text(destination.title).tag(destination)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .disabled(preview)
+            .accessibilityIdentifier("settings.cacheRemovalDestination")
+            Text(CacheRemovalPreference.scopeNote)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 220, alignment: .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 // MARK: - Reference layouts (grouping and wording only; no live values)
 
 extension SettingsAuxiliaryView {
@@ -292,7 +327,7 @@ extension SettingsAuxiliaryView {
         ]),
         SettingsSection(heading: "清理", rows: [
             SettingsRow(title: "显示 AI 工具清理与维护入口", description: "在清理页查看 AI 工具的缓存、旧版本和闲置数据", control: .unconfiguredToggle),
-            SettingsRow(title: "缓存删除方式", description: "仅影响清理页缓存，卸载内容仍移到废纸篓", control: .unconfiguredMenu),
+            SettingsRow(title: "缓存删除方式", description: "仅影响清理页缓存，卸载内容仍移到废纸篓；清理执行尚未接入，仅保存偏好", control: .cacheRemovalMenu),
             SettingsRow(title: "快速卸载模式", description: "跳过完成动画，直接在列表中显示结果", control: .unconfiguredToggle),
             SettingsRow(title: "不清理的项目", description: "清理时将跳过这些项目", control: .manageExclusions)
         ]),

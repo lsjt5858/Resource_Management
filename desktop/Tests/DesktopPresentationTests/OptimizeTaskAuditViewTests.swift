@@ -106,6 +106,54 @@ import Testing
         #expect(quickLook.shownReport == nil)
     }
 
+    @Test func optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost() {
+        let openWith = OpenWithRegistrationView(preview: true)
+        let notifications = NotificationHistoryView(preview: true)
+        let vacuum = DatabaseVacuumView(preview: true)
+
+        #expect(openWith.shownReport == OpenWithRegistrationView.sampleReport)
+        #expect(notifications.shownReport == NotificationHistoryView.sampleReport)
+        #expect(vacuum.shownReport == DatabaseVacuumView.sampleReport)
+        #expect(OpenWithRegistrationView.sampleReport.candidates.count == 1)
+        #expect(OpenWithRegistrationView.sampleReport.candidates.allSatisfy { !$0.bundleID.hasPrefix("/") })
+        #expect(NotificationHistoryView.sampleReport.state == .available(
+            databaseBytes: UInt64(68 * 1024 * 1024),
+            oldRecordCount: 12,
+            overSizeThreshold: true
+        ))
+        #expect(NotificationHistoryView.sampleReport.databasePath.hasPrefix("Library/"))
+        #expect(DatabaseVacuumView.sampleReport.entries.contains { $0.state == .vacuumCandidate })
+        #expect(DatabaseVacuumView.sampleReport.entries.allSatisfy { !$0.path.hasPrefix("/") })
+
+        let (host, _) = mountOffscreen(VStack(spacing: 12) {
+            openWith; notifications; vacuum
+        })
+        defer { host.contentView = nil }
+        #expect(!host.isVisible && !NSApp.isActive)
+        #expect(openWith.shownReport == OpenWithRegistrationView.sampleReport)
+        #expect(notifications.shownReport == NotificationHistoryView.sampleReport)
+        #expect(vacuum.shownReport == DatabaseVacuumView.sampleReport)
+    }
+
+    @Test func optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan() {
+        let openWith = OpenWithRegistrationView(preview: false)
+        let notifications = NotificationHistoryView(preview: false)
+        let vacuum = DatabaseVacuumView(preview: false)
+
+        #expect(openWith.shownReport == nil)
+        #expect(notifications.shownReport == nil)
+        #expect(vacuum.shownReport == nil)
+
+        let (host, _) = mountOffscreen(VStack(spacing: 12) {
+            openWith; notifications; vacuum
+        })
+        defer { host.contentView = nil }
+        #expect(!host.isVisible && !NSApp.isActive)
+        #expect(openWith.shownReport == nil)
+        #expect(notifications.shownReport == nil)
+        #expect(vacuum.shownReport == nil)
+    }
+
     @Test func optimizeTaskViewsLiveStartEmptyAndDoNotAutoScan() {
         let quarantine = QuarantineHistoryView(preview: false)
         let spotlight = SpotlightRuleAuditView(preview: false)

@@ -354,7 +354,7 @@ public enum SpotlightRuleAudit {
         return true
     }
 
-    private static func collectInstalledBundleIDs(
+    static func collectInstalledBundleIDs(
         appRoots: [URL],
         deadline: TimeInterval,
         budget: Double,
@@ -1491,6 +1491,749 @@ public enum QuickLookCacheAudit {
         }
         _ = deadlineHit
         return Report(targets: targets, incomplete: incomplete)
+    }
+}
+
+// MARK: - F147 打开方式失效注册只读检查
+
+/// F147 · 打开方式失效注册只读检查。
+///
+/// 只读解析 `~/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist`
+/// 的 `LSHandlers`，不写回 LaunchServices 注册、不卸载任何仍存在的应用：
+/// - 从每条注册记录提取 `LSHandlerRoleAll`、`LSHandlerRoleViewer`、`LSHandlerRoleEditor`
+///   的角色 Bundle ID，以及 `LSHandlerContentType` / `LSHandlerURLScheme` 标识；
+/// - 保留 `com.apple.*`、`System.*`、非反向域名形状（如 `Viewer`）与无法识别的角色；
+/// - 只对形状像应用的 Bundle ID，在固定应用目录直接 `.app` 包中核对
+///   `CFBundleIdentifier` 证据；未发现证据的列为待复核候选；
+/// - 应用目录扫描不完整时不列出候选；不跟随符号链接，不修改任何注册项。
+public enum OpenWithRegistrationAudit {
+    public struct Candidate: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let bundleID: String
+        /// 关联的内容类型或 URL Scheme 标识（去重保序）。
+        public let handlerKeys: [String]
+
+        public init(id: String, bundleID: String, handlerKeys: [String]) {
+            self.id = id
+            self.bundleID = bundleID
+            self.handlerKeys = handlerKeys
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let available: Bool
+        public let reason: String?
+        public let candidates: [Candidate]
+        public let checkedHandlers: Int
+        public let keptHandlers: Int
+        public let appScanIncomplete: Bool
+        public let incomplete: [String]
+
+        public init(
+            available: Bool,
+            reason: String?,
+            candidates: [Candidate],
+            checkedHandlers: Int,
+            keptHandlers: Int,
+            appScanIncomplete: Bool,
+            incomplete: [String]
+        ) {
+            self.available = available
+            self.reason = reason
+            self.candidates = candidates
+            self.checkedHandlers = checkedHandlers
+            self.keptHandlers = keptHandlers
+            self.appScanIncomplete = appScanIncomplete
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let preferenceRelativePath = "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    public static let note = "只读解析 LaunchServices 打开方式注册，仅列出形状像应用且在固定应用目录未发现安装证据的注册目标供复核；不修改打开方式、不卸载任何应用。"
+
+    private static let maxPlistBytes = 1024 * 1024
+    private static let roleKeys = ["LSHandlerRoleAll", "LSHandlerRoleViewer", "LSHandlerRoleEditor"]
+    private static let identifierKeys = ["LSHandlerContentType", "LSHandlerURLScheme"]
+
+    /// 生产入口：只读检查当前用户 home 下的打开方式注册。
+    public static func local(deadlineSeconds: Double = 3) -> Report {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let appRoots = [
+            home.appendingPathComponent("Applications", isDirectory: true),
+            URL(fileURLWithPath: "/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/Applications/Utilities", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true)
+        ]
+        return scan(root: home, appRoots: appRoots, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：root 与应用目录列表都由调用方提供，不访问真实 HOME 或系统目录。
+    static func scan(
+        root: URL,
+        appRoots: [URL],
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 300
+    ) -> Report {
+        let rootPath = root.standardizedFileURL.path
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+
+        let handlers: [[String: Any]]
+        switch optReadFile(rootPath: rootPath, relative: preferenceRelativePath, maxBytes: maxPlistBytes) {
+        case .missing:
+            return Report(
+                available: true, reason: nil, candidates: [],
+                checkedHandlers: 0, keptHandlers: 0, appScanIncomplete: false, incomplete: []
+            )
+        case .notRealDirectory:
+            return unavailable("打开方式注册路径是符号链接或非目录，未跟随")
+        case .unreadable:
+            return unavailable("无法读取打开方式注册文件")
+        case .tooLarge:
+            return unavailable("打开方式注册文件超过读取上限")
+        case .data(let data):
+            guard let parsed = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil
+            ), let dictionary = parsed as? [String: Any] else {
+                return unavailable("打开方式注册文件无法解析")
+            }
+            guard let rawHandlers = dictionary["LSHandlers"] else {
+                return Report(
+                    available: true, reason: nil, candidates: [],
+                    checkedHandlers: 0, keptHandlers: 0, appScanIncomplete: false, incomplete: []
+                )
+            }
+            guard let array = rawHandlers as? [Any] else {
+                return unavailable("打开方式注册列表格式异常")
+            }
+            var collected: [[String: Any]] = []
+            collected.reserveCapacity(array.count)
+            for element in array {
+                if let item = element as? [String: Any] {
+                    collected.append(item)
+                }
+            }
+            handlers = collected
+        }
+
+        var orderedAppShaped: [String] = []
+        var seenAppShaped: Set<String> = []
+        var keysByBundleID: [String: [String]] = [:]
+        var entryHasCandidateRole: [Int: Bool] = [:]
+
+        for (index, handler) in handlers.enumerated() {
+            let identifier = identifierKeys.compactMap { handler[$0] as? String }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? "未标注处理器标识"
+            var hasCandidateRole = false
+            for roleKey in roleKeys {
+                guard let raw = handler[roleKey] as? String else { continue }
+                let role = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !role.isEmpty else { continue }
+                if role.hasPrefix("System.") || role.hasPrefix("com.apple.") || !SpotlightRuleAudit.isAppShapedRule(role) {
+                    continue
+                }
+                if seenAppShaped.insert(role).inserted {
+                    orderedAppShaped.append(role)
+                }
+                var keys = keysByBundleID[role] ?? []
+                if !keys.contains(identifier) { keys.append(identifier) }
+                keysByBundleID[role] = keys
+                hasCandidateRole = true
+            }
+            entryHasCandidateRole[index] = hasCandidateRole
+        }
+
+        var incomplete: [String] = []
+        var appScanIncomplete = false
+        var installedIDs: Set<String> = []
+        if !orderedAppShaped.isEmpty {
+            let outcome = SpotlightRuleAudit.collectInstalledBundleIDs(
+                appRoots: appRoots,
+                deadline: deadline,
+                budget: budget,
+                entryLimit: entryLimit,
+                incomplete: &incomplete
+            )
+            installedIDs = outcome.ids
+            appScanIncomplete = outcome.incomplete
+        }
+
+        var candidates: [Candidate] = []
+        var candidateIDSet: Set<String> = []
+        if appScanIncomplete {
+            // 安装证据不完整：不把未发现当成失效注册。
+        } else {
+            for bundleID in orderedAppShaped where !installedIDs.contains(bundleID) {
+                candidateIDSet.insert(bundleID)
+                candidates.append(Candidate(
+                    id: bundleID,
+                    bundleID: bundleID,
+                    handlerKeys: keysByBundleID[bundleID] ?? []
+                ))
+            }
+        }
+
+        var keptHandlers = 0
+        for index in handlers.indices {
+            let hadCandidate = entryHasCandidateRole[index] == true
+            if hadCandidate {
+                let handler = handlers[index]
+                var hasReportedRole = false
+                for roleKey in roleKeys {
+                    guard let raw = handler[roleKey] as? String else { continue }
+                    let role = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if candidateIDSet.contains(role) { hasReportedRole = true; break }
+                }
+                if !hasReportedRole { keptHandlers += 1 }
+            } else {
+                keptHandlers += 1
+            }
+        }
+
+        return Report(
+            available: true,
+            reason: nil,
+            candidates: candidates,
+            checkedHandlers: handlers.count,
+            keptHandlers: keptHandlers,
+            appScanIncomplete: appScanIncomplete,
+            incomplete: incomplete
+        )
+    }
+
+    private static func unavailable(_ reason: String) -> Report {
+        Report(
+            available: false, reason: reason, candidates: [],
+            checkedHandlers: 0, keptHandlers: 0, appScanIncomplete: false, incomplete: []
+        )
+    }
+}
+
+// MARK: - F148 30 天前通知记录只读统计
+
+/// F148 · Notification Center 通知记录只读统计。
+///
+/// 参考上游 `resolve_notification_center_db` 与 `opt_notification_cleanup`：
+/// - 首选 `~/Library/Group Containers/group.com.apple.usernoted/db2/db`，
+///   缺失时回退到调用方提供的旧版 `DARWIN_USER_DIR/com.apple.notificationcenter/db2/db`；
+/// - 只以 `sqlite3 -readonly` 统计 `record` 表中 `delivered_date` 早于 30 天
+///   （Cocoa 时间戳，换算自 2001-01-01）的条数，只解析数字；
+/// - 只读数据库文件大小并标记是否达到上游 50 MB 清理阈值；不读取通知内容、
+///   不删除记录、不 VACUUM、不重启通知中心；
+/// - 缺失、符号链接、非普通文件、不可读、工具失败、超时、非数字输出或取消保守处理。
+public enum NotificationHistoryAudit {
+    public enum State: Equatable, Sendable {
+        case databaseMissing
+        case unavailable(String)
+        case available(databaseBytes: UInt64, oldRecordCount: Int, overSizeThreshold: Bool)
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let state: State
+        /// 相对 home 的首选路径，或旧版 `DARWIN_USER_DIR` 占位说明；不含宿主绝对路径。
+        public let databasePath: String
+
+        public init(state: State, databasePath: String = NotificationHistoryAudit.groupDatabaseRelativePath) {
+            self.state = state
+            self.databasePath = databasePath
+        }
+    }
+
+    public static let groupDatabaseRelativePath = "Library/Group Containers/group.com.apple.usernoted/db2/db"
+    public static let alternateDatabaseLabel = "DARWIN_USER_DIR/com.apple.notificationcenter/db2/db"
+    public static let sizeThresholdBytes: UInt64 = 50 * 1024 * 1024
+    public static let note = "只读统计 Notification Center 数据库大小与 30 天前已送达通知条数；不读取通知内容、不删除记录、不 VACUUM、不重启通知中心。"
+
+    private static let query = "SELECT COUNT(*) FROM record WHERE delivered_date < strftime('%s','now','-30 days') - strftime('%s','2001-01-01');"
+    private static let maxOutputBytes: UInt64 = 64 * 1024
+
+    typealias CommandRunner = @Sendable (
+        _ executable: URL,
+        _ arguments: [String],
+        _ timeout: TimeInterval,
+        _ cap: UInt64,
+        _ environment: [String]
+    ) async throws -> BoundedReadCommand.Result
+
+    /// 生产入口：只读统计当前用户通知数据库。
+    public static func local(deadlineSeconds: Double = 3) async -> Report {
+        let alternate = notificationCenterDarwinPath()
+        return await scan(
+            root: FileManager.default.homeDirectoryForCurrentUser,
+            alternateDatabasePath: alternate,
+            deadlineSeconds: deadlineSeconds
+        ) { executable, arguments, timeout, cap, environment in
+            try await BoundedReadCommand.run(
+                executable,
+                arguments: arguments,
+                timeout: timeout,
+                cap: cap,
+                environment: environment
+            )
+        }
+    }
+
+    /// 测试注入入口：root、旧版路径与 runner 都由调用方提供。
+    static func scan(
+        root: URL,
+        alternateDatabasePath: URL? = nil,
+        deadlineSeconds: Double = 3,
+        runner: @escaping CommandRunner
+    ) async -> Report {
+        if Task.isCancelled {
+            return Report(state: .unavailable("检查已取消"))
+        }
+        let rootPath = root.standardizedFileURL.path
+        let groupPath = rootPath + "/" + groupDatabaseRelativePath
+
+        var selectedPath: String?
+        var selectedLabel: String?
+        var pathInfo = stat()
+        if lstat(groupPath, &pathInfo) == 0 {
+            selectedPath = groupPath
+            selectedLabel = groupDatabaseRelativePath
+        } else {
+            let groupCode = errno
+            if groupCode != ENOENT && groupCode != ENOTDIR {
+                if groupCode == EACCES || groupCode == EPERM {
+                    return Report(state: .unavailable("数据库路径没有读取权限"))
+                }
+                return Report(state: .unavailable("无法读取数据库路径信息"))
+            }
+            if let alternateDatabasePath {
+                let alternatePath = alternateDatabasePath.standardizedFileURL.path
+                if lstat(alternatePath, &pathInfo) == 0 {
+                    selectedPath = alternatePath
+                    selectedLabel = alternateDatabaseLabel
+                } else {
+                    let altCode = errno
+                    if altCode == ENOENT || altCode == ENOTDIR {
+                        return Report(state: .databaseMissing, databasePath: groupDatabaseRelativePath)
+                    }
+                    if altCode == EACCES || altCode == EPERM {
+                        return Report(state: .unavailable("数据库路径没有读取权限"), databasePath: alternateDatabaseLabel)
+                    }
+                    return Report(state: .unavailable("无法读取数据库路径信息"), databasePath: alternateDatabaseLabel)
+                }
+            } else {
+                return Report(state: .databaseMissing)
+            }
+        }
+        guard let selectedPath, let selectedLabel else {
+            return Report(state: .databaseMissing)
+        }
+        guard pathInfo.st_mode & S_IFMT == S_IFREG else {
+            return Report(state: .unavailable("数据库路径是符号链接或非普通文件，未跟随"), databasePath: selectedLabel)
+        }
+        let databaseBytes = UInt64(max(0, pathInfo.st_size))
+        let probeFD = selectedPath.withCString {
+            Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard probeFD >= 0 else {
+            let code = errno
+            if code == ENOENT { return Report(state: .databaseMissing, databasePath: selectedLabel) }
+            if code == EACCES || code == EPERM {
+                return Report(state: .unavailable("数据库没有读取权限"), databasePath: selectedLabel)
+            }
+            return Report(state: .unavailable("数据库无法读取"), databasePath: selectedLabel)
+        }
+        close(probeFD)
+
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        guard deadline > ProcessInfo.processInfo.systemUptime else {
+            return Report(state: .unavailable("检查时间预算已耗尽"), databasePath: selectedLabel)
+        }
+
+        let result: BoundedReadCommand.Result
+        do {
+            result = try await runner(
+                URL(fileURLWithPath: "/usr/bin/sqlite3"),
+                ["-readonly", selectedPath, query],
+                2,
+                maxOutputBytes,
+                []
+            )
+        } catch is CancellationError {
+            return Report(state: .unavailable("检查已取消"), databasePath: selectedLabel)
+        } catch CLIError.timeout {
+            return Report(state: .unavailable("检查超时"), databasePath: selectedLabel)
+        } catch CLIError.tooLarge {
+            return Report(state: .unavailable("返回结果超出上限"), databasePath: selectedLabel)
+        } catch {
+            return Report(state: .unavailable("sqlite3 或数据库不可用"), databasePath: selectedLabel)
+        }
+
+        if Task.isCancelled {
+            return Report(state: .unavailable("检查已取消"), databasePath: selectedLabel)
+        }
+        guard result.status == 0, result.stderr.isEmpty else {
+            return Report(state: .unavailable("数据库读取失败"), databasePath: selectedLabel)
+        }
+        guard let text = String(data: result.stdout, encoding: .utf8) else {
+            return Report(state: .unavailable("返回结果无法识别"), databasePath: selectedLabel)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let count = Int(trimmed) else {
+            return Report(state: .unavailable("返回结果无法识别"), databasePath: selectedLabel)
+        }
+        return Report(
+            state: .available(
+                databaseBytes: databaseBytes,
+                oldRecordCount: count,
+                overSizeThreshold: databaseBytes >= sizeThresholdBytes
+            ),
+            databasePath: selectedLabel
+        )
+    }
+
+    /// 旧版系统使用的 `DARWIN_USER_DIR/com.apple.notificationcenter/db2/db`；
+    /// 仅在首选 group container 路径缺失时作为回退读取。
+    private static func notificationCenterDarwinPath() -> URL? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        let length = confstr(_CS_DARWIN_USER_DIR, &buffer, buffer.count)
+        guard length > 0 else { return nil }
+        let dir = String(cString: buffer)
+        guard !dir.isEmpty else { return nil }
+        return URL(fileURLWithPath: dir).appendingPathComponent("com.apple.notificationcenter/db2/db")
+    }
+}
+
+// MARK: - F156 邮件、信息与 Safari 数据库可压缩空间只读盘点
+
+/// F156 · 邮件、信息与 Safari SQLite 数据库可压缩空间只读盘点。
+///
+/// 参考上游 `opt_sqlite_vacuum` 固定路径与阈值：
+/// - Mail：`Library/Mail/V*/MailData/Envelope Index*`（排除 `-wal` / `-shm`）；
+/// - Messages：`Library/Messages/chat.db`；
+/// - Safari：`Library/Safari/History.db`、`Library/Safari/TopSites.db`；
+/// - 只读解析 SQLite 文件头部（魔数、页大小、页数、freelist 页数）估算空闲字节，
+///   大于 100 MB 的数据库按上游策略跳过并标注，小于 5% freelist 视为已紧凑；
+/// - 不执行 VACUUM、不打开写事务、不修改数据库文件，也不检查 Mail/Safari/Messages
+///   是否正在运行或校验 integrity_check；只列候选供复核。
+public enum DatabaseVacuumAudit {
+    public enum DatabaseState: Equatable, Sendable {
+        case healthy
+        case vacuumCandidate
+        case tooLarge
+        case notSQLite
+        case unreadable(String)
+
+        public var label: String {
+            switch self {
+            case .healthy: return "已较紧凑"
+            case .vacuumCandidate: return "可复核候选"
+            case .tooLarge: return "超过 100 MB 上限，按上游策略跳过"
+            case .notSQLite: return "不是可识别的 SQLite 数据库"
+            case .unreadable(let reason): return "无法读取：\(reason)"
+            }
+        }
+    }
+
+    public struct Entry: Identifiable, Equatable, Sendable {
+        /// home 相对路径，稳定唯一。
+        public let id: String
+        public let label: String
+        public let path: String
+        public let fileBytes: UInt64
+        public let pageCount: UInt32
+        public let freelistCount: UInt32
+        public let freeBytes: UInt64
+        public let state: DatabaseState
+
+        public init(
+            id: String,
+            label: String,
+            path: String,
+            fileBytes: UInt64,
+            pageCount: UInt32,
+            freelistCount: UInt32,
+            freeBytes: UInt64,
+            state: DatabaseState
+        ) {
+            self.id = id
+            self.label = label
+            self.path = path
+            self.fileBytes = fileBytes
+            self.pageCount = pageCount
+            self.freelistCount = freelistCount
+            self.freeBytes = freeBytes
+            self.state = state
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let entries: [Entry]
+        public let incomplete: [String]
+
+        public init(entries: [Entry], incomplete: [String]) {
+            self.entries = entries
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let maxDatabaseBytes: UInt64 = 100 * 1024 * 1024
+    public static let note = "只读解析 Mail、Messages 与 Safari 数据库头部的页数与空闲页统计；不执行 VACUUM、不写入数据库、不关闭或重启应用，未检查应用是否正在运行。"
+
+    private static let mailRootComponents = ["Library", "Mail"]
+    private static let maxHeaderBytes = 100
+
+    /// 生产入口：只读盘点当前用户 home 下的固定数据库。
+    public static func local(deadlineSeconds: Double = 3) -> Report {
+        scan(root: FileManager.default.homeDirectoryForCurrentUser, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME 或数据库。
+    static func scan(
+        root: URL,
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 200
+    ) -> Report {
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let rootPath = root.standardizedFileURL.path
+        let clock = ProcessInfo.processInfo
+        var remaining = max(entryLimit, 0)
+        var entries: [Entry] = []
+        var incomplete: [String] = []
+        var stopped = false
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        func inspect(relative: String, label: String, parentComponents: [String], fileName: String) {
+            let relativePath = relative
+            switch OptPath.openDirectory(root: rootPath, components: parentComponents) {
+            case .missing:
+                return
+            case .notRealDirectory:
+                appendNote("跳过符号链接或非目录：\(parentComponents.joined(separator: "/"))")
+                return
+            case .unreadable:
+                appendNote("无法读取目录：\(parentComponents.joined(separator: "/"))")
+                return
+            case .opened(let parentFD):
+                defer { close(parentFD) }
+                var entryInfo = stat()
+                let statResult = fileName.withCString {
+                    fstatat(parentFD, $0, &entryInfo, AT_SYMLINK_NOFOLLOW)
+                }
+                guard statResult == 0 else { return }
+                if entryInfo.st_mode & S_IFMT == S_IFLNK {
+                    appendNote("跳过符号链接：\(relativePath)")
+                    return
+                }
+                guard entryInfo.st_mode & S_IFMT == S_IFREG else { return }
+                let fileBytes = UInt64(max(0, entryInfo.st_size))
+                if fileBytes > maxDatabaseBytes {
+                    entries.append(Entry(
+                        id: relativePath, label: label, path: relativePath,
+                        fileBytes: fileBytes, pageCount: 0, freelistCount: 0, freeBytes: 0,
+                        state: .tooLarge
+                    ))
+                    return
+                }
+                let fileFD = fileName.withCString {
+                    openat(parentFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                }
+                guard fileFD >= 0 else {
+                    let code = errno
+                    if code == ENOENT { return }
+                    appendNote("无法读取数据库：\(relativePath)")
+                    entries.append(Entry(
+                        id: relativePath, label: label, path: relativePath,
+                        fileBytes: fileBytes, pageCount: 0, freelistCount: 0, freeBytes: 0,
+                        state: .unreadable("无法读取")
+                    ))
+                    return
+                }
+                defer { close(fileFD) }
+                guard let header = optReadBounded(fd: fileFD, cap: maxHeaderBytes),
+                      header.count >= maxHeaderBytes else {
+                    entries.append(Entry(
+                        id: relativePath, label: label, path: relativePath,
+                        fileBytes: fileBytes, pageCount: 0, freelistCount: 0, freeBytes: 0,
+                        state: .notSQLite
+                    ))
+                    return
+                }
+                let magic: [UInt8] = [
+                    0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66,
+                    0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00
+                ]
+                guard Array(header.prefix(16)) == magic else {
+                    entries.append(Entry(
+                        id: relativePath, label: label, path: relativePath,
+                        fileBytes: fileBytes, pageCount: 0, freelistCount: 0, freeBytes: 0,
+                        state: .notSQLite
+                    ))
+                    return
+                }
+                let bytes = [UInt8](header)
+                let rawPageSize = (UInt16(bytes[16]) << 8) | UInt16(bytes[17])
+                let pageSize = rawPageSize == 1 ? 65536 : Int(rawPageSize)
+                let pageCount = UInt32(bytes[28]) << 24 | UInt32(bytes[29]) << 16
+                    | UInt32(bytes[30]) << 8 | UInt32(bytes[31])
+                let freelistCount = UInt32(bytes[32]) << 24 | UInt32(bytes[33]) << 16
+                    | UInt32(bytes[34]) << 8 | UInt32(bytes[35])
+                guard pageSize >= 512, pageSize <= 65536, pageSize & (pageSize - 1) == 0,
+                      pageCount > 0, freelistCount <= pageCount else {
+                    entries.append(Entry(
+                        id: relativePath, label: label, path: relativePath,
+                        fileBytes: fileBytes, pageCount: pageCount, freelistCount: freelistCount, freeBytes: 0,
+                        state: .notSQLite
+                    ))
+                    return
+                }
+                let freeBytes = UInt64(freelistCount) * UInt64(pageSize)
+                let isHealthy = UInt64(freelistCount) * 100 < UInt64(pageCount) * 5
+                entries.append(Entry(
+                    id: relativePath, label: label, path: relativePath,
+                    fileBytes: fileBytes, pageCount: pageCount, freelistCount: freelistCount,
+                    freeBytes: freeBytes,
+                    state: isHealthy ? .healthy : .vacuumCandidate
+                ))
+            }
+        }
+
+        func consumeEntryBudget() -> Bool {
+            if clock.systemUptime >= deadline {
+                appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                stopped = true
+                return false
+            }
+            if remaining <= 0 {
+                appendNote("达到条目上限（\(max(entryLimit, 0))），结果不完整")
+                stopped = true
+                return false
+            }
+            remaining -= 1
+            return true
+        }
+
+        // 1) Mail：直接子目录 V* / MailData / Envelope Index*
+        if !stopped, clock.systemUptime >= deadline {
+            appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+            stopped = true
+        }
+        if !stopped {
+            switch OptPath.openDirectory(root: rootPath, components: mailRootComponents) {
+            case .missing:
+                break
+            case .notRealDirectory:
+                appendNote("跳过符号链接或非目录：\(mailRootComponents.joined(separator: "/"))")
+            case .unreadable:
+                appendNote("无法读取目录：\(mailRootComponents.joined(separator: "/"))")
+            case .opened(let mailFD):
+                if let stream = fdopendir(mailFD) {
+                    let streamFD = Darwin.dirfd(stream)
+                    var mailDirs: [String] = []
+                    while true {
+                        if clock.systemUptime >= deadline {
+                            appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                            stopped = true
+                            break
+                        }
+                        errno = 0
+                        guard let entry = readdir(stream) else {
+                            if errno != 0 { appendNote("读取目录失败：Library/Mail") }
+                            break
+                        }
+                        let name = OptPath.entryName(entry)
+                        if name == "." || name == ".." { continue }
+                        guard name.hasPrefix("V") else { continue }
+                        var info = stat()
+                        let statResult = name.withCString { fstatat(streamFD, $0, &info, AT_SYMLINK_NOFOLLOW) }
+                        guard statResult == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
+                        mailDirs.append(name)
+                    }
+                    closedir(stream)
+                    for mailDir in mailDirs.sorted() {
+                        if stopped { break }
+                        let mailDataComponents = mailRootComponents + [mailDir, "MailData"]
+                        switch OptPath.openDirectory(root: rootPath, components: mailDataComponents) {
+                        case .missing:
+                            continue
+                        case .notRealDirectory:
+                            appendNote("跳过符号链接或非目录：\(mailDataComponents.joined(separator: "/"))")
+                            continue
+                        case .unreadable:
+                            appendNote("无法读取目录：\(mailDataComponents.joined(separator: "/"))")
+                            continue
+                        case .opened(let dataFD):
+                            var candidates: [String] = []
+                            if let dataStream = fdopendir(dataFD) {
+                                let dataStreamFD = Darwin.dirfd(dataStream)
+                                while true {
+                                    if clock.systemUptime >= deadline {
+                                        appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                                        stopped = true
+                                        break
+                                    }
+                                    errno = 0
+                                    guard let entry = readdir(dataStream) else {
+                                        if errno != 0 {
+                                            appendNote("读取目录失败：\(mailDataComponents.joined(separator: "/"))")
+                                        }
+                                        break
+                                    }
+                                    let name = OptPath.entryName(entry)
+                                    if name == "." || name == ".." { continue }
+                                    guard name.hasPrefix("Envelope Index"),
+                                          !name.hasSuffix("-wal"),
+                                          !name.hasSuffix("-shm") else { continue }
+                                    var info = stat()
+                                    let statResult = name.withCString {
+                                        fstatat(dataStreamFD, $0, &info, AT_SYMLINK_NOFOLLOW)
+                                    }
+                                    guard statResult == 0 else { continue }
+                                    if info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFLNK {
+                                        candidates.append(name)
+                                    }
+                                }
+                                closedir(dataStream)
+                            } else {
+                                close(dataFD)
+                            }
+                            for name in candidates.sorted() {
+                                if stopped { break }
+                                guard consumeEntryBudget() else { break }
+                                let relative = mailDataComponents.joined(separator: "/") + "/" + name
+                                inspect(
+                                    relative: relative,
+                                    label: "邮件数据库",
+                                    parentComponents: mailDataComponents,
+                                    fileName: name
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    close(mailFD)
+                    appendNote("无法读取目录：Library/Mail")
+                }
+            }
+        }
+
+        // 2) 固定文件：Messages 与 Safari。
+        let fixed: [(label: String, relative: String, parent: [String], file: String)] = [
+            ("信息数据库", "Library/Messages/chat.db", ["Library", "Messages"], "chat.db"),
+            ("Safari 历史数据库", "Library/Safari/History.db", ["Library", "Safari"], "History.db"),
+            ("Safari 常用网站数据库", "Library/Safari/TopSites.db", ["Library", "Safari"], "TopSites.db")
+        ]
+        for item in fixed {
+            if stopped { break }
+            guard consumeEntryBudget() else { break }
+            inspect(relative: item.relative, label: item.label, parentComponents: item.parent, fileName: item.file)
+        }
+
+        return Report(entries: entries, incomplete: incomplete)
     }
 }
 
