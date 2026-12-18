@@ -245,6 +245,10 @@ struct Dashboard: View {
             if snapshot == nil, visible == .status { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
+        .onReceive(NotificationCenter.default.publisher(for: .moleOpenMenuPanel)) { _ in
+            guard !preview else { return }
+            navigate(.menuPanel)
+        }
         .onDisappear { candidates?.resetSelection(); stop(); macInventory.stop(); aiInventory.stop() }
         .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder]) { result in
             defer { selectingAIFolder = false }

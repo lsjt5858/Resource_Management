@@ -27,6 +27,8 @@ struct SettingsAuxiliaryView: View {
                         if let statusNotifications { StatusNotificationSettingsF070(coordinator: statusNotifications) }
                     } else if active == .preferencesGeneral {
                         PermissionStatusF074View(preview: preview)
+                    } else if active == .preferencesTools {
+                        GlobalShortcutSettingsView(preview: preview)
                     }
                     ForEach(sections, id: \.heading) { section in
                         SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate,
@@ -323,7 +325,7 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "登录时自动启动", description: "登录后菜单栏工具随时可用（未接入，不代表当前已开启）", control: .unconfiguredToggle),
             SettingsRow(title: "隐藏程序坞图标", description: "关闭主窗口后，程序坞里不再显示本工具", control: .unconfiguredToggle),
             SettingsRow(title: "⌘Q 仅关闭窗口", description: "默认关闭。开启后 ⌘Q 只关闭当前窗口，应用不退出，可从 Dock 重新打开；退出请使用「资源管理 → 退出资源管理」菜单。其他后台与登录项偏好仍未接入。", control: .appQuitWindowToggle),
-            SettingsRow(title: "主窗口快捷键", description: "在任意 App 中显示主窗口，保留当前页面", control: .unconfiguredMenu)
+            SettingsRow(title: "主窗口快捷键", description: "在设置 › 工具的「全局快捷键」中配置，可在任意 App 中显示主窗口", control: .navigation(.preferencesTools, label: "配置"))
         ]),
         SettingsSection(heading: "清理", rows: [
             SettingsRow(title: "显示 AI 工具清理与维护入口", description: "在清理页查看 AI 工具的缓存、旧版本和闲置数据", control: .unconfiguredToggle),
@@ -343,17 +345,13 @@ extension SettingsAuxiliaryView {
         ]),
         SettingsSection(heading: "保持常亮", rows: [
             SettingsRow(title: "常亮模式", description: "合盖后屏幕不熄灭，任务继续运行", control: .unconfiguredMenu),
-            SettingsRow(title: "显示常亮图标", description: "常亮开启时在菜单栏显示咖啡杯图标", control: .unconfiguredToggle),
-            SettingsRow(title: "保持常亮快捷键", description: "在任意 App 中开启或关闭保持常亮", control: .unconfiguredMenu)
+            SettingsRow(title: "显示常亮图标", description: "常亮开启时在菜单栏显示咖啡杯图标", control: .unconfiguredToggle)
         ]),
         SettingsSection(heading: "清洁屏幕", rows: [
             SettingsRow(title: "清洁屏幕时长", description: "选择自动退出时间，也可用快捷键提前结束", control: .unconfiguredMenu),
-            SettingsRow(title: "清洁屏幕快捷键", description: "在任意 App 中进入或退出清洁屏幕", control: .unconfiguredMenu),
             SettingsRow(title: "清洁屏幕辅助功能权限", description: "清洁屏幕时拦截亮度、音量等按键，退出后恢复", control: .unconfiguredAction)
         ]),
         SettingsSection(heading: "桌面与访达", rows: [
-            SettingsRow(title: "隐藏桌面快捷键", description: "在任意 App 中隐藏或显示桌面上的文件和小组件", control: .unconfiguredMenu),
-            SettingsRow(title: "外接显示器快捷键", description: "关闭或开启外接显示器，供电不断开", control: .unconfiguredMenu),
             SettingsRow(title: "访达剪切", description: "让你的 Mac 支持使用 ⌘X 直接剪切，再按 ⌘V 来移动文件", control: .unconfiguredToggle),
             SettingsRow(title: "外屏亮度与音量", description: "亮度随指针切换外屏，音量随当前外屏音频输出", control: .unconfiguredToggle)
         ]),
@@ -362,7 +360,6 @@ extension SettingsAuxiliaryView {
         ]),
         SettingsSection(heading: "硬件访问", rows: [
             SettingsRow(title: "降温后自动结束风扇加速", description: "温度回落后交由系统自动调节", control: .unconfiguredToggle),
-            SettingsRow(title: "风扇降温快捷键", description: "切换风扇降温与自动控制", control: .unconfiguredMenu),
             SettingsRow(title: "风扇与充电助手", description: "调节风扇转速和充电上限，安装时需要管理员确认", control: .unconfiguredAction)
         ])
     ]
@@ -374,8 +371,7 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "菜单栏形象", description: "形象选项与第三方动画致谢暂无参考图，仅占位", control: .unconfiguredMenu)
         ]),
         SettingsSection(heading: "交互", rows: [
-            SettingsRow(title: "交换左右键操作", description: "左键打开快捷菜单，右键打开状态面板", control: .unconfiguredToggle),
-            SettingsRow(title: "菜单栏面板快捷键", description: "在任意 App 中显示或收起状态面板", control: .unconfiguredMenu)
+            SettingsRow(title: "交换左右键操作", description: "左键打开快捷菜单，右键打开状态面板", control: .unconfiguredToggle)
         ]),
         SettingsSection(heading: "提醒", rows: [
             SettingsRow(title: "摄像头麦克风提醒", description: "App 开始使用摄像头或麦克风时提醒，可在通知中单独关闭", control: .unconfiguredToggle)

@@ -196,6 +196,12 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "global-shortcuts": tuple("DesktopPresentationTests.GlobalShortcutControllerTests/" + name + "()" for name in [
+        "globalShortcutSetPerformsPersistsAndClears",
+        "globalShortcutDetectsResolvesConflictsAndResetsAll",
+        "globalShortcutKeyMapRoundTripsSupportedKeysAndModifiers",
+        "globalShortcutSettingsPreviewRendersWithoutRegisteringRealHotKeys",
+    ]),
     "desktop-visibility": tuple("DesktopPresentationTests.DesktopVisibilityControllerTests/" + name + "()" for name in [
         "desktopVisibilityHidesAndRestoresOriginalWidgetSetting",
         "desktopVisibilityRestoresAcrossControllerRestartUsingSavedBackup",
