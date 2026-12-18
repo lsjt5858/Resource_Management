@@ -196,6 +196,17 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "system-tools-models": tuple("ResourceCoreTests." + name + "()" for name in [
+        "keepAwakeStartsTimedContinuousAndExpires",
+        "keepAwakePausesLowBatteryLidOverheatAndResumes",
+        "cleanScreenSessionTimerManualExitAndPermission",
+        "cleanScreenRejectsInvalidDurationsAndDuplicateStart",
+        "privacyAlertPrefsMuteRestorePerAppAndDevice",
+        "privacyAlertPrefsPersistenceIsolatedAndFiltersInvalid",
+        "globalShortcutNormalizesAndRejectsInvalidCombos",
+        "shortcutConfigurationDetectsConflictsResetsAndResolves",
+        "shortcutCatalogActionsAndTitlesStable",
+    ]),
     "update-models": tuple("ResourceCoreTests." + name + "()" for name in [
         "updateHandoffPlansDirectInstallWhenPackageVerifiedAndNewer",
         "updateHandoffFallsBackToSystemInstallerVendorUpdaterWebsiteOrManual",
