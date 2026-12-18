@@ -196,6 +196,13 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "clean-screen": tuple("DesktopPresentationTests.CleanScreenControllerTests/" + name + "()" for name in [
+        "cleanScreenStartsTimedShowsOverlayAndExitsByTimer",
+        "cleanScreenExitsManuallyByOverlayCallbackOrDirectCall",
+        "cleanScreenPermissionRefreshStartsAndStopsKeyBlocking",
+        "cleanScreenHandlesPresenterAndBlockerFailures",
+        "cleanScreenPreviewRendersOffscreenWithoutCreatingOverlay",
+    ]),
     "keep-awake": tuple("DesktopPresentationTests.KeepAwakeControllerTests/" + name + "()" for name in [
         "keepAwakeControllerAcquiresAndReleasesPowerAssertionsByTarget",
         "keepAwakeControllerPausesAndResumesAssertionsOnBatteryAndThermal",
