@@ -20,6 +20,8 @@ struct SystemToolsView: View {
                     Divider()
                     CommonRepairToolView(preview: preview)
                     Divider()
+                    PrivacyAlertToolView(preview: preview)
+                    Divider()
                     Text("以下系统工具尚未接入。")
                         .font(.callout)
                         .foregroundStyle(.secondary)

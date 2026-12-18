@@ -196,6 +196,12 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "privacy-alerts": tuple("DesktopPresentationTests.PrivacyAlertControllerTests/" + name + "()" for name in [
+        "privacyMicrophoneAlertDeduplicatesAndRespectsMuteRestore",
+        "privacyCameraAlertFiresOnUsageEdgesOnlyWhenKnown",
+        "privacyPreferencesPersistAndRejectInvalidBundleIDs",
+        "privacyToolPreviewRendersOffscreenWithoutStartingMonitoring",
+    ]),
     "startup-inventory": tuple("DesktopPresentationTests.StartupInventoryPageTests/" + name + "()" for name in [
         "previewScenariosMapToDeterministicSamples",
         "productionPageHasNoBundleResultUntilSelection",
