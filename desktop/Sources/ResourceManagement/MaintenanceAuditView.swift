@@ -33,6 +33,14 @@ struct MaintenanceAuditPage: View {
                 launchdSection
                 Divider()
                 savedStateSection
+                Divider()
+                QuarantineHistoryView(preview: preview)
+                Divider()
+                SpotlightRuleAuditView(preview: preview)
+                Divider()
+                BrokenPreferenceAuditView(preview: preview)
+                Divider()
+                SharedFileListAuditView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

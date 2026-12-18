@@ -165,6 +165,20 @@ SWIFT = {
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "optimize-audit": tuple("ResourceCoreTests." + name + "()" for name in [
+        "quarantineAuditReadsOnlyCountWithReadOnlySQLiteArguments",
+        "quarantineAuditSkipsMissingLinkedAndUnreadableDatabases",
+        "quarantineAuditMapsRunnerFailuresTimeoutsAndCancellation",
+        "spotlightRuleAuditSeparatesAppRulesFromSystemAndBuiltinRules",
+        "spotlightRuleAuditHandlesMissingCorruptLinkedPreferencesAndIncompleteAppScan",
+        "brokenPreferenceAuditFindsMalformedThirdPartyPlistsOnly",
+        "brokenPreferenceAuditSkipsLinksOversizedUnreadableAndHonorsBounds",
+        "sharedFileListAuditFindsMalformedListsAndSkipsRecentDocuments",
+        "sharedFileListAuditHandlesLinksDepthOversizedAndLimits",
+    ]) + tuple(["DesktopPresentationTests.OptimizeTaskAuditViewTests/" + name + "()" for name in [
+        "optimizeTaskViewsPreviewShowDeterministicSamplesWithoutReadingHost",
+        "optimizeTaskViewsLiveStartEmptyAndDoNotAutoScan",
+    ]]),
     "app-behavior": tuple("DesktopPresentationTests.AppBehaviorPreferencesTests/" + name + "()" for name in [
         "preferenceDefaultsOffAndPersistsExplicitValues",
         "wrongTypedOrMissingValuesFallBackToOff",
