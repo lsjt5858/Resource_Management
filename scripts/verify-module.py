@@ -154,6 +154,13 @@ SWIFT = {
         "changeAuditComparesVersionIdentityMissingAndUnreadable",
         "changeAuditEstablishesBaselineMapsProbeStatesAndSkipsMissingBundle",
         "changeAuditHandlesCancellationZeroBudgetAndDoesNotLeakMetadata",
+        "browserProfileAuditClassifiesKindsAndSensitiveEvidenceWithoutReadingContent",
+        "browserProfileAuditHonorsEntryLimitZeroBudgetAndSkipsNonProfileLinks",
+        "configReferenceAuditFindsPathBundleIDAndNameWithTokenBoundaries",
+        "configReferenceAuditSkipsLinksBinaryAndOversizedConfigs",
+        "configReferenceAuditCapsReferencesAndHandlesZeroBudgetAndInvalidApp",
+        "trashAuditListsOnlyRealAppDirectoriesWithMetadata",
+        "trashAuditHandlesMissingLinkedTrashAndLimits",
     ]) + tuple(["DesktopPresentationTests.UninstallReviewViewTests/" + name + "()" for name in [
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",

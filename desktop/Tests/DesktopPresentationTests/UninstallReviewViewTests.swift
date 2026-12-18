@@ -28,6 +28,9 @@ import Testing
         #expect(view.shownCopyReport == UninstallReviewPage.sampleCopyReport)
         #expect(view.shownRemnantReport == UninstallReviewPage.sampleRemnantReport)
         #expect(view.shownChangeReport == UninstallReviewPage.sampleChangeReport)
+        #expect(view.shownBrowserReport == UninstallReviewPage.sampleBrowserReport)
+        #expect(view.shownConfigReport == UninstallReviewPage.sampleConfigReport)
+        #expect(view.shownTrashReport == UninstallReviewPage.sampleTrashReport)
 
         let source = UninstallReviewPage.sampleSourceReport
         #expect(source.entries.contains { $0.source == .appStore })
@@ -60,11 +63,34 @@ import Testing
 
         #expect(UninstallReviewPage.sampleApps.count == 3)
 
+        let browser = UninstallReviewPage.sampleBrowserReport
+        #expect(browser.browsers.count == 2)
+        #expect(browser.browsers[0].profiles.map(\.kind) == [.personal, .shared, .system, .unverified])
+        #expect(browser.browsers[0].profiles.contains { !$0.sensitivity.isEmpty })
+        #expect(browser.browsers[0].profiles.allSatisfy { !$0.path.hasPrefix("/") })
+        #expect(BrowserProfileAudit.limitations.contains { $0.contains("Safari") })
+
+        let config = UninstallReviewPage.sampleConfigReport
+        #expect(config.references.map(\.kind) == [.appPath, .bundleID, .appName])
+        #expect(config.references.allSatisfy { !$0.configPath.hasPrefix("/") })
+        #expect(config.checkedFiles.isEmpty == false)
+        #expect(config.incomplete.contains { $0.contains("符号链接") })
+
+        let trash = UninstallReviewPage.sampleTrashReport
+        #expect(trash.trashScanned)
+        #expect(trash.apps.map(\.name) == ["示例笔记.app", "旧应用.app"])
+        #expect(trash.apps.first?.status == .readable)
+        #expect(trash.apps.last?.status == .unverifiable("无法读取应用包 Info.plist"))
+        #expect(trash.apps.allSatisfy { !$0.path.hasPrefix("/") })
+
         let (host, _) = mountOffscreen(view)
         defer { host.contentView = nil }
         #expect(!host.isVisible && !NSApp.isActive)
         #expect(view.shownSourceReport == UninstallReviewPage.sampleSourceReport)
         #expect(view.shownChangeReport == UninstallReviewPage.sampleChangeReport)
+        #expect(view.shownBrowserReport == UninstallReviewPage.sampleBrowserReport)
+        #expect(view.shownConfigReport == UninstallReviewPage.sampleConfigReport)
+        #expect(view.shownTrashReport == UninstallReviewPage.sampleTrashReport)
     }
 
     @Test func uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan() {
@@ -73,6 +99,9 @@ import Testing
         #expect(view.shownCopyReport == nil)
         #expect(view.shownRemnantReport == nil)
         #expect(view.shownChangeReport == nil)
+        #expect(view.shownBrowserReport == nil)
+        #expect(view.shownConfigReport == nil)
+        #expect(view.shownTrashReport == nil)
 
         let (host, _) = mountOffscreen(view)
         defer { host.contentView = nil }
@@ -82,9 +111,15 @@ import Testing
         #expect(view.shownCopyReport == nil)
         #expect(view.shownRemnantReport == nil)
         #expect(view.shownChangeReport == nil)
+        #expect(view.shownBrowserReport == nil)
+        #expect(view.shownConfigReport == nil)
+        #expect(view.shownTrashReport == nil)
 
         let empty = UninstallReviewPage(preview: false, apps: [])
         #expect(empty.shownSourceReport == nil)
         #expect(empty.shownChangeReport == nil)
+        #expect(empty.shownBrowserReport == nil)
+        #expect(empty.shownConfigReport == nil)
+        #expect(empty.shownTrashReport == nil)
     }
 }

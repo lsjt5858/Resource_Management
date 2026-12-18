@@ -38,6 +38,25 @@ struct UninstallReviewPage: View {
     @State private var changeSelection: String
     @State private var changeBaselines: [String: AppChangeRunningAudit.BundleSnapshot] = [:]
 
+    @State private var browserReport: BrowserProfileAudit.Report?
+    @State private var browserBusy = false
+    @State private var browserJob: Task<Void, Never>?
+    @State private var browserGeneration = UUID()
+    @State private var browserNotice: String?
+
+    @State private var configReport: AppConfigReferenceAudit.Report?
+    @State private var configBusy = false
+    @State private var configJob: Task<Void, Never>?
+    @State private var configGeneration = UUID()
+    @State private var configNotice: String?
+    @State private var configSelection: String
+
+    @State private var trashReport: TrashUninstallAudit.Report?
+    @State private var trashBusy = false
+    @State private var trashJob: Task<Void, Never>?
+    @State private var trashGeneration = UUID()
+    @State private var trashNotice: String?
+
     init(preview: Bool, apps: [InstalledApp]) {
         self.preview = preview
         self.apps = apps
@@ -45,6 +64,7 @@ struct UninstallReviewPage: View {
         let first = effective.first?.id ?? ""
         _remnantSelection = State(initialValue: first)
         _changeSelection = State(initialValue: first)
+        _configSelection = State(initialValue: first)
     }
 
     private var effectiveApps: [InstalledApp] {
@@ -67,12 +87,24 @@ struct UninstallReviewPage: View {
         changeReport ?? (preview ? Self.sampleChangeReport : nil)
     }
 
+    internal var shownBrowserReport: BrowserProfileAudit.Report? {
+        browserReport ?? (preview ? Self.sampleBrowserReport : nil)
+    }
+
+    internal var shownConfigReport: AppConfigReferenceAudit.Report? {
+        configReport ?? (preview ? Self.sampleConfigReport : nil)
+    }
+
+    internal var shownTrashReport: TrashUninstallAudit.Report? {
+        trashReport ?? (preview ? Self.sampleTrashReport : nil)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 if effectiveApps.isEmpty {
-                    Text("尚未读取应用清单。请先在软件页读取应用清单后再审查。")
+                    Text("尚未读取应用清单。请先在软件页读取应用清单后再审查来源、多副本、残留证据、配置引用与运行变更。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
@@ -83,7 +115,13 @@ struct UninstallReviewPage: View {
                     remnantSection
                     Divider()
                     changeSection
+                    Divider()
+                    configSection
+                    Divider()
                 }
+                browserSection
+                Divider()
+                trashSection
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
@@ -93,12 +131,16 @@ struct UninstallReviewPage: View {
             guard !preview else { return }
             if !ids.contains(remnantSelection) { remnantSelection = ids.first ?? "" }
             if !ids.contains(changeSelection) { changeSelection = ids.first ?? "" }
+            if !ids.contains(configSelection) { configSelection = ids.first ?? "" }
         }
         .onDisappear {
             cancelSource(announce: false)
             cancelCopy(announce: false)
             cancelRemnant(announce: false)
             cancelChange(announce: false)
+            cancelConfig(announce: false)
+            cancelBrowser(announce: false)
+            cancelTrash(announce: false)
         }
     }
 
@@ -526,6 +568,287 @@ struct UninstallReviewPage: View {
         }
     }
 
+    // MARK: - F023 浏览器个人资料
+
+    private var browserSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("浏览器个人资料审查（F023）", busy: browserBusy, cancel: { cancelBrowser() }, preview: preview)
+            Text("只读清点 Chromium 系浏览器固定资料目录，区分个人、共享/访客、系统与未验证资料；只检查敏感条目是否存在，不读 Cookie、密码、扩展或自动填充内容，不删除。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("检查浏览器个人资料") { startBrowser() }
+                    .disabled(preview || browserBusy)
+                    .accessibilityIdentifier("uninstall.browser.scan")
+                if browserBusy && !preview { ProgressView().controlSize(.small) }
+            }
+            if let browserNotice {
+                Text(browserNotice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("uninstall.browser.notice")
+            }
+            if let report = shownBrowserReport {
+                browserReportView(report)
+            } else if browserBusy && !preview {
+                ProgressView("正在只读检查浏览器个人资料…").controlSize(.small)
+            } else {
+                emptyHint("尚未检查。点击「检查浏览器个人资料」开始只读盘点。", previewHint: "预览不读取本机浏览器资料。")
+            }
+        }
+        .accessibilityIdentifier("uninstall.browser")
+    }
+
+    private func browserReportView(_ report: BrowserProfileAudit.Report) -> some View {
+        let scannedBrowsers = report.browsers.filter(\.scanned)
+        let profiles = scannedBrowsers.flatMap(\.profiles)
+        let sensitiveCount = profiles.filter { !$0.sensitivity.isEmpty }.count
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("已扫描浏览器 \(scannedBrowsers.count) 个 · 资料 \(profiles.count) 个 · 含敏感线索 \(sensitiveCount) 个")
+                .font(.callout.weight(.medium))
+                .monospacedDigit()
+                .accessibilityIdentifier("uninstall.browser.summary")
+            ForEach(report.browsers) { browser in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(browser.id).font(.callout.weight(.semibold))
+                        Spacer(minLength: 8)
+                        badge(browser.scanned ? "已扫描" : "未扫描", warning: false)
+                    }
+                    Text("~/\(browser.root)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if browser.scanned && browser.profiles.isEmpty {
+                        Text("该资料目录为空或没有直接资料子目录。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(browser.profiles) { profile in
+                        profileRow(profile)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            }
+            if !report.incomplete.isEmpty {
+                incompleteNotes(report.incomplete)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(BrowserProfileAudit.limitations, id: \.self) { text in
+                    Text("· \(text)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityIdentifier("uninstall.browser.report")
+    }
+
+    private func profileRow(_ profile: BrowserProfileAudit.Profile) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(profile.name).font(.caption.weight(.semibold))
+                Spacer(minLength: 8)
+                badge(profile.kind.label, warning: profile.kind == .unverified)
+            }
+            Text("~/" + profile.path)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if profile.sensitivity.isEmpty {
+                Text("未发现已知敏感条目（不代表没有其他数据）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("敏感线索：" + profile.sensitivity.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(BrowserProfileAudit.sensitiveNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - F026 配置引用
+
+    private var configSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("卸载后配置引用审查（F026）", busy: configBusy, cancel: { cancelConfig() }, preview: preview)
+            Text("只报告 home 固定 Shell 与 Hook/MCP 配置文件中引用所选应用的相对路径行号；不展示或改写配置内容，不执行其中的命令。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                appPicker(selection: $configSelection, identifier: "uninstall.config.app")
+                    .disabled(preview || configBusy)
+                Button("检查配置引用") { startConfig() }
+                    .disabled(preview || configBusy || selectedApp(configSelection) == nil)
+                    .accessibilityIdentifier("uninstall.config.scan")
+                if configBusy && !preview { ProgressView().controlSize(.small) }
+            }
+            if let configNotice {
+                Text(configNotice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("uninstall.config.notice")
+            }
+            if let report = shownConfigReport {
+                configReportView(report)
+            } else if configBusy && !preview {
+                ProgressView("正在只读检查配置引用…").controlSize(.small)
+            } else {
+                emptyHint("尚未检查。选择应用后点击「检查配置引用」。", previewHint: "预览不读取本机配置文件。")
+            }
+        }
+        .accessibilityIdentifier("uninstall.config")
+    }
+
+    private func configReportView(_ report: AppConfigReferenceAudit.Report) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("已检查配置文件 \(report.checkedFiles.count) 个 · 发现引用 \(report.references.count) 处")
+                .font(.callout.weight(.medium))
+                .monospacedDigit()
+                .accessibilityIdentifier("uninstall.config.summary")
+            if report.references.isEmpty {
+                Text("在已检查的固定配置文件中未发现引用。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(report.references) { reference in
+                        Text("\(reference.configPath):\(reference.lineNumber) · \(reference.kind.label)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            }
+            if !report.checkedFiles.isEmpty {
+                Text("已检查文件：" + report.checkedFiles.joined(separator: "、"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !report.incomplete.isEmpty {
+                incompleteNotes(report.incomplete)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(AppConfigReferenceAudit.limitations, id: \.self) { text in
+                    Text("· \(text)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityIdentifier("uninstall.config.report")
+    }
+
+    // MARK: - F027 废纸篓中的 App
+
+    private var trashSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("废纸篓 App 联动审查（F027）", busy: trashBusy, cancel: { cancelTrash() }, preview: preview)
+            Text("只读列出用户废纸篓中的 .app 应用包及其 Bundle ID 与版本；不清空废纸篓、不移除残留、不处理 Homebrew 记录，也不管理跳过或关闭提醒。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("检查废纸篓中的 App") { startTrash() }
+                    .disabled(preview || trashBusy)
+                    .accessibilityIdentifier("uninstall.trash.scan")
+                if trashBusy && !preview { ProgressView().controlSize(.small) }
+            }
+            if let trashNotice {
+                Text(trashNotice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("uninstall.trash.notice")
+            }
+            if let report = shownTrashReport {
+                trashReportView(report)
+            } else if trashBusy && !preview {
+                ProgressView("正在只读检查废纸篓中的 App…").controlSize(.small)
+            } else {
+                emptyHint("尚未检查。点击「检查废纸篓中的 App」开始只读盘点。", previewHint: "预览不读取本机废纸篓。")
+            }
+        }
+        .accessibilityIdentifier("uninstall.trash")
+    }
+
+    private func trashReportView(_ report: TrashUninstallAudit.Report) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if report.trashScanned {
+                Text("用户废纸篓中 App \(report.apps.count) 个")
+                    .font(.callout.weight(.medium))
+                    .monospacedDigit()
+                    .accessibilityIdentifier("uninstall.trash.summary")
+                if report.apps.isEmpty {
+                    Text("用户废纸篓中没有发现 .app 应用包目录。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(report.apps) { app in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(app.name).font(.callout.weight(.medium))
+                                    Spacer(minLength: 8)
+                                    badge(app.status.label, warning: app.status != .readable)
+                                }
+                                Text("Bundle ID：\(app.bundleID ?? "未知") · 版本：\(app.version ?? "未知")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text("~/" + app.path)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            } else if report.incomplete.isEmpty {
+                Text("未找到用户废纸篓目录。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if !report.incomplete.isEmpty {
+                incompleteNotes(report.incomplete)
+            }
+            Text(TrashUninstallAudit.note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("残留与 Homebrew 记录未在本页处理；可按所选应用使用上方「残留证据审查」进一步只读查看。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("uninstall.trash.report")
+    }
+
     // MARK: - Shared UI
 
     private func sectionTitle(
@@ -743,6 +1066,117 @@ struct UninstallReviewPage: View {
         if announce { changeNotice = "已取消检查，未更新结果。" }
     }
 
+    private func startBrowser() {
+        guard !preview, !browserBusy, browserJob == nil else { return }
+        let ticket = UUID()
+        browserGeneration = ticket
+        browserReport = nil
+        browserNotice = nil
+        browserBusy = true
+        browserJob = Task { @MainActor in
+            defer {
+                if browserGeneration == ticket {
+                    browserBusy = false
+                    browserJob = nil
+                }
+            }
+            let worker = Task.detached(priority: .utility) {
+                BrowserProfileAudit.local()
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard browserGeneration == ticket, !Task.isCancelled else { return }
+            browserReport = result
+        }
+    }
+
+    private func cancelBrowser(announce: Bool = true) {
+        guard browserBusy || browserJob != nil else { return }
+        browserGeneration = UUID()
+        browserJob?.cancel()
+        browserJob = nil
+        browserBusy = false
+        if announce { browserNotice = "已取消检查，未更新结果。" }
+    }
+
+    private func startConfig() {
+        guard !preview, !configBusy, configJob == nil, let app = selectedApp(configSelection) else { return }
+        let ticket = UUID()
+        configGeneration = ticket
+        configReport = nil
+        configNotice = nil
+        configBusy = true
+        let name = app.name
+        let path = app.path
+        let bundleID = UninstallAuditSubject(app).bundleID
+        configJob = Task { @MainActor in
+            defer {
+                if configGeneration == ticket {
+                    configBusy = false
+                    configJob = nil
+                }
+            }
+            let worker = Task.detached(priority: .utility) {
+                AppConfigReferenceAudit.local(appName: name, bundleID: bundleID, appPath: path)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard configGeneration == ticket, !Task.isCancelled else { return }
+            configReport = result
+        }
+    }
+
+    private func cancelConfig(announce: Bool = true) {
+        guard configBusy || configJob != nil else { return }
+        configGeneration = UUID()
+        configJob?.cancel()
+        configJob = nil
+        configBusy = false
+        if announce { configNotice = "已取消检查，未更新结果。" }
+    }
+
+    private func startTrash() {
+        guard !preview, !trashBusy, trashJob == nil else { return }
+        let ticket = UUID()
+        trashGeneration = ticket
+        trashReport = nil
+        trashNotice = nil
+        trashBusy = true
+        trashJob = Task { @MainActor in
+            defer {
+                if trashGeneration == ticket {
+                    trashBusy = false
+                    trashJob = nil
+                }
+            }
+            let worker = Task.detached(priority: .utility) {
+                TrashUninstallAudit.local()
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard trashGeneration == ticket, !Task.isCancelled else { return }
+            trashReport = result
+        }
+    }
+
+    private func cancelTrash(announce: Bool = true) {
+        guard trashBusy || trashJob != nil else { return }
+        trashGeneration = UUID()
+        trashJob?.cancel()
+        trashJob = nil
+        trashBusy = false
+        if announce { trashNotice = "已取消检查，未更新结果。" }
+    }
+
     // MARK: - Deterministic preview samples
 
     static let sampleNow = Date(timeIntervalSince1970: 1_760_000_000)
@@ -907,5 +1341,111 @@ struct UninstallReviewPage: View {
         running: .inUse("本次在当前用户可见进程中检测到打开项"),
         baselineRecordedNow: false,
         checkedAt: sampleNow
+    )
+
+    static let sampleBrowserReport = BrowserProfileAudit.Report(
+        browsers: [
+            BrowserProfileAudit.Browser(
+                id: "Google Chrome",
+                root: "Library/Application Support/Google/Chrome",
+                scanned: true,
+                profiles: [
+                    BrowserProfileAudit.Profile(
+                        id: "Library/Application Support/Google/Chrome/Default",
+                        browser: "Google Chrome",
+                        name: "Default",
+                        path: "Library/Application Support/Google/Chrome/Default",
+                        kind: .personal,
+                        sensitivity: [
+                            "可能保存登录数据与密码",
+                            "可能包含扩展数据",
+                            "可能包含 Cookie 会话",
+                            "可能包含自动填充与支付线索（仅检查文件存在）"
+                        ]
+                    ),
+                    BrowserProfileAudit.Profile(
+                        id: "Library/Application Support/Google/Chrome/Guest Profile",
+                        browser: "Google Chrome",
+                        name: "Guest Profile",
+                        path: "Library/Application Support/Google/Chrome/Guest Profile",
+                        kind: .shared,
+                        sensitivity: []
+                    ),
+                    BrowserProfileAudit.Profile(
+                        id: "Library/Application Support/Google/Chrome/System Profile",
+                        browser: "Google Chrome",
+                        name: "System Profile",
+                        path: "Library/Application Support/Google/Chrome/System Profile",
+                        kind: .system,
+                        sensitivity: []
+                    ),
+                    BrowserProfileAudit.Profile(
+                        id: "Library/Application Support/Google/Chrome/Work Profile",
+                        browser: "Google Chrome",
+                        name: "Work Profile",
+                        path: "Library/Application Support/Google/Chrome/Work Profile",
+                        kind: .unverified,
+                        sensitivity: []
+                    )
+                ]
+            ),
+            BrowserProfileAudit.Browser(
+                id: "Microsoft Edge",
+                root: "Library/Application Support/Microsoft Edge",
+                scanned: false,
+                profiles: []
+            )
+        ],
+        incomplete: ["跳过符号链接：Library/Application Support/Google/Chrome/Profile 8"]
+    )
+
+    static let sampleConfigReport = AppConfigReferenceAudit.Report(
+        appName: "示例笔记",
+        bundleID: "com.example.notes",
+        references: [
+            AppConfigReferenceAudit.Reference(
+                id: ".zshrc|3|path",
+                configPath: ".zshrc",
+                lineNumber: 3,
+                kind: .appPath
+            ),
+            AppConfigReferenceAudit.Reference(
+                id: ".bashrc|8|bundle",
+                configPath: ".bashrc",
+                lineNumber: 8,
+                kind: .bundleID
+            ),
+            AppConfigReferenceAudit.Reference(
+                id: ".claude/settings.json|12|name",
+                configPath: ".claude/settings.json",
+                lineNumber: 12,
+                kind: .appName
+            )
+        ],
+        checkedFiles: [".zshrc", ".bashrc", ".zprofile", ".claude/settings.json"],
+        incomplete: ["跳过符号链接：.profile"]
+    )
+
+    static let sampleTrashReport = TrashUninstallAudit.Report(
+        trashScanned: true,
+        apps: [
+            TrashUninstallAudit.TrashedApp(
+                id: ".Trash/示例笔记.app",
+                name: "示例笔记.app",
+                path: ".Trash/示例笔记.app",
+                bundleID: "com.example.notes",
+                version: "1.4.0",
+                status: .readable
+            ),
+            TrashUninstallAudit.TrashedApp(
+                id: ".Trash/旧应用.app",
+                name: "旧应用.app",
+                path: ".Trash/旧应用.app",
+                bundleID: nil,
+                version: nil,
+                status: .unverifiable("无法读取应用包 Info.plist")
+            )
+        ],
+        incomplete: []
     )
 }

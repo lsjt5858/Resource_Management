@@ -992,6 +992,764 @@ public enum AppChangeRunningAudit {
     }
 }
 
+// MARK: - F023 浏览器个人资料审查
+
+/// F023 · 浏览器个人资料只读审查。
+///
+/// - 只读清点 Chrome、Edge、Brave、Chromium 固定资料目录的直接子目录；
+/// - 按目录名区分个人资料（`Default` / `Profile *`）、共享/访客（`Guest Profile`）、
+///   系统资料（`System Profile`）与未验证资料，不根据目录内容推断账户或登录身份；
+/// - 只通过 `fstatat(..., AT_SYMLINK_NOFOLLOW)` 判断固定敏感条目是否存在，不打开
+///   这些数据库或文件，不读取 Cookie、密码、扩展或自动填充内容；
+/// - 符号链接与非常规条目跳过，不跟随；受条目上限与时间预算约束。
+public enum BrowserProfileAudit {
+    public enum Kind: Equatable, Sendable {
+        case personal, shared, system, unverified
+
+        public var label: String {
+            switch self {
+            case .personal: return "个人资料"
+            case .shared: return "共享/访客资料"
+            case .system: return "系统资料"
+            case .unverified: return "未验证资料"
+            }
+        }
+    }
+
+    public struct Profile: Identifiable, Equatable, Sendable {
+        /// home 相对路径，稳定唯一。
+        public let id: String
+        public let browser: String
+        public let name: String
+        public let path: String
+        public let kind: Kind
+        /// 固定敏感线索文案；仅来自条目存在性，不包含文件内容。
+        public let sensitivity: [String]
+
+        public init(
+            id: String,
+            browser: String,
+            name: String,
+            path: String,
+            kind: Kind,
+            sensitivity: [String]
+        ) {
+            self.id = id
+            self.browser = browser
+            self.name = name
+            self.path = path
+            self.kind = kind
+            self.sensitivity = sensitivity
+        }
+    }
+
+    public struct Browser: Identifiable, Equatable, Sendable {
+        /// 固定浏览器名称，稳定唯一。
+        public let id: String
+        public let root: String
+        public let scanned: Bool
+        public let profiles: [Profile]
+
+        public init(id: String, root: String, scanned: Bool, profiles: [Profile]) {
+            self.id = id
+            self.root = root
+            self.scanned = scanned
+            self.profiles = profiles
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let browsers: [Browser]
+        public let incomplete: [String]
+
+        public init(browsers: [Browser], incomplete: [String]) {
+            self.browsers = browsers
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let sensitiveNote = "可能包含钱包、密钥或扩展数据，删除前先备份钱包。"
+    public static let limitations: [String] = [
+        "本批只读检查 Chrome、Edge、Brave、Chromium 的固定资料目录；Safari、Firefox 与其他位置未接入。",
+        sensitiveNote
+    ]
+
+    private struct Spec {
+        let name: String
+        let components: [String]
+        var relativeRoot: String { components.joined(separator: "/") }
+    }
+
+    private static let specs: [Spec] = [
+        Spec(name: "Google Chrome", components: ["Library", "Application Support", "Google", "Chrome"]),
+        Spec(name: "Microsoft Edge", components: ["Library", "Application Support", "Microsoft Edge"]),
+        Spec(name: "Brave", components: ["Library", "Application Support", "BraveSoftware", "Brave-Browser"]),
+        Spec(name: "Chromium", components: ["Library", "Application Support", "Chromium"])
+    ]
+
+    /// 生产入口：只读检查当前用户 home 下的固定浏览器资料目录。
+    public static func local(deadlineSeconds: Double = 3) -> Report {
+        scan(root: FileManager.default.homeDirectoryForCurrentUser, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
+    static func scan(
+        root: URL,
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 200
+    ) -> Report {
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let rootPath = root.standardizedFileURL.path
+        var browsers: [Browser] = []
+        var incomplete: [String] = []
+        var stopped = false
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        for spec in specs {
+            if stopped { break }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                break
+            }
+            switch UninstallPath.openDirectory(root: rootPath, components: spec.components) {
+            case .missing:
+                browsers.append(Browser(id: spec.name, root: spec.relativeRoot, scanned: false, profiles: []))
+                continue
+            case .notRealDirectory:
+                appendNote("\(spec.relativeRoot)：符号链接或非目录，未检查")
+                browsers.append(Browser(id: spec.name, root: spec.relativeRoot, scanned: false, profiles: []))
+                continue
+            case .unreadable:
+                appendNote("\(spec.relativeRoot)：无法读取")
+                browsers.append(Browser(id: spec.name, root: spec.relativeRoot, scanned: false, profiles: []))
+                continue
+            case .opened(let fd):
+                guard let stream = fdopendir(fd) else {
+                    close(fd)
+                    appendNote("\(spec.relativeRoot)：无法读取")
+                    browsers.append(Browser(id: spec.name, root: spec.relativeRoot, scanned: false, profiles: []))
+                    continue
+                }
+                let streamFD = Darwin.dirfd(stream)
+                defer { closedir(stream) }
+                var profiles: [Profile] = []
+                var remaining = max(entryLimit, 0)
+
+                while true {
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                        stopped = true
+                        break
+                    }
+                    errno = 0
+                    guard let entry = readdir(stream) else {
+                        if errno != 0 { appendNote("\(spec.relativeRoot)：读取目录失败") }
+                        break
+                    }
+                    let name = UninstallPath.entryName(entry)
+                    if name == "." || name == ".." { continue }
+                    if remaining <= 0 {
+                        appendNote("\(spec.name)：资料条目达到上限（\(max(entryLimit, 0))），结果不完整")
+                        break
+                    }
+                    remaining -= 1
+
+                    let relative = spec.relativeRoot + "/" + name
+                    var status = stat()
+                    let statResult = name.withCString { fstatat(streamFD, $0, &status, AT_SYMLINK_NOFOLLOW) }
+                    guard statResult == 0 else { continue }
+                    let type = status.st_mode & S_IFMT
+                    if type == S_IFLNK {
+                        if profileKind(name) != .unverified || profileLikeName(name) {
+                            appendNote("跳过符号链接：\(relative)")
+                        }
+                        continue
+                    }
+                    guard type == S_IFDIR else { continue }
+
+                    let kind = profileKind(name)
+                    let profileFD = name.withCString {
+                        openat(streamFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                    }
+                    guard profileFD >= 0 else {
+                        profiles.append(Profile(
+                            id: relative,
+                            browser: spec.name,
+                            name: name,
+                            path: relative,
+                            kind: .unverified,
+                            sensitivity: []
+                        ))
+                        appendNote("无法读取资料目录：\(relative)")
+                        continue
+                    }
+                    let sensitivity = inspectSensitivity(profileFD: profileFD)
+                    close(profileFD)
+                    profiles.append(Profile(
+                        id: relative,
+                        browser: spec.name,
+                        name: name,
+                        path: relative,
+                        kind: kind,
+                        sensitivity: sensitivity
+                    ))
+                }
+
+                let sorted = profiles.sorted { lhs, rhs in
+                    if lhs.name != rhs.name { return lhs.name < rhs.name }
+                    return lhs.id < rhs.id
+                }
+                browsers.append(Browser(id: spec.name, root: spec.relativeRoot, scanned: true, profiles: sorted))
+            }
+        }
+
+        return Report(browsers: browsers, incomplete: incomplete)
+    }
+
+    private static func profileLikeName(_ name: String) -> Bool {
+        name == "Default" || name == "Guest Profile" || name == "System Profile" || name.hasPrefix("Profile ")
+    }
+
+    private static func profileKind(_ name: String) -> Kind {
+        switch name {
+        case "System Profile":
+            return .system
+        case "Guest Profile":
+            return .shared
+        case "Default":
+            return .personal
+        default:
+            if name.hasPrefix("Profile "), name.count > "Profile ".count {
+                return .personal
+            }
+            return .unverified
+        }
+    }
+
+    /// 只检查固定敏感条目的存在性与类型，不打开文件，不读内容。
+    private static func inspectSensitivity(profileFD: Int32) -> [String] {
+        func entryType(_ name: String) -> mode_t? {
+            var info = stat()
+            let status = name.withCString { fstatat(profileFD, $0, &info, AT_SYMLINK_NOFOLLOW) }
+            guard status == 0 else { return nil }
+            return info.st_mode & S_IFMT
+        }
+        func isRegular(_ name: String) -> Bool { entryType(name) == S_IFREG }
+        func isDirectory(_ name: String) -> Bool { entryType(name) == S_IFDIR }
+
+        var evidence: [String] = []
+        if isRegular("Login Data") || isRegular("Login Data For Account") {
+            evidence.append("可能保存登录数据与密码")
+        }
+        if isDirectory("Local Extension Settings") || isDirectory("Extensions") {
+            evidence.append("可能包含扩展数据")
+        }
+        var hasCookies = isRegular("Cookies")
+        if !hasCookies, isDirectory("Network") {
+            let networkFD = "Network".withCString {
+                openat(profileFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            }
+            if networkFD >= 0 {
+                var info = stat()
+                let status = "Cookies".withCString { fstatat(networkFD, $0, &info, AT_SYMLINK_NOFOLLOW) }
+                if status == 0, (info.st_mode & S_IFMT) == S_IFREG { hasCookies = true }
+                close(networkFD)
+            }
+        }
+        if hasCookies {
+            evidence.append("可能包含 Cookie 会话")
+        }
+        if isRegular("Web Data") {
+            evidence.append("可能包含自动填充与支付线索（仅检查文件存在）")
+        }
+        return evidence
+    }
+}
+
+// MARK: - F026 卸载后配置引用只读审查
+
+/// F026 · 卸载后核对中的配置引用只读审查。
+///
+/// - 只扫描 home 下固定的 Shell 与 Hook/MCP 配置文件列表；
+/// - 逐行查找所选应用的安装路径、Bundle ID 或应用名称引用，保留边界匹配，
+///   避免把 `Foobar` 当作 `Foo`、把 `com.example.app2` 当作 `com.example.app`；
+/// - 报告只保留配置相对路径、行号与匹配类型，不保留、不展示配置行内容或密钥；
+/// - 只读普通文件，符号链接不跟随；配置大小、引用数量与整体时间预算均有上限；
+/// - 不修改、不备份、不执行配置中的任何命令。
+public enum AppConfigReferenceAudit {
+    public enum MatchKind: Equatable, Sendable {
+        case appPath, bundleID, appName
+
+        public var label: String {
+            switch self {
+            case .appPath: return "应用路径"
+            case .bundleID: return "Bundle ID"
+            case .appName: return "应用名称（弱线索）"
+            }
+        }
+
+        var idSuffix: String {
+            switch self {
+            case .appPath: return "path"
+            case .bundleID: return "bundle"
+            case .appName: return "name"
+            }
+        }
+    }
+
+    public struct Reference: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let configPath: String
+        public let lineNumber: Int
+        public let kind: MatchKind
+
+        public init(id: String, configPath: String, lineNumber: Int, kind: MatchKind) {
+            self.id = id
+            self.configPath = configPath
+            self.lineNumber = lineNumber
+            self.kind = kind
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let appName: String
+        public let bundleID: String?
+        public let references: [Reference]
+        public let checkedFiles: [String]
+        public let incomplete: [String]
+
+        public init(
+            appName: String,
+            bundleID: String?,
+            references: [Reference],
+            checkedFiles: [String],
+            incomplete: [String]
+        ) {
+            self.appName = appName
+            self.bundleID = bundleID
+            self.references = references
+            self.checkedFiles = checkedFiles
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let note = "只保留配置文件名、行号与匹配类型，不展示或改写配置内容；不执行其中的命令。"
+    public static let limitations: [String] = [
+        note,
+        "覆盖 home 下固定 Shell 与 Hook/MCP 配置文件；其他配置位置未接入。"
+    ]
+
+    /// 固定检查顺序：先 Shell 配置，再常用 Hook/MCP 配置。
+    static let configPaths: [String] = [
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".bashrc",
+        ".bash_profile",
+        ".profile",
+        ".config/fish/config.fish",
+        ".claude/settings.json",
+        ".codex/config.toml",
+        ".cursor/mcp.json"
+    ]
+
+    private static let maxFileBytes = 256 * 1024
+    private static let maxReferences = 64
+
+    /// 生产入口：只读检查当前用户 home 下的固定配置文件。
+    public static func local(
+        appName: String,
+        bundleID: String?,
+        appPath: String,
+        deadlineSeconds: Double = 2
+    ) -> Report {
+        scan(
+            root: FileManager.default.homeDirectoryForCurrentUser,
+            appName: appName,
+            bundleID: bundleID,
+            appPath: appPath,
+            deadlineSeconds: deadlineSeconds
+        )
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
+    static func scan(
+        root: URL,
+        appName: String,
+        bundleID: String?,
+        appPath: String,
+        deadlineSeconds: Double = 2
+    ) -> Report {
+        let validBundle = UninstallAuditSubject.validIdentifier(bundleID)
+        let validName = UninstallAuditSubject.validEntryBaseName(appName)
+        let trimmedPath = appPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pathToken: String? = {
+            guard trimmedPath.hasPrefix("/"), trimmedPath.count > 1, !trimmedPath.utf8.contains(0) else { return nil }
+            return URL(fileURLWithPath: trimmedPath).standardizedFileURL.path
+        }()
+        let displayName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rootPath = root.standardizedFileURL.path
+
+        guard pathToken != nil || validBundle != nil || validName != nil else {
+            return Report(
+                appName: displayName,
+                bundleID: validBundle,
+                references: [],
+                checkedFiles: [],
+                incomplete: ["应用信息无效，未检查配置引用"]
+            )
+        }
+
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        var references: [Reference] = []
+        var checkedFiles: [String] = []
+        var incomplete: [String] = []
+        var stopped = false
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        for relative in configPaths {
+            if stopped { break }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                break
+            }
+            let components = relative.split(separator: "/").map(String.init)
+            guard let fileName = components.last else { continue }
+            let parent = Array(components.dropLast())
+            let parentFD: Int32
+            switch UninstallPath.openDirectory(root: rootPath, components: parent) {
+            case .missing:
+                continue
+            case .notRealDirectory:
+                appendNote("跳过符号链接或非目录：\(parent.joined(separator: "/"))")
+                continue
+            case .unreadable:
+                appendNote("无法读取配置目录：\(parent.joined(separator: "/"))")
+                continue
+            case .opened(let fd):
+                parentFD = fd
+            }
+            defer { close(parentFD) }
+
+            let fileFD = fileName.withCString {
+                openat(parentFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            }
+            guard fileFD >= 0 else {
+                let code = errno
+                if code == ENOENT { continue }
+                if code == ELOOP {
+                    appendNote("跳过符号链接：\(relative)")
+                } else {
+                    appendNote("无法读取配置：\(relative)")
+                }
+                continue
+            }
+            var fileInfo = stat()
+            guard fstat(fileFD, &fileInfo) == 0 else {
+                close(fileFD)
+                appendNote("无法读取配置：\(relative)")
+                continue
+            }
+            guard fileInfo.st_mode & S_IFMT == S_IFREG else {
+                close(fileFD)
+                appendNote("跳过非常规文件：\(relative)")
+                continue
+            }
+            guard fileInfo.st_size <= Int64(maxFileBytes) else {
+                close(fileFD)
+                appendNote("配置超过读取上限：\(relative)")
+                continue
+            }
+            let data: Data
+            do {
+                data = try readBoundedRegularFile(fd: fileFD, cap: maxFileBytes)
+                close(fileFD)
+            } catch {
+                close(fileFD)
+                appendNote("无法读取配置：\(relative)")
+                continue
+            }
+            guard let text = String(data: data, encoding: .utf8), !data.contains(0) else {
+                appendNote("跳过非文本配置：\(relative)")
+                continue
+            }
+            checkedFiles.append(relative)
+
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            for (index, line) in lines.enumerated() {
+                if ProcessInfo.processInfo.systemUptime >= deadline {
+                    appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                    stopped = true
+                    break
+                }
+                let kind: MatchKind?
+                if let pathToken, containsBoundaryToken(line, token: pathToken) {
+                    kind = .appPath
+                } else if let validBundle, containsBoundaryToken(line, token: validBundle) {
+                    kind = .bundleID
+                } else if let validName, containsBoundaryToken(line, token: validName) {
+                    kind = .appName
+                } else {
+                    kind = nil
+                }
+                guard let kind else { continue }
+                guard references.count < maxReferences else {
+                    appendNote("配置引用超过上限（\(maxReferences)），部分引用未列出")
+                    stopped = true
+                    break
+                }
+                let lineNumber = index + 1
+                references.append(Reference(
+                    id: "\(relative)|\(lineNumber)|\(kind.idSuffix)",
+                    configPath: relative,
+                    lineNumber: lineNumber,
+                    kind: kind
+                ))
+            }
+        }
+
+        return Report(
+            appName: displayName,
+            bundleID: validBundle,
+            references: references,
+            checkedFiles: checkedFiles,
+            incomplete: incomplete
+        )
+    }
+
+    private static func containsBoundaryToken(_ line: Substring, token: String) -> Bool {
+        guard !token.isEmpty else { return false }
+        var searchStart = line.startIndex
+        while searchStart < line.endIndex,
+              let range = line.range(of: token, range: searchStart..<line.endIndex) {
+            let beforeOK: Bool
+            if range.lowerBound == line.startIndex {
+                beforeOK = true
+            } else {
+                beforeOK = !isIdentifierCharacter(line[line.index(before: range.lowerBound)])
+            }
+            let afterOK: Bool
+            if range.upperBound == line.endIndex {
+                afterOK = true
+            } else {
+                afterOK = !isIdentifierCharacter(line[range.upperBound])
+            }
+            if beforeOK && afterOK { return true }
+            guard let next = line.index(range.lowerBound, offsetBy: 1, limitedBy: line.endIndex),
+                  next > searchStart else { break }
+            searchStart = next
+        }
+        return false
+    }
+
+    private static func isIdentifierCharacter(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1,
+              let scalar = character.unicodeScalars.first else { return false }
+        let value = scalar.value
+        return (0x30...0x39).contains(value)
+            || (0x41...0x5A).contains(value)
+            || (0x61...0x7A).contains(value)
+            || value == 0x5F || value == 0x2E || value == 0x2D
+    }
+}
+
+// MARK: - F027 废纸篓卸载联动只读审查
+
+/// F027 · 废纸篓中的 App 只读联动审查。
+///
+/// - 只扫描用户废纸篓 `.Trash` 的直接子目录中名称以 `.app` 结尾的真实目录；
+/// - 只读取转储应用包内的 Info.plist 元数据（Bundle ID 与版本），不读取其他内容；
+/// - 符号链接、普通文件不跟随；条目、应用数量与时间预算均有上限；
+/// - 本版只读：不清空废纸篓、不移除残留、不处理 Homebrew 记录，也不管理跳过或关闭提醒。
+public enum TrashUninstallAudit {
+    public enum AppStatus: Equatable, Sendable {
+        case readable
+        case unverifiable(String)
+
+        public var label: String {
+            switch self {
+            case .readable: return "可读取应用包信息"
+            case .unverifiable(let reason): return "无法核验：\(reason)"
+            }
+        }
+    }
+
+    public struct TrashedApp: Identifiable, Equatable, Sendable {
+        /// home 相对路径（`.Trash/<name>`），稳定唯一。
+        public let id: String
+        public let name: String
+        public let path: String
+        public let bundleID: String?
+        public let version: String?
+        public let status: AppStatus
+
+        public init(
+            id: String,
+            name: String,
+            path: String,
+            bundleID: String?,
+            version: String?,
+            status: AppStatus
+        ) {
+            self.id = id
+            self.name = name
+            self.path = path
+            self.bundleID = bundleID
+            self.version = version
+            self.status = status
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let trashScanned: Bool
+        public let apps: [TrashedApp]
+        public let incomplete: [String]
+
+        public init(trashScanned: Bool, apps: [TrashedApp], incomplete: [String]) {
+            self.trashScanned = trashScanned
+            self.apps = apps
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let note = "本版只读：不清空废纸篓、不移除残留、不处理 Homebrew 记录，也不管理跳过或关闭提醒。"
+
+    /// 生产入口：只读检查当前用户废纸篓中的 App。
+    public static func local(deadlineSeconds: Double = 2) -> Report {
+        scan(root: FileManager.default.homeDirectoryForCurrentUser, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME 或系统废纸篓。
+    static func scan(
+        root: URL,
+        deadlineSeconds: Double = 2,
+        entryLimit: Int = 2000,
+        maxApps: Int = 64
+    ) -> Report {
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let rootPath = root.standardizedFileURL.path
+        var incomplete: [String] = []
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        switch UninstallPath.openDirectory(root: rootPath, components: [".Trash"]) {
+        case .missing:
+            return Report(trashScanned: false, apps: [], incomplete: [])
+        case .notRealDirectory:
+            return Report(
+                trashScanned: false,
+                apps: [],
+                incomplete: ["用户废纸篓目录是符号链接或非目录，未检查"]
+            )
+        case .unreadable:
+            return Report(
+                trashScanned: false,
+                apps: [],
+                incomplete: ["用户废纸篓目录无法读取"]
+            )
+        case .opened(let fd):
+            guard let stream = fdopendir(fd) else {
+                close(fd)
+                return Report(
+                    trashScanned: false,
+                    apps: [],
+                    incomplete: ["用户废纸篓目录无法读取"]
+                )
+            }
+            let streamFD = Darwin.dirfd(stream)
+            defer { closedir(stream) }
+            var apps: [TrashedApp] = []
+            var remaining = max(entryLimit, 0)
+            let appLimit = max(maxApps, 0)
+
+            while true {
+                if ProcessInfo.processInfo.systemUptime >= deadline {
+                    appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                    break
+                }
+                errno = 0
+                guard let entry = readdir(stream) else {
+                    if errno != 0 { appendNote("读取用户废纸篓目录失败") }
+                    break
+                }
+                let name = UninstallPath.entryName(entry)
+                if name == "." || name == ".." { continue }
+                if remaining <= 0 {
+                    appendNote("达到条目上限（\(max(entryLimit, 0))），结果不完整")
+                    break
+                }
+                remaining -= 1
+
+                var status = stat()
+                let statResult = name.withCString { fstatat(streamFD, $0, &status, AT_SYMLINK_NOFOLLOW) }
+                guard statResult == 0 else { continue }
+                let type = status.st_mode & S_IFMT
+                let looksLikeApp = name.lowercased().hasSuffix(".app")
+                if type == S_IFLNK {
+                    if looksLikeApp { appendNote("跳过符号链接：.Trash/\(name)") }
+                    continue
+                }
+                guard type == S_IFDIR, looksLikeApp else { continue }
+                guard apps.count < appLimit else {
+                    appendNote("达到应用数量上限（\(appLimit)），结果不完整")
+                    break
+                }
+
+                let relative = ".Trash/" + name
+                let absolute = rootPath + "/" + relative
+                let app: TrashedApp
+                switch readBundleMetadata(at: absolute, includeReceipt: false) {
+                case .success(let metadata):
+                    app = TrashedApp(
+                        id: relative,
+                        name: name,
+                        path: relative,
+                        bundleID: metadata.bundleID,
+                        version: metadata.version,
+                        status: .readable
+                    )
+                case .failure(let failure):
+                    let reason: String
+                    switch failure {
+                    case .missing: reason = "应用包路径不存在"
+                    case .notRealDirectory: reason = "不是真实目录"
+                    case .unreadable(let text): reason = text
+                    }
+                    app = TrashedApp(
+                        id: relative,
+                        name: name,
+                        path: relative,
+                        bundleID: nil,
+                        version: nil,
+                        status: .unverifiable(reason)
+                    )
+                }
+                apps.append(app)
+            }
+
+            let sorted = apps.sorted { lhs, rhs in
+                if lhs.name != rhs.name { return lhs.name < rhs.name }
+                return lhs.id < rhs.id
+            }
+            return Report(trashScanned: true, apps: sorted, incomplete: incomplete)
+        }
+    }
+}
+
 // MARK: - 共享只读文件辅助
 
 private enum UninstallPath {
