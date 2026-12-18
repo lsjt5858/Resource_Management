@@ -196,6 +196,26 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "startup-inventory": tuple("DesktopPresentationTests.StartupInventoryPageTests/" + name + "()" for name in [
+        "previewScenariosMapToDeterministicSamples",
+        "productionPageHasNoBundleResultUntilSelection",
+        "productionSelectionScansFixtureBundleAndKeepsResult",
+        "swappingBundleDoesNotWriteStaleResult",
+        "cancelledBundleSelectionDropsPendingResult",
+        "nonAppSelectionReportsIncompleteWithoutCrash",
+        "pagesRenderOffscreenWithoutActivatingOrHostRead",
+    ]),
+    "startup-actions": tuple("DesktopPresentationTests.StartupItemActionTests/" + name + "()" for name in [
+        "startupItemEligibilityAllowsOnlyValidUserAgentConfigs",
+        "startupItemActionsCallBackendAndStoreOutcomes",
+        "startupItemProcessBackendRefusesMissingAndSymlinkFiles",
+        "startupInventoryPreviewShowsManagementColumnOffscreen",
+    ]),
+    "common-repair": tuple("DesktopPresentationTests.CommonRepairControllerTests/" + name + "()" for name in [
+        "commonRepairRunsEachActionAndStoresOutcome",
+        "commonRepairActionCopyAndOutcomeTitlesStayScoped",
+        "commonRepairPreviewRendersOffscreenWithoutRunningCommands",
+    ]),
     "global-shortcuts": tuple("DesktopPresentationTests.GlobalShortcutControllerTests/" + name + "()" for name in [
         "globalShortcutSetPerformsPersistsAndClears",
         "globalShortcutDetectsResolvesConflictsAndResetsAll",

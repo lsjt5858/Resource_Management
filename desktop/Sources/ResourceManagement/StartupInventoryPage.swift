@@ -22,12 +22,20 @@ struct StartupInventoryPage: View {
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var panelPresented = false
+    @State private var pendingRemoval: StartupItem?
     @StateObject private var scanModel: BundleScanModel
+    @StateObject private var actionController: StartupItemActionController
 
-    init(preview: Bool, scenario: SoftwarePreviewScenario = .initial, scanModel: BundleScanModel? = nil) {
+    init(
+        preview: Bool,
+        scenario: SoftwarePreviewScenario = .initial,
+        scanModel: BundleScanModel? = nil,
+        actionController: StartupItemActionController? = nil
+    ) {
         self.preview = preview
         self.scenario = scenario
         self._scanModel = StateObject(wrappedValue: scanModel ?? BundleScanModel())
+        self._actionController = StateObject(wrappedValue: actionController ?? StartupItemActionController.shared)
     }
 
     /// 预览样例按场景给出；`.initial` 与未读取的生产状态一样保持空。
@@ -80,6 +88,26 @@ struct StartupInventoryPage: View {
                 scanModel.issue = error.localizedDescription
             }
         }
+        .confirmationDialog(
+            "将启动项移到废纸篓？",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { item in
+            Button("移到废纸篓", role: .destructive) {
+                let outcome = actionController.perform(.remove, on: item)
+                pendingRemoval = nil
+                if outcome == .completed { refresh() }
+            }
+            Button("取消", role: .cancel) {
+                pendingRemoval = nil
+            }
+        } message: { item in
+            Text("\(item.label ?? item.fileName) 的配置文件会移到废纸篓，并尝试停止当前服务；可从废纸篓恢复。")
+        }
         .onDisappear { stop(); scanModel.cancel() }
     }
 
@@ -103,7 +131,7 @@ struct StartupInventoryPage: View {
     }
 
     private var scopeNote: some View {
-        Text("仅静态盘点 LaunchAgents / LaunchDaemons 中的 plist 配置；不调用 launchctl，不启动、停止或执行任何被引用程序。")
+        Text("盘点 LaunchAgents / LaunchDaemons 中的 plist 配置；仅当前用户 LaunchAgents 支持停用、启用与移到废纸篓，本机与系统服务受限；不执行配置文件引用的程序。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }
@@ -192,6 +220,9 @@ struct StartupInventoryPage: View {
                     TableColumn("运行状态") { row in
                         Text(row.running.title).foregroundStyle(.secondary)
                     }
+                    TableColumn("管理") { row in
+                        actionCell(row)
+                    }
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -263,9 +294,61 @@ struct StartupInventoryPage: View {
     }
 
     private var limitationNote: some View {
-        Text("本清单只证明配置文件存在：条目是否已在系统登记、是否在运行均未核验。页面不提供启停、禁用、移除或提权入口，也不读取私人登录项数据库。")
+        Text("本清单只证明配置文件存在：条目是否已在系统登记、是否在运行均未核验。仅当前用户 LaunchAgents 支持停用、启用与移到废纸篓；本机 LaunchAgents/Daemons 与 Apple、企业或安全相关服务不提供操作，也不读取私人登录项数据库。")
             .font(.caption)
             .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func actionCell(_ row: StartupItem) -> some View {
+        let eligibility = actionController.eligibility(for: row)
+        let outcome = actionController.outcome(for: row)
+        VStack(alignment: .leading, spacing: 2) {
+            if preview {
+                Text("预览")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                switch eligibility {
+                case .restricted(let reason):
+                    Text("受限")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help(reason)
+                case .allowed:
+                    Menu("管理") {
+                        Button("停用") {
+                            _ = actionController.perform(.disable, on: row)
+                        }
+                        Button("启用") {
+                            _ = actionController.perform(.enable, on: row)
+                        }
+                        Divider()
+                        Button("移到废纸篓", role: .destructive) {
+                            pendingRemoval = row
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityIdentifier("startup.action.\(row.id)")
+                }
+            }
+            if let outcome {
+                Text(outcome.title)
+                    .font(.caption2)
+                    .foregroundStyle(outcomeColor(outcome))
+                    .lineLimit(2)
+                    .help(outcome.title)
+            }
+        }
+    }
+
+    private func outcomeColor(_ outcome: StartupItemActionOutcome) -> Color {
+        switch outcome {
+        case .completed: return .green
+        case .failed: return .orange
+        case .restricted: return .secondary
+        }
     }
 
     private func refresh() {
