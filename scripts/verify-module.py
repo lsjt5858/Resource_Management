@@ -196,6 +196,17 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "quicklook-rebuild": tuple("DesktopPresentationTests.QuickLookCacheRebuildTests/" + name + "()" for name in [
+        "quickLookRebuildControllerRunsActionsAndStoresOutcomes",
+        "quickLookRebuildProcessBackendTrashesFixedCachesAndRunsFixedCommands",
+        "quickLookRebuildProcessBackendRefusesSymlinksAndReportsCommandFailure",
+        "quickLookCacheViewPreviewRendersOffscreenWithoutRunningRebuild",
+    ]),
+    "menu-bar-runner": tuple("DesktopPresentationTests.MenuBarRunnerTests/" + name + "()" for name in [
+        "menuBarRunnerInstallsMenuPersistsAndUninstalls",
+        "menuBarRunnerAnimationSpeedAndStaticRulesFollowLoadMotionAndIdle",
+        "menuBarRunnerSettingsPreviewRendersOffscreenWithoutStatusItem",
+    ]),
     "update-handoff": tuple("DesktopPresentationTests.UpdateHandoffTests/" + name + "()" for name in [
         "updateHandoffOpensAppStoreUpdatesPageAndReportsFailure",
         "appStoreUpdatePreviewRendersOffscreenWithoutOpeningStore",

@@ -31,6 +31,7 @@ struct SettingsAuxiliaryView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             GlobalShortcutSettingsView(preview: preview)
                             FinderCutMoveSettingsView(preview: preview)
+                            MenuBarRunnerSettingsView(preview: preview)
                         }
                     }
                     ForEach(sections, id: \.heading) { section in

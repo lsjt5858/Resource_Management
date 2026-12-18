@@ -362,6 +362,8 @@ struct QuickLookCacheView: View {
     @State private var job: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var notice: String?
+    @State private var pendingRebuild: QuickLookCacheRebuildController.Action?
+    @StateObject private var rebuild = QuickLookCacheRebuildController.shared
 
     init(preview: Bool) {
         self.preview = preview
@@ -407,7 +409,7 @@ struct QuickLookCacheView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("快速查看与图标缓存（只读）").font(.headline)
+                Text("快速查看与图标缓存").font(.headline)
                 if preview { SampleBadge() }
                 Spacer(minLength: 12)
                 if loading && !preview {
@@ -419,10 +421,34 @@ struct QuickLookCacheView: View {
                     .disabled(preview || loading)
                     .accessibilityIdentifier("optimize.quickLookCache.scan")
             }
-            Text("只读统计快速查看缩略图与图标服务缓存的逻辑大小；不清理缓存、不调用 qlmanage 重建或刷新缩略图。")
+            Text("「检查」只读统计快速查看缩略图与图标服务缓存的逻辑大小；「重建」会把固定缓存目录移到废纸篓并调用 qlmanage / 重启程序坞，不删除个人文件。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button(QuickLookCacheRebuildController.Action.thumbnails.title) {
+                    pendingRebuild = .thumbnails
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(preview || loading)
+                .accessibilityIdentifier("optimize.quickLookCache.rebuildThumbnails")
+                Button(QuickLookCacheRebuildController.Action.icons.title) {
+                    pendingRebuild = .icons
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(preview || loading)
+                .accessibilityIdentifier("optimize.quickLookCache.rebuildIcons")
+                ForEach(QuickLookCacheRebuildController.Action.allCases) { action in
+                    if !preview, let outcome = rebuild.outcome(for: action) {
+                        Text("\(action.title)：\(outcome.title)")
+                            .font(.caption)
+                            .foregroundStyle(action == .icons && outcome == .completed ? Color.green : Color.secondary)
+                            .accessibilityIdentifier("optimize.quickLookCache.rebuildStatus.\(action.rawValue)")
+                    }
+                }
+            }
             if let notice {
                 Text(notice)
                     .font(.callout)
@@ -437,6 +463,33 @@ struct QuickLookCacheView: View {
                 Text(preview ? "预览不读取本机缓存目录。" : "尚未检查。点击「检查快速查看与图标缓存」开始只读统计。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+        }
+        .confirmationDialog(
+            pendingRebuild?.title ?? "重建缓存？",
+            isPresented: Binding(
+                get: { pendingRebuild != nil },
+                set: { if !$0 { pendingRebuild = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = pendingRebuild {
+                Button(action == .icons ? "重建并刷新程序坞" : "重建并移到废纸篓", role: .destructive) {
+                    let outcome = rebuild.run(action)
+                    pendingRebuild = nil
+                    if outcome == .completed || outcome == .skipped("未发现图标服务缓存") {
+                        start()
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    pendingRebuild = nil
+                }
+            }
+        } message: {
+            if let action = pendingRebuild {
+                Text(action == .icons
+                    ? "会把固定图标服务缓存目录移到废纸篓并重启程序坞，程序坞会短暂刷新；不删除个人文件。"
+                    : "会把固定快速查看缩略图缓存目录移到废纸篓并调用 qlmanage 刷新；不删除个人文件。")
             }
         }
         .onDisappear { stop(announce: false) }
