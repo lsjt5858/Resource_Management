@@ -25,6 +25,7 @@ struct AppsDashboardPage: View {
     let busy: Bool
     let onRefresh: () -> Void
     let navigate: (DesktopPage) -> Void
+    let onOpenUninstallReview: () -> Void
 
     @Binding var search: String
     @Binding var source: String
@@ -60,6 +61,7 @@ struct AppsDashboardPage: View {
         busy: Bool = false,
         onRefresh: @escaping () -> Void,
         navigate: @escaping (DesktopPage) -> Void,
+        onOpenUninstallReview: @escaping () -> Void = {},
         search: Binding<String>,
         source: Binding<String>,
         reverse: Binding<Bool>,
@@ -83,6 +85,7 @@ struct AppsDashboardPage: View {
         self.busy = busy
         self.onRefresh = onRefresh
         self.navigate = navigate
+        self.onOpenUninstallReview = onOpenUninstallReview
         _search = search
         _source = source
         _reverse = reverse
@@ -237,13 +240,18 @@ struct AppsDashboardPage: View {
 
     private var appsBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if showsInstalledCount, let count = apps?.count {
-                HStack {
+            HStack {
+                if showsInstalledCount, let count = apps?.count {
                     Text("已安装 App  \(count) 个").font(.system(size: 13, weight: .semibold))
-                    if preview { SampleBadge() }
-                    Spacer()
                 }
-            } else if preview { SampleBadge() }
+                if preview { SampleBadge() }
+                Spacer()
+                Button("卸载只读审查…") { onOpenUninstallReview() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(busy)
+                    .accessibilityIdentifier("apps.uninstallReview")
+            }
             switch listState {
             case .notLoaded:
                 idleBody

@@ -138,6 +138,7 @@ struct Dashboard: View {
     @State private var showProjectReview = false
     @State private var showAIReview = false
     @State private var showLocalCleanupReview = false
+    @State private var showUninstallReview = false
     @StateObject private var macInventory = LocalCleanInventoryState()
     @StateObject private var aiInventory = LocalCleanInventoryState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -405,7 +406,20 @@ struct Dashboard: View {
                 localCleanPage
             }
         case .apps, .updates, .startup:
-            appsPage
+            if showUninstallReview && visible == .apps {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button("返回软件") { showUninstallReview = false }
+                            .accessibilityIdentifier("apps.uninstallReview.back")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+                    UninstallReviewPage(preview: preview, apps: apps ?? [])
+                }
+            } else {
+                appsPage
+            }
         case .optimize:
             OptimizeCommandPage(preview: preview)
         case .disk:
@@ -576,6 +590,7 @@ struct Dashboard: View {
             busy: busy,
             onRefresh: refresh,
             navigate: navigate,
+            onOpenUninstallReview: { showUninstallReview = true },
             search: $search,
             source: $source,
             reverse: $reverse,
@@ -918,6 +933,7 @@ struct Dashboard: View {
         if menuOpen { closeMenu() }
         showAIReview = false
         showLocalCleanupReview = false
+        showUninstallReview = false
         if page == .ai {
             guard !inventoryBusy else { return }
             if navigation.panel != nil { closePanel() }

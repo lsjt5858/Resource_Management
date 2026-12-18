@@ -141,6 +141,23 @@ SWIFT = {
         "worktreePreviewShowsDeterministicSamplesWithoutReadingHost",
         "worktreeLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "uninstall-review": tuple("ResourceCoreTests." + name + "()" for name in [
+        "remnantAuditMatchesExactBundleIDAndNameWithoutSimilarNames",
+        "remnantAuditSkipsLinksAndHonorsEntryLimitAndZeroBudget",
+        "remnantAuditHandlesMissingRootsInvalidNamesAndNameOnlyMatches",
+        "copyProtectionFindsDuplicateBundleIDsIgnoringUnknownAndNameOnly",
+        "copyProtectionGroupContainersMarkPossibleMatchesAndSkipLinks",
+        "copyProtectionHandlesLinkedContainerRootAndZeroBudget",
+        "installSourceClassifiesReceiptHomebrewConflictUnverifiedAndUnreadable",
+        "installSourceDoesNotFollowLinkedPlistOrReceiptDirectoryAndBoundsPlist",
+        "installSourceHonorsEntryLimitZeroBudgetAndStableEvidence",
+        "changeAuditComparesVersionIdentityMissingAndUnreadable",
+        "changeAuditEstablishesBaselineMapsProbeStatesAndSkipsMissingBundle",
+        "changeAuditHandlesCancellationZeroBudgetAndDoesNotLeakMetadata",
+    ]) + tuple(["DesktopPresentationTests.UninstallReviewViewTests/" + name + "()" for name in [
+        "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
+        "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
+    ]]),
     "app-behavior": tuple("DesktopPresentationTests.AppBehaviorPreferencesTests/" + name + "()" for name in [
         "preferenceDefaultsOffAndPersistsExplicitValues",
         "wrongTypedOrMissingValuesFallBackToOff",

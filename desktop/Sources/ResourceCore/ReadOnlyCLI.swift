@@ -468,6 +468,23 @@ public struct InstalledApp: Decodable, Sendable, Identifiable, Equatable {
         case name, bundle_id, source, uninstall_name, path, size
     }
 
+    public init(
+        name: String,
+        path: String,
+        bundleID: AppField = .unknown,
+        source: AppField = .unknown,
+        uninstallName: AppField = .unknown,
+        size: AppField = .unknown
+    ) {
+        self.name = name
+        self.path = path
+        bundle_id = bundleID
+        self.source = source
+        uninstall_name = uninstallName
+        self.size = size
+        partial = [bundleID, source, uninstallName, size].contains(where: \.isInvalid)
+    }
+
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         guard let name = try? fields.decode(String.self, forKey: .name), !name.isEmpty else {

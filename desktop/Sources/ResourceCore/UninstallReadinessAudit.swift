@@ -1,0 +1,1222 @@
+import Darwin
+import Foundation
+
+// MARK: - 卸载只读审查共用类型
+
+/// 应用审查对象：仅依赖清单中已解码的字段，不读取清单以外的信息。
+public struct UninstallAuditSubject: Equatable, Sendable {
+    public let name: String
+    public let path: String
+    public let bundleID: String?
+    public let source: String?
+    public let uninstallName: String?
+    public let sourceInvalid: Bool
+
+    public init(
+        name: String,
+        path: String,
+        bundleID: String? = nil,
+        source: String? = nil,
+        uninstallName: String? = nil,
+        sourceInvalid: Bool = false
+    ) {
+        self.name = name
+        self.path = path
+        self.bundleID = bundleID
+        self.source = source
+        self.uninstallName = uninstallName
+        self.sourceInvalid = sourceInvalid
+    }
+
+    public init(_ app: InstalledApp) {
+        let normalizedBundle = Self.validIdentifier(app.bundle_id.text)
+        name = app.name
+        path = app.path
+        bundleID = normalizedBundle
+        source = app.source.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        uninstallName = app.uninstall_name.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        sourceInvalid = app.source.isInvalid
+    }
+
+    /// 有效 Bundle ID：去除首尾空白，拒绝空值、`unknown`、路径分隔符与控制字符。
+    static func validIdentifier(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != "unknown",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.unicodeScalars.contains(where: { $0.value == 0 || $0.value < 0x20 })
+        else { return nil }
+        return trimmed
+    }
+
+    /// 仅用于固定目录下的直接名称匹配，拒绝 `.`、`..` 与路径分隔符。
+    static func validEntryBaseName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              trimmed.lowercased() != "unknown",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.unicodeScalars.contains(where: { $0.value == 0 || $0.value < 0x20 })
+        else { return nil }
+        return trimmed
+    }
+}
+
+// MARK: - F021 残留证据审查
+
+/// F021 · 卸载残留证据只读审查。
+///
+/// 只对 home 下固定用户目录的直接子项做**精确名称**匹配：
+/// - Bundle ID 完全相等 → 自动匹配（`.bundleIDExact`）；
+/// - 应用名称完全相等 → 仅作需确认线索（`.nameOnly`）；
+/// - 不按前缀、子串、大小写折叠或模糊名称匹配，绝不把相似名称当作归属；
+/// - 只读取目录元数据与条目名称，不读文件内容，不计算大小，不删除、不移动；
+/// - 符号链接条目只在名称本来会匹配时跳过并记录，不跟随；目录根为符号链接时不扫描；
+/// - 受条目上限、候选数量上限与整体时间预算约束。
+public enum AppRemnantAudit {
+    public enum Confidence: Equatable, Sendable {
+        case bundleIDExact
+        case nameOnly
+    }
+
+    public struct Finding: Identifiable, Equatable, Sendable {
+        /// home 相对路径（如 `Library/Caches/com.example.app`），稳定唯一。
+        public let id: String
+        /// 固定类别标签。
+        public let category: String
+        /// home 相对路径；不包含宿主绝对 home。
+        public let path: String
+        public let confidence: Confidence
+        public let isDirectory: Bool
+
+        public init(
+            id: String,
+            category: String,
+            path: String,
+            confidence: Confidence,
+            isDirectory: Bool
+        ) {
+            self.id = id
+            self.category = category
+            self.path = path
+            self.confidence = confidence
+            self.isDirectory = isDirectory
+        }
+
+        /// 归属线索说明；固定文案，不包含额外私人信息。
+        public var clue: String {
+            switch confidence {
+            case .bundleIDExact: "Bundle ID 精确匹配"
+            case .nameOnly: "名称精确匹配（需确认）"
+            }
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let appName: String
+        public let bundleID: String?
+        public let findings: [Finding]
+        /// 实际打开并检查的类别标签，按固定类别顺序。
+        public let checkedCategories: [String]
+        public let incomplete: [String]
+
+        public init(
+            appName: String,
+            bundleID: String?,
+            findings: [Finding],
+            checkedCategories: [String],
+            incomplete: [String]
+        ) {
+            self.appName = appName
+            self.bundleID = bundleID
+            self.findings = findings
+            self.checkedCategories = checkedCategories
+            self.incomplete = incomplete
+        }
+
+        public var autoMatches: [Finding] { findings.filter { $0.confidence == .bundleIDExact } }
+        public var needsConfirmation: [Finding] { findings.filter { $0.confidence == .nameOnly } }
+    }
+
+    private struct Category {
+        let label: String
+        let components: [String]
+        let suffix: String
+        let allowsNameMatch: Bool
+
+        var relativePath: String { components.joined(separator: "/") }
+    }
+
+    private static let categories: [Category] = [
+        Category(label: "应用支持", components: ["Library", "Application Support"], suffix: "", allowsNameMatch: true),
+        Category(label: "缓存", components: ["Library", "Caches"], suffix: "", allowsNameMatch: true),
+        Category(label: "偏好设置", components: ["Library", "Preferences"], suffix: ".plist", allowsNameMatch: true),
+        Category(label: "日志", components: ["Library", "Logs"], suffix: "", allowsNameMatch: true),
+        Category(label: "窗口状态", components: ["Library", "Saved Application State"], suffix: ".savedState", allowsNameMatch: true),
+        Category(label: "沙盒容器", components: ["Library", "Containers"], suffix: "", allowsNameMatch: false),
+        Category(label: "HTTP 存储", components: ["Library", "HTTPStorages"], suffix: "", allowsNameMatch: false),
+        Category(label: "WebKit 数据", components: ["Library", "WebKit"], suffix: "", allowsNameMatch: false)
+    ]
+
+    private static let maxFindings = 64
+    private static let maxIncompleteNotes = 32
+
+    /// 生产入口：只读检查当前用户 home 下的固定目录。
+    public static func local(
+        name: String,
+        bundleID: String?,
+        deadlineSeconds: Double = 3
+    ) -> Report {
+        scan(
+            root: FileManager.default.homeDirectoryForCurrentUser,
+            appName: name,
+            bundleID: bundleID,
+            deadlineSeconds: deadlineSeconds
+        )
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
+    static func scan(
+        root: URL,
+        appName: String,
+        bundleID: String?,
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 2000
+    ) -> Report {
+        let validBundle = UninstallAuditSubject.validIdentifier(bundleID)
+        let validName = UninstallAuditSubject.validEntryBaseName(appName)
+        let displayName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rootPath = root.standardizedFileURL.path
+
+        guard validBundle != nil || validName != nil else {
+            return Report(
+                appName: displayName,
+                bundleID: validBundle,
+                findings: [],
+                checkedCategories: [],
+                incomplete: ["应用名称或 Bundle ID 无效，未检查残留证据"]
+            )
+        }
+
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let limit = max(entryLimit, 0)
+        var remaining = limit
+        var findings: [(order: Int, finding: Finding)] = []
+        var checkedCategories: [String] = []
+        var incomplete: [String] = []
+        var stopped = false
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < maxIncompleteNotes, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        for (order, category) in categories.enumerated() {
+            if stopped { break }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                break
+            }
+            switch UninstallPath.openDirectory(root: rootPath, components: category.components) {
+            case .missing:
+                continue
+            case .notRealDirectory(let relative):
+                appendNote("跳过符号链接或非目录：\(relative)")
+                continue
+            case .unreadable(let relative):
+                appendNote("无法读取目录：\(relative)")
+                continue
+            case .opened(let fd):
+                guard let stream = fdopendir(fd) else {
+                    close(fd)
+                    appendNote("无法读取目录：\(category.relativePath)")
+                    continue
+                }
+                checkedCategories.append(category.label)
+                let streamFD = Darwin.dirfd(stream)
+                defer { closedir(stream) }
+
+                while true {
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                        stopped = true
+                        break
+                    }
+                    errno = 0
+                    guard let entry = readdir(stream) else {
+                        if errno != 0 { appendNote("读取目录失败：\(category.relativePath)") }
+                        break
+                    }
+                    let name = UninstallPath.entryName(entry)
+                    if name == "." || name == ".." { continue }
+                    if remaining <= 0 {
+                        appendNote("达到条目上限（\(limit)），已停止检查")
+                        stopped = true
+                        break
+                    }
+                    remaining -= 1
+
+                    let relativePath = category.relativePath + "/" + name
+                    let confidence: Confidence
+                    if let validBundle, name == validBundle + category.suffix {
+                        confidence = .bundleIDExact
+                    } else if category.allowsNameMatch, let validName, name == validName + category.suffix {
+                        confidence = .nameOnly
+                    } else {
+                        continue
+                    }
+
+                    var status = stat()
+                    let statResult = name.withCString { fstatat(streamFD, $0, &status, AT_SYMLINK_NOFOLLOW) }
+                    guard statResult == 0 else {
+                        appendNote("无法读取条目元数据：\(relativePath)")
+                        continue
+                    }
+                    let type = status.st_mode & S_IFMT
+                    if type == S_IFLNK {
+                        appendNote("跳过符号链接：\(relativePath)")
+                        continue
+                    }
+                    guard type == S_IFDIR || type == S_IFREG else {
+                        appendNote("跳过非常规文件：\(relativePath)")
+                        continue
+                    }
+                    guard findings.count < maxFindings else {
+                        appendNote("候选数量超过上限（\(maxFindings)），部分候选未列出")
+                        stopped = true
+                        break
+                    }
+                    findings.append((
+                        order: order,
+                        finding: Finding(
+                            id: relativePath,
+                            category: category.label,
+                            path: relativePath,
+                            confidence: confidence,
+                            isDirectory: type == S_IFDIR
+                        )
+                    ))
+                }
+            }
+        }
+
+        let sorted = findings.sorted { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            return lhs.finding.path < rhs.finding.path
+        }.map(\.finding)
+
+        return Report(
+            appName: displayName,
+            bundleID: validBundle,
+            findings: sorted,
+            checkedCategories: checkedCategories,
+            incomplete: incomplete
+        )
+    }
+}
+
+// MARK: - F022 多副本与共享容器保护
+
+/// F022 · 多副本与共享容器只读保护审查。
+///
+/// - 多副本：仅把**有效 Bundle ID 相同**且标准化后安装路径不同的清单条目归为多副本；
+///   缺失 / `unknown` / 类型异常 Bundle ID 不作推断，名称相同不视为副本；
+/// - 同 App 多份副本的结论固定为「只处理选中项，其他副本保留」，本版不执行任何移除；
+/// - 共享容器：只读清点 `Library/Group Containers` 直属真实目录，按 Bundle ID 子串
+///   标出「可能关联」的容器名称；不证明归属、不声称无其他 App 使用；
+///   所有群组容器固定保留，不删除、不移除、不跟随符号链接；
+/// - 受条目上限与整体时间预算约束。
+public enum AppCopyProtectionAudit {
+    public struct Copy: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let path: String
+
+        public init(id: String, name: String, path: String) {
+            self.id = id
+            self.name = name
+            self.path = path
+        }
+    }
+
+    public struct DuplicateGroup: Identifiable, Equatable, Sendable {
+        /// 有效 Bundle ID，稳定唯一。
+        public let id: String
+        public let bundleID: String
+        public let copies: [Copy]
+
+        public init(id: String, bundleID: String, copies: [Copy]) {
+            self.id = id
+            self.bundleID = bundleID
+            self.copies = copies
+        }
+    }
+
+    public struct SharedContainers: Equatable, Sendable {
+        public let scanned: Bool
+        public let total: Int
+        /// 名称包含任一已检查应用 Bundle ID 的群组容器名；仅表示可能关联。
+        public let possibleMatches: [String]
+
+        public init(scanned: Bool, total: Int, possibleMatches: [String]) {
+            self.scanned = scanned
+            self.total = total
+            self.possibleMatches = possibleMatches
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let duplicates: [DuplicateGroup]
+        public let sharedContainers: SharedContainers
+        public let checkedApps: Int
+        public let incomplete: [String]
+
+        public init(
+            duplicates: [DuplicateGroup],
+            sharedContainers: SharedContainers,
+            checkedApps: Int,
+            incomplete: [String]
+        ) {
+            self.duplicates = duplicates
+            self.sharedContainers = sharedContainers
+            self.checkedApps = checkedApps
+            self.incomplete = incomplete
+        }
+    }
+
+    /// 固定保护说明：多副本与其他副本、群组容器始终保留。
+    public static let retentionNote = "同 App 多份副本只处理选中项，其他副本保留；群组容器无法证明没有其他 App 在用，全部保留。本检查不删除、不移动、不移除任何内容。"
+
+    /// 生产入口：只读检查当前用户 home 下的群组容器。
+    public static func local(apps: [InstalledApp], deadlineSeconds: Double = 3) -> Report {
+        scan(
+            root: FileManager.default.homeDirectoryForCurrentUser,
+            apps: apps,
+            deadlineSeconds: deadlineSeconds
+        )
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
+    static func scan(
+        root: URL,
+        apps: [InstalledApp],
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 2000
+    ) -> Report {
+        let subjects = apps.map(UninstallAuditSubject.init)
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let rootPath = root.standardizedFileURL.path
+
+        var groups: [String: [Copy]] = [:]
+        var seen: [String: Set<String>] = [:]
+        for subject in subjects {
+            guard let bundleID = subject.bundleID else { continue }
+            let standardized = URL(fileURLWithPath: subject.path).standardizedFileURL.path
+            var paths = seen[bundleID] ?? []
+            guard !paths.contains(standardized) else { continue }
+            paths.insert(standardized)
+            seen[bundleID] = paths
+            groups[bundleID, default: []].append(Copy(
+                id: standardized,
+                name: subject.name,
+                path: standardized
+            ))
+        }
+
+        let duplicates: [DuplicateGroup] = groups.compactMap { bundleID, copies in
+            guard copies.count > 1 else { return nil }
+            let sorted = copies.sorted { lhs, rhs in
+                if lhs.path != rhs.path { return lhs.path < rhs.path }
+                return lhs.name < rhs.name
+            }
+            return DuplicateGroup(id: bundleID, bundleID: bundleID, copies: sorted)
+        }.sorted { $0.bundleID < $1.bundleID }
+
+        var incomplete: [String] = []
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        let validBundleIDs = Set(groups.keys)
+        var shared = SharedContainers(scanned: false, total: 0, possibleMatches: [])
+
+        let components = ["Library", "Group Containers"]
+        let relativeRoot = components.joined(separator: "/")
+        switch UninstallPath.openDirectory(root: rootPath, components: components) {
+        case .missing:
+            break
+        case .notRealDirectory:
+            appendNote("群组容器目录是符号链接或非目录，未检查：\(relativeRoot)")
+        case .unreadable:
+            appendNote("群组容器目录无法读取：\(relativeRoot)")
+        case .opened(let fd):
+            guard let stream = fdopendir(fd) else {
+                close(fd)
+                appendNote("群组容器目录无法读取：\(relativeRoot)")
+                break
+            }
+            let streamFD = Darwin.dirfd(stream)
+            defer { closedir(stream) }
+            var total = 0
+            var matches: Set<String> = []
+            var remaining = max(entryLimit, 0)
+
+            while true {
+                if ProcessInfo.processInfo.systemUptime >= deadline {
+                    appendNote("群组容器检查超过时间预算（\(Int(budget)) 秒），结果不完整")
+                    break
+                }
+                errno = 0
+                guard let entry = readdir(stream) else {
+                    if errno != 0 { appendNote("读取群组容器目录失败") }
+                    break
+                }
+                let name = UninstallPath.entryName(entry)
+                if name == "." || name == ".." { continue }
+                if remaining <= 0 {
+                    appendNote("群组容器达到条目上限（\(max(entryLimit, 0))），结果不完整")
+                    break
+                }
+                remaining -= 1
+
+                var status = stat()
+                let statResult = name.withCString { fstatat(streamFD, $0, &status, AT_SYMLINK_NOFOLLOW) }
+                guard statResult == 0 else { continue }
+                let type = status.st_mode & S_IFMT
+                if type == S_IFLNK { continue }
+                guard type == S_IFDIR else { continue }
+                total += 1
+                guard !validBundleIDs.isEmpty else { continue }
+                if validBundleIDs.contains(where: { name == "group." + $0 || name.contains($0) }) {
+                    matches.insert(name)
+                }
+            }
+            shared = SharedContainers(
+                scanned: true,
+                total: total,
+                possibleMatches: matches.sorted()
+            )
+        }
+
+        return Report(
+            duplicates: duplicates,
+            sharedContainers: shared,
+            checkedApps: apps.count,
+            incomplete: incomplete
+        )
+    }
+}
+
+// MARK: - F024 来源感知的卸载审查
+
+/// F024 · 应用来源证据只读审查。
+///
+/// - 只结合 CLI 清单的 `source` / `uninstall_name` 与包内 `_MASReceipt/receipt`
+///   **是否为常规文件**做分类，不读取收据内容、不校验签名、不执行卸载；
+/// - 固定包内路径逐级 `openat(..., O_NOFOLLOW)`，符号链接不跟随；
+/// - Info.plist 只读取有界上限内的大小并解析 Bundle ID 与版本；
+/// - 分类结果：包内收据 → App Store；Homebrew 来源 → Homebrew cask（附 cask token）；
+///   两者同时出现 → 来源证据冲突；其余 → 其他或未核验；包不可读取 → 无法核验；
+/// - 未检测厂商官方卸载器、企业管控项或依赖关系，界面固定说明该边界。
+public enum AppInstallSourceAudit {
+    public enum Source: Equatable, Sendable {
+        case appStore
+        case homebrewCask(token: String?)
+        case unverified
+        case conflict
+        case unreadable
+
+        public var label: String {
+            switch self {
+            case .appStore: return "App Store（包内收据）"
+            case .homebrewCask(let token):
+                if let token, !token.isEmpty { return "Homebrew cask（\(token)）" }
+                return "Homebrew cask"
+            case .unverified: return "其他或未核验"
+            case .conflict: return "来源证据冲突"
+            case .unreadable: return "无法核验应用包"
+            }
+        }
+    }
+
+    public struct Entry: Identifiable, Equatable, Sendable {
+        /// 标准化安装路径，稳定唯一。
+        public let id: String
+        public let name: String
+        public let path: String
+        public let bundleID: String?
+        public let version: String?
+        public let source: Source
+        /// 固定线索文案，不包含收据内容、文件内容或任意命令输出。
+        public let evidence: [String]
+
+        public init(
+            id: String,
+            name: String,
+            path: String,
+            bundleID: String?,
+            version: String?,
+            source: Source,
+            evidence: [String]
+        ) {
+            self.id = id
+            self.name = name
+            self.path = path
+            self.bundleID = bundleID
+            self.version = version
+            self.source = source
+            self.evidence = evidence
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let entries: [Entry]
+        public let incomplete: [String]
+
+        public init(entries: [Entry], incomplete: [String]) {
+            self.entries = entries
+            self.incomplete = incomplete
+        }
+
+        public var checked: Int { entries.count }
+    }
+
+    public static let limitations: [String] = [
+        "仅依据清单来源与包内收据存在性分类；收据存在不证明唯一安装渠道或可升级。",
+        "未检测厂商官方卸载器、企业管控项与依赖关系；本版不执行卸载、不修改应用包。"
+    ]
+
+    private static let maxPlistBytes = 256 * 1024
+
+    /// 生产入口：只读检查当前给出的应用清单。
+    public static func local(apps: [InstalledApp], deadlineSeconds: Double = 5) -> Report {
+        scan(apps: apps, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：不访问清单以外路径，也不执行任何外部命令。
+    static func scan(
+        apps: [InstalledApp],
+        deadlineSeconds: Double = 5,
+        entryLimit: Int = 200
+    ) -> Report {
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let limit = max(entryLimit, 0)
+        var entries: [Entry] = []
+        var incomplete: [String] = []
+        var seen: Set<String> = []
+
+        for (index, app) in apps.enumerated() {
+            if entries.count >= limit || ProcessInfo.processInfo.systemUptime >= deadline {
+                let remaining = apps.count - index
+                incomplete.append("超过检查上限或时间预算，剩余 \(remaining) 项未检查")
+                break
+            }
+            let subject = UninstallAuditSubject(app)
+            let standardized = URL(fileURLWithPath: subject.path).standardizedFileURL.path
+            guard seen.insert(standardized).inserted else { continue }
+
+            let homebrew = subject.source?.lowercased() == "homebrew"
+            let appSource = subject.source?.lowercased() == "app"
+            let caskToken = homebrew ? UninstallAuditSubject.validEntryBaseName(subject.uninstallName) : nil
+
+            var sourceClues: [String] = []
+            if homebrew {
+                sourceClues.append("CLI 清单来源为 Homebrew")
+                if let caskToken { sourceClues.append("cask token：\(caskToken)") }
+            } else if appSource {
+                sourceClues.append("CLI 清单来源为 App")
+            } else if subject.sourceInvalid {
+                sourceClues.append("CLI 清单来源字段类型异常")
+            } else if subject.source == nil {
+                sourceClues.append("CLI 清单来源未知")
+            } else {
+                sourceClues.append("CLI 清单来源为其他值")
+            }
+
+            switch readBundleMetadata(at: standardized, includeReceipt: true) {
+            case .failure(let failure):
+                let reason: String
+                switch failure {
+                case .missing: reason = "应用包路径不存在"
+                case .notRealDirectory: reason = "应用包路径是符号链接或非目录，未跟随"
+                case .unreadable(let text): reason = text
+                }
+                entries.append(Entry(
+                    id: standardized,
+                    name: subject.name,
+                    path: standardized,
+                    bundleID: subject.bundleID,
+                    version: nil,
+                    source: .unreadable,
+                    evidence: [reason] + sourceClues
+                ))
+            case .success(let metadata):
+                let receipt = metadata.receipt ?? .unverifiable
+                let receiptClue: String
+                switch receipt {
+                case .present:
+                    receiptClue = "包内存在 MAS 收据文件（仅检查存在性，不读内容）"
+                case .absent:
+                    receiptClue = "包内未发现 MAS 收据"
+                case .unverifiable:
+                    receiptClue = "收据路径不可核验（未跟随链接或权限限制）"
+                }
+                let classification: Source
+                switch (receipt, homebrew) {
+                case (.present, true):
+                    classification = .conflict
+                case (.present, false):
+                    classification = .appStore
+                case (.absent, true), (.unverifiable, true):
+                    classification = .homebrewCask(token: caskToken)
+                case (.absent, false), (.unverifiable, false):
+                    classification = .unverified
+                }
+                entries.append(Entry(
+                    id: standardized,
+                    name: subject.name,
+                    path: standardized,
+                    bundleID: metadata.bundleID ?? subject.bundleID,
+                    version: metadata.version,
+                    source: classification,
+                    evidence: sourceClues + [receiptClue]
+                ))
+            }
+        }
+
+        return Report(entries: entries, incomplete: incomplete)
+    }
+}
+
+// MARK: - F025 运行中或已变更审查
+
+/// F025 · 应用包变更与运行占用只读审查。
+///
+/// - 快照只包含应用包目录身份（dev/ino）与 Info.plist 的 Bundle ID / 版本；
+///   不校验签名、不读取收据内容、不计算大小、不执行卸载或退出进程；
+/// - 应用包与 `Contents/Info.plist` 逐级 `O_NOFOLLOW`，符号链接或普通文件不当作应用包；
+/// - 首次核对记录当前快照作为基准，再次核对时比较 Bundle ID、版本与目录身份；
+///   任一缺失、不可读或已替换都保守标记，不当作未变更；
+/// - 运行占用复用 `CandidateEvidenceProbe.openHandles` 的只读 lsof 探测，
+///   只报告「检测到占用 / 未观察到 / 无法核验」，不识别进程名、不退出进程；
+/// - 取消与预算耗尽映射为可读未知原因，不抛错、不阻塞。
+public enum AppChangeRunningAudit {
+    public struct BundleSnapshot: Equatable, Sendable {
+        public let path: String
+        public let bundleID: String
+        public let version: String
+        public let device: UInt64
+        public let inode: UInt64
+
+        public init(path: String, bundleID: String, version: String, device: UInt64, inode: UInt64) {
+            self.path = path
+            self.bundleID = bundleID
+            self.version = version
+            self.device = device
+            self.inode = inode
+        }
+    }
+
+    public enum SnapshotFailure: Equatable, Error, Sendable {
+        case missing
+        case notRealDirectory
+        case unreadable(String)
+    }
+
+    public enum ChangeState: Equatable, Sendable {
+        case baselineRecorded
+        case unchanged
+        case changed(String)
+        case missing
+        case unverifiable(String)
+
+        public var label: String {
+            switch self {
+            case .baselineRecorded: "已记录基准（尚未比较）"
+            case .unchanged: "与基准一致"
+            case .changed(let reason): "已变更：\(reason)"
+            case .missing: "应用包已不存在"
+            case .unverifiable(let reason): "无法核验：\(reason)"
+            }
+        }
+    }
+
+    public enum RunningState: Equatable, Sendable {
+        case inUse(String?)
+        case notObserved
+        case unknown(String)
+
+        public var label: String {
+            switch self {
+            case .inUse(let text): text ?? "检测到占用"
+            case .notObserved: "未观察到占用"
+            case .unknown(let reason): "无法核验：\(reason)"
+            }
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let appName: String
+        public let path: String
+        public let baseline: BundleSnapshot?
+        public let current: BundleSnapshot?
+        public let change: ChangeState
+        public let running: RunningState
+        public let baselineRecordedNow: Bool
+        public let checkedAt: Date
+
+        public init(
+            appName: String,
+            path: String,
+            baseline: BundleSnapshot?,
+            current: BundleSnapshot?,
+            change: ChangeState,
+            running: RunningState,
+            baselineRecordedNow: Bool,
+            checkedAt: Date
+        ) {
+            self.appName = appName
+            self.path = path
+            self.baseline = baseline
+            self.current = current
+            self.change = change
+            self.running = running
+            self.baselineRecordedNow = baselineRecordedNow
+            self.checkedAt = checkedAt
+        }
+
+        /// 建议：执行前重新检查；变更、缺失或无法核验时应重新扫描并跳过本项。
+        public var recheckAdvice: String {
+            switch change {
+            case .baselineRecorded: "已记录本次基准；再次核对时才会比较变更，执行前仍需重新核验。"
+            case .unchanged: "与基准相比未发现应用包变更；执行前仍需重新核验。"
+            case .changed, .missing, .unverifiable: "执行前应重新扫描并跳过本项，不据此直接执行卸载。"
+            }
+        }
+    }
+
+    typealias OpenHandlesProbe = @Sendable (_ url: URL, _ deadline: TimeInterval) async -> CandidateEvidence.OpenHandles
+
+    private static let maxPlistBytes = 256 * 1024
+    private static let probeSliceSeconds: TimeInterval = 1.5
+
+    /// 生产入口：只读核对一个应用包的当前状态与运行占用。
+    public static func localReport(
+        appName: String,
+        path: String,
+        baseline: BundleSnapshot?,
+        deadlineSeconds: Double = 2,
+        now: Date = Date()
+    ) async -> Report {
+        await evaluate(
+            appName: appName,
+            path: path,
+            baseline: baseline,
+            deadlineSeconds: deadlineSeconds,
+            now: now
+        ) { url, deadline in
+            do {
+                return try await CandidateEvidenceProbe.openHandles(at: url, deadline: deadline)
+            } catch is CancellationError {
+                return .unknown(.timeout)
+            } catch {
+                return .unknown(.unavailable)
+            }
+        }
+    }
+
+    /// 测试注入入口：不调用真实 lsof、不访问真实 HOME。
+    static func evaluate(
+        appName: String,
+        path: String,
+        baseline: BundleSnapshot?,
+        deadlineSeconds: Double = 2,
+        now: Date = Date(),
+        probe: @escaping OpenHandlesProbe
+    ) async -> Report {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        if Task.isCancelled {
+            return Report(
+                appName: appName,
+                path: standardized,
+                baseline: baseline,
+                current: nil,
+                change: .unverifiable("检查已取消"),
+                running: .unknown("检查已取消"),
+                baselineRecordedNow: false,
+                checkedAt: now
+            )
+        }
+
+        let overallDeadline = ProcessInfo.processInfo.systemUptime + max(deadlineSeconds, 0)
+        let currentResult = readSnapshot(at: standardized)
+
+        let effectiveBaseline: BundleSnapshot?
+        let change: ChangeState
+        let recordedNow: Bool
+        if let baseline {
+            effectiveBaseline = baseline
+            change = compare(baseline: baseline, current: currentResult)
+            recordedNow = false
+        } else {
+            switch currentResult {
+            case .success(let snapshot):
+                effectiveBaseline = snapshot
+                change = .baselineRecorded
+                recordedNow = true
+            case .failure(.missing):
+                effectiveBaseline = nil
+                change = .missing
+                recordedNow = false
+            case .failure(.notRealDirectory):
+                effectiveBaseline = nil
+                change = .unverifiable("应用包路径不是真实目录")
+                recordedNow = false
+            case .failure(.unreadable(let reason)):
+                effectiveBaseline = nil
+                change = .unverifiable(reason)
+                recordedNow = false
+            }
+        }
+
+        let currentSnapshot: BundleSnapshot?
+        if case .success(let snapshot) = currentResult { currentSnapshot = snapshot } else { currentSnapshot = nil }
+
+        let running: RunningState
+        if Task.isCancelled {
+            running = .unknown("检查已取消")
+        } else if currentSnapshot == nil {
+            running = .unknown("应用包路径不可用，未检查运行状态")
+        } else {
+            let remaining = overallDeadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else {
+                running = .unknown("检查时间预算已耗尽")
+                return Report(
+                    appName: appName,
+                    path: standardized,
+                    baseline: effectiveBaseline,
+                    current: currentSnapshot,
+                    change: change,
+                    running: running,
+                    baselineRecordedNow: recordedNow,
+                    checkedAt: now
+                )
+            }
+            let probeDeadline = ProcessInfo.processInfo.systemUptime + min(probeSliceSeconds, remaining)
+            let outcome = await probe(URL(fileURLWithPath: standardized), probeDeadline)
+            if Task.isCancelled {
+                running = .unknown("检查已取消")
+            } else {
+                switch outcome {
+                case .found:
+                    running = .inUse("本次在当前用户可见进程中检测到打开项")
+                case .notObserved:
+                    running = .notObserved
+                case .unknown(.timeout):
+                    running = .unknown("检查超时")
+                case .unknown:
+                    running = .unknown("工具、权限或返回结果不可用")
+                }
+            }
+        }
+
+        return Report(
+            appName: appName,
+            path: standardized,
+            baseline: effectiveBaseline,
+            current: currentSnapshot,
+            change: change,
+            running: running,
+            baselineRecordedNow: recordedNow,
+            checkedAt: now
+        )
+    }
+
+    /// 只读读取单个应用包快照；不跟随应用包、Contents 或 Info.plist 的符号链接。
+    static func readSnapshot(at path: String) -> Result<BundleSnapshot, SnapshotFailure> {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        switch readBundleMetadata(at: standardized, includeReceipt: false) {
+        case .failure(let failure):
+            switch failure {
+            case .missing: return .failure(.missing)
+            case .notRealDirectory: return .failure(.notRealDirectory)
+            case .unreadable(let reason): return .failure(.unreadable(reason))
+            }
+        case .success(let metadata):
+            guard let bundleID = metadata.bundleID, let version = metadata.version else {
+                return .failure(.unreadable("缺少 Bundle ID 或版本信息"))
+            }
+            return .success(BundleSnapshot(
+                path: standardized,
+                bundleID: bundleID,
+                version: version,
+                device: metadata.device,
+                inode: metadata.inode
+            ))
+        }
+    }
+
+    static func compare(
+        baseline: BundleSnapshot,
+        current: Result<BundleSnapshot, SnapshotFailure>
+    ) -> ChangeState {
+        switch current {
+        case .failure(.missing):
+            return .missing
+        case .failure(.notRealDirectory):
+            return .changed("应用包路径已不是真实目录")
+        case .failure(.unreadable(let reason)):
+            return .unverifiable(reason)
+        case .success(let snapshot):
+            guard snapshot.path == baseline.path else {
+                return .unverifiable("基准路径不一致")
+            }
+            if snapshot.bundleID != baseline.bundleID {
+                return .changed("Bundle ID 已变化")
+            }
+            if snapshot.version != baseline.version {
+                return .changed("版本已变化：\(baseline.version) → \(snapshot.version)")
+            }
+            if snapshot.device != baseline.device || snapshot.inode != baseline.inode {
+                return .changed("应用包目录已被替换")
+            }
+            return .unchanged
+        }
+    }
+}
+
+// MARK: - 共享只读文件辅助
+
+private enum UninstallPath {
+    enum DirectoryOpen {
+        case missing
+        case notRealDirectory(String)
+        case unreadable(String)
+        case opened(Int32)
+    }
+
+    /// 从 root 起逐级 `O_NOFOLLOW` 打开真实目录；任一级是符号链接或非目录都拒绝。
+    /// 返回的 fd 由调用方关闭（`.opened` 分支）。
+    static func openDirectory(root: String, components: [String]) -> DirectoryOpen {
+        guard root.hasPrefix("/"), !root.utf8.contains(0) else { return .unreadable("根目录") }
+        let rootFD = root.withCString {
+            Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard rootFD >= 0 else {
+            let code = errno
+            switch code {
+            case ENOENT: return .missing
+            case ELOOP, ENOTDIR: return .notRealDirectory("根目录")
+            default: return .unreadable("根目录")
+            }
+        }
+        var current = rootFD
+        var relative = ""
+        for component in components {
+            relative += (relative.isEmpty ? "" : "/") + component
+            var info = stat()
+            let status = component.withCString { fstatat(current, $0, &info, AT_SYMLINK_NOFOLLOW) }
+            if status != 0 {
+                let code = errno
+                close(current)
+                if code == ENOENT { return .missing }
+                if code == ENOTDIR { return .notRealDirectory(relative) }
+                return .unreadable(relative)
+            }
+            let type = info.st_mode & S_IFMT
+            guard type == S_IFDIR else {
+                close(current)
+                return .notRealDirectory(relative)
+            }
+            let next = component.withCString {
+                openat(current, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            }
+            close(current)
+            guard next >= 0 else {
+                let code = errno
+                if code == ENOENT { return .missing }
+                if code == ELOOP || code == ENOTDIR { return .notRealDirectory(relative) }
+                return .unreadable(relative)
+            }
+            current = next
+        }
+        return .opened(current)
+    }
+
+    static func entryName(_ entry: UnsafeMutablePointer<dirent>) -> String {
+        withUnsafePointer(to: &entry.pointee.d_name) {
+            $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<dirent>.size) {
+                String(cString: $0)
+            }
+        }
+    }
+}
+
+private enum ReceiptKind {
+    case present, absent, unverifiable
+}
+
+private struct BundleMetadata {
+    let bundleID: String?
+    let version: String?
+    let receipt: ReceiptKind?
+    let device: UInt64
+    let inode: UInt64
+}
+
+private enum BundleReadFailure: Error {
+    case missing
+    case notRealDirectory
+    case unreadable(String)
+}
+
+/// 只读打开 `.app` 包读取元数据。全程不跟随符号链接，不读收据内容，不校验签名。
+private func readBundleMetadata(
+    at path: String,
+    includeReceipt: Bool
+) -> Result<BundleMetadata, BundleReadFailure> {
+    guard path.hasPrefix("/"), !path.utf8.contains(0) else {
+        return .failure(.unreadable("应用包路径无效"))
+    }
+    // macOS 上 O_NOFOLLOW|O_DIRECTORY 对符号链接会返回 ENOTDIR，先 lstat 区分
+    // 「不存在」与「符号链接/普通文件」，避免把链接误报成缺失。
+    var pathInfo = stat()
+    if lstat(path, &pathInfo) != 0 {
+        let code = errno
+        if code == ENOENT || code == ENOTDIR { return .failure(.missing) }
+        if code == EACCES || code == EPERM { return .failure(.unreadable("应用包目录没有读取权限")) }
+        return .failure(.unreadable("应用包目录无法读取"))
+    }
+    guard pathInfo.st_mode & S_IFMT == S_IFDIR else {
+        return .failure(.notRealDirectory)
+    }
+
+    let rootFD = path.withCString {
+        Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+    guard rootFD >= 0 else {
+        let code = errno
+        switch code {
+        case ENOENT: return .failure(.missing)
+        case ELOOP, ENOTDIR: return .failure(.notRealDirectory)
+        case EACCES, EPERM: return .failure(.unreadable("应用包目录没有读取权限"))
+        default: return .failure(.unreadable("应用包目录无法读取"))
+        }
+    }
+    defer { close(rootFD) }
+
+    var rootInfo = stat()
+    guard fstat(rootFD, &rootInfo) == 0,
+          rootInfo.st_mode & S_IFMT == S_IFDIR,
+          rootInfo.st_dev == pathInfo.st_dev,
+          rootInfo.st_ino == pathInfo.st_ino else {
+        return .failure(.notRealDirectory)
+    }
+
+    let contentsFD = "Contents".withCString {
+        openat(rootFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+    guard contentsFD >= 0 else {
+        let code = errno
+        switch code {
+        case ENOENT: return .failure(.unreadable("应用包缺少 Contents 目录"))
+        case ELOOP, ENOTDIR: return .failure(.unreadable("Contents 不是真实目录"))
+        default: return .failure(.unreadable("Contents 目录无法读取"))
+        }
+    }
+    defer { close(contentsFD) }
+
+    let plistFD = "Info.plist".withCString {
+        openat(contentsFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+    guard plistFD >= 0 else {
+        let code = errno
+        if code == ELOOP { return .failure(.unreadable("Info.plist 是符号链接，未跟随")) }
+        return .failure(.unreadable("无法读取应用包 Info.plist"))
+    }
+    let plistData: Data
+    do {
+        var plistInfo = stat()
+        guard fstat(plistFD, &plistInfo) == 0, plistInfo.st_mode & S_IFMT == S_IFREG else {
+            close(plistFD)
+            return .failure(.unreadable("Info.plist 不是常规文件"))
+        }
+        guard plistInfo.st_size <= Int64(256 * 1024) else {
+            close(plistFD)
+            return .failure(.unreadable("Info.plist 超出读取上限"))
+        }
+        plistData = try readBoundedRegularFile(fd: plistFD, cap: 256 * 1024)
+        close(plistFD)
+    } catch {
+        close(plistFD)
+        return .failure(.unreadable("无法读取应用包 Info.plist"))
+    }
+
+    guard let parsed = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
+          let info = parsed as? [String: Any] else {
+        return .failure(.unreadable("应用包 Info.plist 无法解析"))
+    }
+    let bundleID = (info["CFBundleIdentifier"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let version = (info["CFBundleShortVersionString"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    var receipt: ReceiptKind?
+    if includeReceipt {
+        receipt = inspectReceipt(contentsFD: contentsFD)
+    }
+
+    return .success(BundleMetadata(
+        bundleID: bundleID?.isEmpty == true ? nil : bundleID,
+        version: version?.isEmpty == true ? nil : version,
+        receipt: receipt,
+        device: UInt64(rootInfo.st_dev),
+        inode: UInt64(rootInfo.st_ino)
+    ))
+}
+
+private func inspectReceipt(contentsFD: Int32) -> ReceiptKind {
+    let directory = "_MASReceipt".withCString {
+        openat(contentsFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+    guard directory >= 0 else {
+        let code = errno
+        if code == ENOENT { return .absent }
+        return .unverifiable
+    }
+    defer { close(directory) }
+    var info = stat()
+    let status = "receipt".withCString { fstatat(directory, $0, &info, AT_SYMLINK_NOFOLLOW) }
+    if status == 0 {
+        return (info.st_mode & S_IFMT) == S_IFREG ? .present : .unverifiable
+    }
+    return errno == ENOENT ? .absent : .unverifiable
+}
+
+private enum BoundedFileReadError: Error {
+    case tooLarge
+    case readFailure
+}
+
+private func readBoundedRegularFile(fd: Int32, cap: Int) throws -> Data {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+    while true {
+        let count = Darwin.read(fd, &buffer, buffer.count)
+        if count < 0 {
+            if errno == EINTR { continue }
+            throw BoundedFileReadError.readFailure
+        }
+        if count == 0 { break }
+        data.append(contentsOf: buffer[0..<count])
+        guard data.count <= cap else { throw BoundedFileReadError.tooLarge }
+    }
+    return data
+}
