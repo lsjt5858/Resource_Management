@@ -196,6 +196,12 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "desktop-visibility": tuple("DesktopPresentationTests.DesktopVisibilityControllerTests/" + name + "()" for name in [
+        "desktopVisibilityHidesAndRestoresOriginalWidgetSetting",
+        "desktopVisibilityRestoresAcrossControllerRestartUsingSavedBackup",
+        "desktopVisibilityRollsBackWhenFinderRestartOrWriteFails",
+        "desktopVisibilityPreviewRendersOffscreenWithoutCommandExecution",
+    ]),
     "clean-screen": tuple("DesktopPresentationTests.CleanScreenControllerTests/" + name + "()" for name in [
         "cleanScreenStartsTimedShowsOverlayAndExitsByTimer",
         "cleanScreenExitsManuallyByOverlayCallbackOrDirectCall",
