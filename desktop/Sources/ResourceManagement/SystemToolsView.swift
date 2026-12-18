@@ -12,6 +12,8 @@ struct SystemToolsView: View {
                     Text("系统工具").font(.largeTitle.weight(.semibold))
                     MountedVolumesF061View(preview: preview)
                     Divider()
+                    KeepAwakeToolView(preview: preview)
+                    Divider()
                     Text("以下系统工具尚未接入。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -41,7 +43,7 @@ struct SystemToolsView: View {
         [
             ChecklistRow(title: "维护任务与结果报告", description: "逐项说明可执行的维护动作与读取结果，暂不运行。"),
             ChecklistRow(title: "风扇与充电助手", description: "风扇转速、充电上限等硬件调节，安装需管理员确认，本版不申请。"),
-            ChecklistRow(title: "保持常亮与清洁屏幕", description: "合盖任务、屏幕锁定与快捷键，未接入。"),
+            ChecklistRow(title: "清洁屏幕、合盖与快捷键", description: "保持常亮已接入空闲防睡眠；合盖防睡眠、清洁屏幕与快捷键尚未接入。"),
             ChecklistRow(title: "桌面与显示器工具", description: "隐藏桌面、外屏开关与外屏亮度音量，未接入。")
         ]
     }

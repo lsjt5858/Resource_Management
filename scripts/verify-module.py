@@ -196,6 +196,19 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "keep-awake": tuple("DesktopPresentationTests.KeepAwakeControllerTests/" + name + "()" for name in [
+        "keepAwakeControllerAcquiresAndReleasesPowerAssertionsByTarget",
+        "keepAwakeControllerPausesAndResumesAssertionsOnBatteryAndThermal",
+        "keepAwakeControllerReportsAssertionFailuresWithoutLeavingActiveState",
+        "keepAwakePreviewRendersOffscreenWithoutCreatingRealAssertions",
+    ]),
+    "desktop-hardware-models": tuple("ResourceCoreTests." + name + "()" for name in [
+        "desktopVisibilityHideRestoresOriginalWidgetSetting",
+        "displayPowerPlanKeepsOneDisplayOnAndRejectsUnknown",
+        "fanControlStateAppliesModesRestoresOnCoolDownAndRejectsUnavailable",
+        "batteryChargeLimitLimitsEnablesTempFullAndRestoresDefault",
+        "batteryChargeLimitRejectsUnavailableAndTempFullWithoutLimit",
+    ]),
     "system-tools-models": tuple("ResourceCoreTests." + name + "()" for name in [
         "keepAwakeStartsTimedContinuousAndExpires",
         "keepAwakePausesLowBatteryLidOverheatAndResumes",
