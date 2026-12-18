@@ -28,7 +28,10 @@ struct SettingsAuxiliaryView: View {
                     } else if active == .preferencesGeneral {
                         PermissionStatusF074View(preview: preview)
                     } else if active == .preferencesTools {
-                        GlobalShortcutSettingsView(preview: preview)
+                        VStack(alignment: .leading, spacing: 16) {
+                            GlobalShortcutSettingsView(preview: preview)
+                            FinderCutMoveSettingsView(preview: preview)
+                        }
                     }
                     ForEach(sections, id: \.heading) { section in
                         SettingsSectionView(heading: section.heading, rows: section.rows, navigate: navigate,
@@ -352,7 +355,6 @@ extension SettingsAuxiliaryView {
             SettingsRow(title: "清洁屏幕辅助功能权限", description: "清洁屏幕时拦截亮度、音量等按键，退出后恢复", control: .unconfiguredAction)
         ]),
         SettingsSection(heading: "桌面与访达", rows: [
-            SettingsRow(title: "访达剪切", description: "让你的 Mac 支持使用 ⌘X 直接剪切，再按 ⌘V 来移动文件", control: .unconfiguredToggle),
             SettingsRow(title: "外屏亮度与音量", description: "亮度随指针切换外屏，音量随当前外屏音频输出", control: .unconfiguredToggle)
         ]),
         SettingsSection(heading: "电池", rows: [

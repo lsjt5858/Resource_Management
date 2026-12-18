@@ -196,6 +196,17 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "update-handoff": tuple("DesktopPresentationTests.UpdateHandoffTests/" + name + "()" for name in [
+        "updateHandoffOpensAppStoreUpdatesPageAndReportsFailure",
+        "appStoreUpdatePreviewRendersOffscreenWithoutOpeningStore",
+        "appStoreUpdatePreviewSampleStillHasUpdateAvailable",
+    ]),
+    "finder-cut-move": tuple("DesktopPresentationTests.FinderCutMoveTests/" + name + "()" for name in [
+        "finderCutEnableRequiresAccessibilityAndPersistsToggle",
+        "finderCutCaptureAndPasteMoveAndKeepCutOnFailure",
+        "finderCutRealMoveBackendMovesWithoutOverwritingInTempDirectory",
+        "finderCutSettingPreviewRendersOffscreenWithoutInstallingTap",
+    ]),
     "privacy-alerts": tuple("DesktopPresentationTests.PrivacyAlertControllerTests/" + name + "()" for name in [
         "privacyMicrophoneAlertDeduplicatesAndRespectsMuteRestore",
         "privacyCameraAlertFiresOnUsageEdgesOnlyWhenKnown",

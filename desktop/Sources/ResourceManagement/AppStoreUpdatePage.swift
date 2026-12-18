@@ -21,6 +21,7 @@ struct AppStoreUpdatePage: View {
     private let onCheckedUpdate: (AppStoreUpdateOutcome, LocalMASApp?) -> Void
     /// 可变检测/忽略状态机；可注入以便离屏验收驱动同一生产状态机。
     @StateObject private var model: AppStoreUpdateCheckModel
+    @StateObject private var handoff: UpdateHandoffController
 
     init(
         preview: Bool,
@@ -30,6 +31,7 @@ struct AppStoreUpdatePage: View {
         transport: AppStoreLookupTransport? = nil,
         model: AppStoreUpdateCheckModel? = nil,
         seedLocal: LocalMASApp? = nil,
+        handoff: UpdateHandoffController? = nil,
         onCheckedUpdate: @escaping (AppStoreUpdateOutcome, LocalMASApp?) -> Void = { _, _ in }
     ) {
         self.onCheckedUpdate = onCheckedUpdate
@@ -38,6 +40,7 @@ struct AppStoreUpdatePage: View {
         self.previewIgnored = previewIgnored
         _model = StateObject(wrappedValue: model ?? AppStoreUpdateCheckModel(
             transport: transport, preferences: preferences, local: seedLocal))
+        _handoff = StateObject(wrappedValue: handoff ?? UpdateHandoffController.shared)
     }
 
     /// 离屏预览样例按场景给出；非预览一律从「未选择」开始。
@@ -190,9 +193,21 @@ struct AppStoreUpdatePage: View {
             } else {
                 Label("发现更高版本", systemImage: "arrow.up.circle")
                     .foregroundStyle(.orange)
-                Text("本页只提示版本差异；不下载、不升级，也不打开商店网页。")
+                Text("本页只提示版本差异；不自动下载或升级；可手动打开 App Store 更新页，或忽略此版本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Button("打开 App Store 更新页") {
+                    _ = handoff.openAppStoreUpdates()
+                }
+                .disabled(preview)
+                .accessibilityIdentifier("appStoreUpdate.openUpdates")
+                if let message = handoff.lastMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("appStoreUpdate.handoffMessage")
+                }
                 Button("忽略此版本", action: model.ignoreCurrent)
                     .disabled(preview)
             }
