@@ -147,8 +147,15 @@ struct AppsDashboardPage: View {
             switch active {
             case .apps: appsBody
             case .updates:
-                AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored,
-                                   onCheckedUpdate: recordUpdate)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored,
+                                           onCheckedUpdate: recordUpdate)
+                        Divider()
+                        CommandLineUpdateView(preview: preview)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             case .startup: StartupInventoryPage(preview: preview, scenario: scenario)
             default: EmptyView()
             }

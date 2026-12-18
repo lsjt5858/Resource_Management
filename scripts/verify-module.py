@@ -196,6 +196,17 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "command-line-updates": tuple("DesktopPresentationTests.CommandLineUpdateTests/" + name + "()" for name in [
+        "commandLineUpdateRefreshQueueAndRetryFailed",
+        "commandLineUpdateBlocksRunningToolAndHandlesRefreshFailure",
+        "homebrewBackendParsesOutdatedJSONAndRunsFixedArguments",
+        "commandLineUpdatePreviewRendersOffscreenWithoutRunningBrew",
+    ]),
+    "broken-login-items": tuple("DesktopPresentationTests.BrokenLoginItemCleanupTests/" + name + "()" for name in [
+        "brokenLoginScanFiltersDomainsVolumesAndDuplicates",
+        "brokenLoginRemoveStopsServiceTrashesPlistAndHandlesFailures",
+        "brokenLoginViewPreviewRendersOffscreenWithoutScanning",
+    ]),
     "quicklook-rebuild": tuple("DesktopPresentationTests.QuickLookCacheRebuildTests/" + name + "()" for name in [
         "quickLookRebuildControllerRunsActionsAndStoresOutcomes",
         "quickLookRebuildProcessBackendTrashesFixedCachesAndRunsFixedCommands",
