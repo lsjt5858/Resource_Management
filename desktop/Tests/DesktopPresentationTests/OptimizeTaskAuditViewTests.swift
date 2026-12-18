@@ -57,6 +57,55 @@ import Testing
         #expect(sharedLists.shownReport == SharedFileListAuditView.sampleReport)
     }
 
+    @Test func optimizeTaskFollowupViewsPreviewShowDeterministicSamplesWithoutReadingHost() {
+        let legacy = LegacyOverridesView(preview: true)
+        let diskImages = MountedDiskImagesView(preview: true)
+        let quickLook = QuickLookCacheView(preview: true)
+
+        #expect(legacy.shownReport == LegacyOverridesView.sampleReport)
+        #expect(diskImages.shownReport == MountedDiskImagesView.sampleReport)
+        #expect(quickLook.shownReport == QuickLookCacheView.sampleReport)
+
+        #expect(LegacyOverridesView.sampleReport.findings.count == 2)
+        #expect(LegacyOverridesView.sampleReport.findings.allSatisfy { !$0.preferencePath.hasPrefix("/") })
+
+        #expect(MountedDiskImagesView.sampleReport.available)
+        #expect(MountedDiskImagesView.sampleReport.images.count == 2)
+        #expect(MountedDiskImagesView.sampleReport.images.contains { $0.isDetachCandidate })
+        #expect(MountedDiskImagesView.sampleReport.images.contains { $0.isSystemManaged })
+
+        #expect(QuickLookCacheView.sampleReport.targets.map(\.role) == ["F150", "F151", "F151"])
+        #expect(QuickLookCacheView.sampleReport.targets.contains { $0.logicalBytes == 0 } == false)
+        #expect(QuickLookCacheView.sampleReport.incomplete.isEmpty == false)
+
+        let (host, _) = mountOffscreen(VStack(spacing: 12) {
+            legacy; diskImages; quickLook
+        })
+        defer { host.contentView = nil }
+        #expect(!host.isVisible && !NSApp.isActive)
+        #expect(legacy.shownReport == LegacyOverridesView.sampleReport)
+        #expect(quickLook.shownReport == QuickLookCacheView.sampleReport)
+    }
+
+    @Test func optimizeTaskFollowupViewsLiveStartEmptyAndDoNotAutoScan() {
+        let legacy = LegacyOverridesView(preview: false)
+        let diskImages = MountedDiskImagesView(preview: false)
+        let quickLook = QuickLookCacheView(preview: false)
+
+        #expect(legacy.shownReport == nil)
+        #expect(diskImages.shownReport == nil)
+        #expect(quickLook.shownReport == nil)
+
+        let (host, _) = mountOffscreen(VStack(spacing: 12) {
+            legacy; diskImages; quickLook
+        })
+        defer { host.contentView = nil }
+        #expect(!host.isVisible && !NSApp.isActive)
+        #expect(legacy.shownReport == nil)
+        #expect(diskImages.shownReport == nil)
+        #expect(quickLook.shownReport == nil)
+    }
+
     @Test func optimizeTaskViewsLiveStartEmptyAndDoNotAutoScan() {
         let quarantine = QuarantineHistoryView(preview: false)
         let spotlight = SpotlightRuleAuditView(preview: false)

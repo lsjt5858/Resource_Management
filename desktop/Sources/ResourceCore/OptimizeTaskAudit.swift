@@ -1,3 +1,4 @@
+import CoreFoundation
 import Darwin
 import Foundation
 
@@ -845,6 +846,651 @@ public enum SharedFileListAudit {
         walk(dirFD: rootFD, relative: relativeRoot, depth: 0)
         let sorted = candidates.sorted { $0.path < $1.path }
         return Report(scanned: scanned, candidates: sorted, incomplete: incomplete)
+    }
+}
+
+// MARK: - F140 旧版休眠与磁盘镜像校验覆写只读检查
+
+/// F140 · App Nap 与磁盘镜像校验旧版覆写只读检查。
+///
+/// 参考上游 `lib/optimize/tasks.sh` 的 `opt_legacy_overrides_audit`：
+/// - 只读解析 `~/Library/Preferences/.GlobalPreferences.plist` 的
+///   `NSAppSleepDisabled`，以及 `~/Library/Preferences/com.apple.frameworks.diskimages.plist`
+///   的 `skip-verify`、`skip-verify-locked`、`skip-verify-remote`；
+/// - 只有显式真值（布尔 true、整数 1、字符串 1/true/yes 大小写不敏感）才算发现，
+///   缺失、假值、空字符串不算覆写；
+/// - 不调用 `defaults delete`，不修改、不删除任何偏好键；符号链接不跟随，
+///   无法解析或不可读的偏好文件记入不完整，不误报为不存在。
+public enum LegacyOverridesAudit {
+    public enum FindingKind: String, Equatable, Sendable {
+        case appNapDisabled
+        case diskImageSkipVerify
+        case diskImageSkipVerifyLocked
+        case diskImageSkipVerifyRemote
+
+        public var label: String {
+            switch self {
+            case .appNapDisabled: return "App Nap 已全局关闭（NSAppSleepDisabled）"
+            case .diskImageSkipVerify: return "磁盘镜像校验被跳过（skip-verify）"
+            case .diskImageSkipVerifyLocked: return "锁定磁盘镜像校验被跳过（skip-verify-locked）"
+            case .diskImageSkipVerifyRemote: return "远程磁盘镜像校验被跳过（skip-verify-remote）"
+            }
+        }
+
+        public var key: String {
+            switch self {
+            case .appNapDisabled: return "NSAppSleepDisabled"
+            case .diskImageSkipVerify: return "skip-verify"
+            case .diskImageSkipVerifyLocked: return "skip-verify-locked"
+            case .diskImageSkipVerifyRemote: return "skip-verify-remote"
+            }
+        }
+    }
+
+    public struct Finding: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let kind: FindingKind
+        public let label: String
+        /// 相对 home 的固定偏好文件路径。
+        public let preferencePath: String
+        public let key: String
+
+        public init(id: String, kind: FindingKind, label: String, preferencePath: String, key: String) {
+            self.id = id
+            self.kind = kind
+            self.label = label
+            self.preferencePath = preferencePath
+            self.key = key
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let findings: [Finding]
+        /// 成功读取并解析的偏好文件（home 相对路径）。
+        public let checkedFiles: [String]
+        public let incomplete: [String]
+
+        public init(findings: [Finding], checkedFiles: [String], incomplete: [String]) {
+            self.findings = findings
+            self.checkedFiles = checkedFiles
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let note = "只读检查旧工具遗留的 App Nap 与磁盘镜像校验偏好；不删除、不修改任何偏好设置。"
+
+    private static let globalPreferencesPath = "Library/Preferences/.GlobalPreferences.plist"
+    private static let diskImagesPreferencesPath = "Library/Preferences/com.apple.frameworks.diskimages.plist"
+    private static let maxPlistBytes = 512 * 1024
+
+    /// 生产入口：只读检查当前用户 home 下的固定偏好文件。
+    public static func local() -> Report {
+        scan(root: FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME 或系统偏好。
+    static func scan(root: URL) -> Report {
+        let rootPath = root.standardizedFileURL.path
+        var findings: [Finding] = []
+        var checkedFiles: [String] = []
+        var incomplete: [String] = []
+
+        func loadDictionary(relative: String) -> [String: Any]? {
+            switch optReadFile(rootPath: rootPath, relative: relative, maxBytes: maxPlistBytes) {
+            case .missing:
+                return nil
+            case .notRealDirectory:
+                incomplete.append("跳过符号链接或非目录：\(relative)")
+                return nil
+            case .unreadable:
+                incomplete.append("无法读取偏好文件：\(relative)")
+                return nil
+            case .tooLarge:
+                incomplete.append("偏好文件超过读取上限：\(relative)")
+                return nil
+            case .data(let data):
+                guard let parsed = try? PropertyListSerialization.propertyList(
+                    from: data, options: [], format: nil
+                ), let dictionary = parsed as? [String: Any] else {
+                    incomplete.append("偏好文件无法解析：\(relative)")
+                    return nil
+                }
+                checkedFiles.append(relative)
+                return dictionary
+            }
+        }
+
+        if let global = loadDictionary(relative: globalPreferencesPath),
+           isTruthy(global[FindingKind.appNapDisabled.key]) {
+            findings.append(Finding(
+                id: FindingKind.appNapDisabled.rawValue,
+                kind: .appNapDisabled,
+                label: FindingKind.appNapDisabled.label,
+                preferencePath: globalPreferencesPath,
+                key: FindingKind.appNapDisabled.key
+            ))
+        }
+
+        if let diskImages = loadDictionary(relative: diskImagesPreferencesPath) {
+            for kind in [FindingKind.diskImageSkipVerify, .diskImageSkipVerifyLocked, .diskImageSkipVerifyRemote] {
+                guard isTruthy(diskImages[kind.key]) else { continue }
+                findings.append(Finding(
+                    id: kind.rawValue,
+                    kind: kind,
+                    label: kind.label,
+                    preferencePath: diskImagesPreferencesPath,
+                    key: kind.key
+                ))
+            }
+        }
+
+        return Report(findings: findings, checkedFiles: checkedFiles, incomplete: incomplete)
+    }
+
+    static func isTruthy(_ value: Any?) -> Bool {
+        guard let value else { return false }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue
+            }
+            return number.doubleValue == 1.0
+        }
+        if let text = value as? String {
+            let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized == "1" || normalized == "true" || normalized == "yes"
+        }
+        return false
+    }
+}
+
+// MARK: - F145 已挂载磁盘镜像只读盘点
+
+/// F145 · 已挂载磁盘镜像只读盘点。
+///
+/// 参考上游 `lib/optimize/diagnostics.sh` 的 `opt_diag_parse_image_mount_pairs`：
+/// - 仅以只读方式运行 `/usr/bin/hdiutil info`（超时 4 秒、输出上限 1 MB），
+///   不调用 `hdiutil detach`/`attach`、不弹出或卸载任何卷；
+/// - 解析 `====` 分隔的镜像块、`image-path : ...` 与 `/dev/disk*` 挂载行，
+///   只收录有真实挂载点的镜像，不把 `image-alias`/`icon-path` 等路径当作挂载点；
+/// - 标记系统托管（`/System/`、`/Library/Apple/`、CoreSimulator 等）与可复核候选
+///   （非系统托管、挂载在 `/Volumes/` 下、镜像扩展名属于 dmg/iso/img/cdr/sparseimage/sparsebundle）；
+/// - 不判断闲置时长，不给出自动弹出结论；工具失败、超时、取消保守标记不可用。
+public enum MountedDiskImageAudit {
+    public struct MountedImage: Identifiable, Equatable, Sendable {
+        /// 镜像路径，稳定唯一。
+        public let id: String
+        public let imagePath: String
+        public let mountPaths: [String]
+        public let isSystemManaged: Bool
+        /// 可复核候选（非系统托管、/Volumes 下、镜像扩展名匹配）；不代表闲置或可弹出。
+        public let isDetachCandidate: Bool
+
+        public init(
+            id: String,
+            imagePath: String,
+            mountPaths: [String],
+            isSystemManaged: Bool,
+            isDetachCandidate: Bool
+        ) {
+            self.id = id
+            self.imagePath = imagePath
+            self.mountPaths = mountPaths
+            self.isSystemManaged = isSystemManaged
+            self.isDetachCandidate = isDetachCandidate
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let available: Bool
+        public let reason: String?
+        public let images: [MountedImage]
+
+        public init(available: Bool, reason: String?, images: [MountedImage]) {
+            self.available = available
+            self.reason = reason
+            self.images = images
+        }
+    }
+
+    public static let note = "只读列出 hdiutil info 报告的已挂载磁盘镜像与挂载点，并标记系统托管及可复核候选；不判断闲置时长、不弹出、不卸载任何卷。"
+
+    private static let maxOutputBytes: UInt64 = 1024 * 1024
+    private static let detachableExtensions: Set<String> = [
+        "dmg", "iso", "img", "cdr", "sparseimage", "sparsebundle"
+    ]
+
+    typealias CommandRunner = @Sendable (
+        _ executable: URL,
+        _ arguments: [String],
+        _ timeout: TimeInterval,
+        _ cap: UInt64,
+        _ environment: [String]
+    ) async throws -> BoundedReadCommand.Result
+
+    /// 生产入口：只读运行 hdiutil info 并解析结果。
+    public static func local(deadlineSeconds: Double = 4) async -> Report {
+        await scan(deadlineSeconds: deadlineSeconds) { executable, arguments, timeout, cap, environment in
+            try await BoundedReadCommand.run(
+                executable,
+                arguments: arguments,
+                timeout: timeout,
+                cap: cap,
+                environment: environment
+            )
+        }
+    }
+
+    /// 测试注入入口：不执行真实 hdiutil。
+    static func scan(
+        deadlineSeconds: Double = 4,
+        runner: @escaping CommandRunner
+    ) async -> Report {
+        if Task.isCancelled {
+            return Report(available: false, reason: "检查已取消", images: [])
+        }
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        guard deadline > ProcessInfo.processInfo.systemUptime else {
+            return Report(available: false, reason: "检查时间预算已耗尽", images: [])
+        }
+
+        let result: BoundedReadCommand.Result
+        do {
+            result = try await runner(
+                URL(fileURLWithPath: "/usr/bin/hdiutil"),
+                ["info"],
+                4,
+                maxOutputBytes,
+                []
+            )
+        } catch is CancellationError {
+            return Report(available: false, reason: "检查已取消", images: [])
+        } catch CLIError.timeout {
+            return Report(available: false, reason: "检查超时", images: [])
+        } catch CLIError.tooLarge {
+            return Report(available: false, reason: "返回结果超出上限", images: [])
+        } catch {
+            return Report(available: false, reason: "hdiutil 不可用或返回失败", images: [])
+        }
+
+        if Task.isCancelled {
+            return Report(available: false, reason: "检查已取消", images: [])
+        }
+        guard result.status == 0, result.stderr.isEmpty else {
+            return Report(available: false, reason: "hdiutil 返回失败", images: [])
+        }
+        guard let text = String(data: result.stdout, encoding: .utf8) else {
+            return Report(available: false, reason: "返回结果无法识别", images: [])
+        }
+        return Report(available: true, reason: nil, images: parseInfo(text))
+    }
+
+    static func parseInfo(_ text: String) -> [MountedImage] {
+        var orderedImages: [String] = []
+        var mountsByImage: [String: [String]] = [:]
+        var currentImage: String?
+
+        func flush() {
+            currentImage = nil
+        }
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : String(rawLine)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "=" }) {
+                flush()
+                continue
+            }
+            if let colon = line.firstIndex(of: ":") {
+                let prefix = line[..<colon].trimmingCharacters(in: .whitespaces)
+                if prefix == "image-path" {
+                    let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty {
+                        if mountsByImage[value] == nil {
+                            orderedImages.append(value)
+                            mountsByImage[value] = []
+                        }
+                        currentImage = value
+                    }
+                    continue
+                }
+            }
+            guard line.hasPrefix("/dev/disk"),
+                  let image = currentImage else { continue }
+            guard let range = line.range(of: " /", options: .backwards) else { continue }
+            let mount = String(line[range.lowerBound...]).trimmingCharacters(in: .whitespaces)
+            guard mount.hasPrefix("/"), !mount.isEmpty else { continue }
+            var mounts = mountsByImage[image] ?? []
+            if !mounts.contains(mount) {
+                mounts.append(mount)
+                mountsByImage[image] = mounts
+            }
+        }
+
+        return orderedImages.compactMap { imagePath in
+            guard let mounts = mountsByImage[imagePath], !mounts.isEmpty else { return nil }
+            let lowered = imagePath.lowercased()
+            let ext = (lowered as NSString).pathExtension
+            let allSystemManaged = mounts.allSatisfy { isSystemManaged(imagePath: imagePath, mountPath: $0) }
+            let hasCandidate = mounts.contains { mount in
+                !isSystemManaged(imagePath: imagePath, mountPath: mount)
+                    && mount.hasPrefix("/Volumes/")
+                    && detachableExtensions.contains(ext)
+            }
+            return MountedImage(
+                id: imagePath,
+                imagePath: imagePath,
+                mountPaths: mounts,
+                isSystemManaged: allSystemManaged,
+                isDetachCandidate: hasCandidate
+            )
+        }
+    }
+
+    static func isSystemManaged(imagePath: String, mountPath: String) -> Bool {
+        if imagePath.hasPrefix("/System/")
+            || imagePath.hasPrefix("/Library/Apple/")
+            || imagePath.hasPrefix("/private/var/run/com.apple.security.cryptexd/") {
+            return true
+        }
+        if mountPath.hasPrefix("/Library/Developer/CoreSimulator/Volumes/")
+            || mountPath.hasPrefix("/private/var/run/com.apple.security.cryptexd/") {
+            return true
+        }
+        return false
+    }
+}
+
+// MARK: - F150 / F151 快速查看与图标缓存只读盘点
+
+/// F150 / F151 · 快速查看缩略图与图标服务缓存只读盘点。
+///
+/// 参考上游 `lib/optimize/tasks.sh` 的 `opt_cache_refresh` 固定缓存目标：
+/// - `~/Library/Caches/com.apple.QuickLook.thumbnailcache`（F150 缩略图缓存）
+/// - `~/Library/Caches/com.apple.iconservices.store`（F151 图标服务存储）
+/// - `~/Library/Caches/com.apple.iconservices`（F151 图标服务缓存）
+///   ；
+/// - 只读统计目标是否存在与递归普通文件逻辑大小，不清理缓存、不调用
+///   `qlmanage -r cache` / `qlmanage -r`，也不重建或刷新任何缩略图；
+/// - 符号链接、非常规文件、不可读目录、深度/条目/时间上限都使大小为已测下界
+///   并标记部分；不把未测到当作零。
+public enum QuickLookCacheAudit {
+    public struct Target: Identifiable, Equatable, Sendable {
+        /// 相对 home 的固定路径，稳定唯一。
+        public let id: String
+        public let label: String
+        /// 归属条目：`F150` 或 `F151`。
+        public let role: String
+        public let exists: Bool
+        /// 递归普通文件逻辑大小；不存在、不可读或未检查时为 nil，部分结果为已测下界。
+        public let logicalBytes: UInt64?
+        public let isPartial: Bool
+        /// 不可用或部分原因；正常时为 nil。
+        public let note: String?
+
+        public init(
+            id: String,
+            label: String,
+            role: String,
+            exists: Bool,
+            logicalBytes: UInt64?,
+            isPartial: Bool,
+            note: String?
+        ) {
+            self.id = id
+            self.label = label
+            self.role = role
+            self.exists = exists
+            self.logicalBytes = logicalBytes
+            self.isPartial = isPartial
+            self.note = note
+        }
+    }
+
+    public struct Report: Equatable, Sendable {
+        public let targets: [Target]
+        public let incomplete: [String]
+
+        public init(targets: [Target], incomplete: [String]) {
+            self.targets = targets
+            self.incomplete = incomplete
+        }
+    }
+
+    public static let note = "只读统计快速查看缩略图与图标服务缓存的逻辑大小；不清理缓存、不调用 qlmanage 重建或刷新。"
+
+    private struct Spec {
+        let label: String
+        let role: String
+        let relative: String
+    }
+
+    private static let specs: [Spec] = [
+        Spec(
+            label: "快速查看缩略图缓存",
+            role: "F150",
+            relative: "Library/Caches/com.apple.QuickLook.thumbnailcache"
+        ),
+        Spec(
+            label: "图标服务存储",
+            role: "F151",
+            relative: "Library/Caches/com.apple.iconservices.store"
+        ),
+        Spec(
+            label: "图标服务缓存",
+            role: "F151",
+            relative: "Library/Caches/com.apple.iconservices"
+        )
+    ]
+
+    private static let maxDepth = 32
+
+    /// 生产入口：只读统计当前用户 home 下的固定缓存目标。
+    public static func local(deadlineSeconds: Double = 4) -> Report {
+        scan(root: FileManager.default.homeDirectoryForCurrentUser, deadlineSeconds: deadlineSeconds)
+    }
+
+    /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
+    static func scan(
+        root: URL,
+        deadlineSeconds: Double = 4,
+        entryLimit: Int = 20000
+    ) -> Report {
+        let budget = max(deadlineSeconds, 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
+        let rootPath = root.standardizedFileURL.path
+        let clock = ProcessInfo.processInfo
+        var remaining = max(entryLimit, 0)
+        var targets: [Target] = []
+        var incomplete: [String] = []
+        var deadlineHit = false
+
+        func appendNote(_ note: String) {
+            guard incomplete.count < 32, !incomplete.contains(note) else { return }
+            incomplete.append(note)
+        }
+
+        for spec in specs {
+            if clock.systemUptime >= deadline {
+                deadlineHit = true
+                appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                targets.append(Target(
+                    id: spec.relative,
+                    label: spec.label,
+                    role: spec.role,
+                    exists: false,
+                    logicalBytes: nil,
+                    isPartial: true,
+                    note: "超过时间预算，未检查"
+                ))
+                continue
+            }
+            let absolute = rootPath + "/" + spec.relative
+            var status = stat()
+            if lstat(absolute, &status) != 0 {
+                let code = errno
+                if code == ENOENT || code == ENOTDIR {
+                    targets.append(Target(
+                        id: spec.relative, label: spec.label, role: spec.role,
+                        exists: false, logicalBytes: nil, isPartial: false, note: nil
+                    ))
+                } else {
+                    appendNote("\(spec.label)：无法读取路径信息")
+                    targets.append(Target(
+                        id: spec.relative, label: spec.label, role: spec.role,
+                        exists: false, logicalBytes: nil, isPartial: true, note: "无法读取路径信息"
+                    ))
+                }
+                continue
+            }
+            let type = status.st_mode & S_IFMT
+            if type == S_IFREG {
+                targets.append(Target(
+                    id: spec.relative, label: spec.label, role: spec.role,
+                    exists: true, logicalBytes: UInt64(max(0, status.st_size)),
+                    isPartial: false, note: nil
+                ))
+                continue
+            }
+            guard type == S_IFDIR else {
+                appendNote("\(spec.label)：是符号链接或非常规文件，未跟随")
+                targets.append(Target(
+                    id: spec.relative, label: spec.label, role: spec.role,
+                    exists: false, logicalBytes: nil, isPartial: true,
+                    note: "是符号链接或非常规文件，未跟随"
+                ))
+                continue
+            }
+            let rootFD = absolute.withCString {
+                Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            }
+            guard rootFD >= 0 else {
+                appendNote("\(spec.label)：无法读取目录")
+                targets.append(Target(
+                    id: spec.relative, label: spec.label, role: spec.role,
+                    exists: true, logicalBytes: nil, isPartial: true, note: "无法读取目录"
+                ))
+                continue
+            }
+
+            var bytes: UInt64 = 0
+            var links = 0
+            var special = 0
+            var unreadableDirs = 0
+            var unreadableEntries = 0
+            var depthLimited = 0
+            var limitHit = false
+            var targetDeadlineHit = false
+
+            func walk(dirFD: Int32, depth: Int) {
+                guard !limitHit, !targetDeadlineHit else { return }
+                if clock.systemUptime >= deadline {
+                    targetDeadlineHit = true
+                    return
+                }
+                guard depth <= maxDepth else {
+                    depthLimited += 1
+                    return
+                }
+                let duplicated = dup(dirFD)
+                guard duplicated >= 0 else {
+                    unreadableDirs += 1
+                    return
+                }
+                guard let stream = fdopendir(duplicated) else {
+                    close(duplicated)
+                    unreadableDirs += 1
+                    return
+                }
+                let streamFD = Darwin.dirfd(stream)
+                defer { closedir(stream) }
+
+                while true {
+                    if clock.systemUptime >= deadline {
+                        targetDeadlineHit = true
+                        return
+                    }
+                    errno = 0
+                    guard let entry = readdir(stream) else {
+                        if errno != 0 { unreadableDirs += 1 }
+                        return
+                    }
+                    let name = OptPath.entryName(entry)
+                    if name == "." || name == ".." { continue }
+                    if remaining <= 0 {
+                        limitHit = true
+                        return
+                    }
+                    remaining -= 1
+
+                    var info = stat()
+                    let statResult = name.withCString { fstatat(streamFD, $0, &info, AT_SYMLINK_NOFOLLOW) }
+                    guard statResult == 0 else {
+                        unreadableEntries += 1
+                        continue
+                    }
+                    let entryType = info.st_mode & S_IFMT
+                    if entryType == S_IFLNK {
+                        links += 1
+                        continue
+                    }
+                    if entryType == S_IFREG {
+                        let (sum, overflow) = bytes.addingReportingOverflow(UInt64(max(0, info.st_size)))
+                        bytes = overflow ? UInt64.max : sum
+                        continue
+                    }
+                    if entryType == S_IFDIR {
+                        if depth >= maxDepth {
+                            depthLimited += 1
+                            continue
+                        }
+                        let childFD = name.withCString {
+                            openat(streamFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                        }
+                        guard childFD >= 0 else {
+                            unreadableDirs += 1
+                            continue
+                        }
+                        walk(dirFD: childFD, depth: depth + 1)
+                        close(childFD)
+                        if limitHit || targetDeadlineHit { return }
+                        continue
+                    }
+                    special += 1
+                }
+            }
+
+            walk(dirFD: rootFD, depth: 0)
+            close(rootFD)
+
+            let partial = links > 0 || special > 0 || unreadableDirs > 0 || unreadableEntries > 0
+                || depthLimited > 0 || limitHit || targetDeadlineHit
+            var reasonParts: [String] = []
+            if links > 0 { reasonParts.append("跳过 \(links) 个符号链接") }
+            if special > 0 { reasonParts.append("跳过 \(special) 个非常规文件") }
+            if unreadableDirs > 0 { reasonParts.append("\(unreadableDirs) 个目录不可读") }
+            if unreadableEntries > 0 { reasonParts.append("\(unreadableEntries) 个条目不可读") }
+            if depthLimited > 0 { reasonParts.append("超过目录深度上限") }
+            if limitHit { reasonParts.append("达到条目上限") }
+            if targetDeadlineHit {
+                reasonParts.append("超过时间预算")
+                deadlineHit = true
+            }
+            if partial {
+                appendNote("\(spec.label)：\(reasonParts.joined(separator: "、"))，大小为已测下界")
+            }
+            targets.append(Target(
+                id: spec.relative,
+                label: spec.label,
+                role: spec.role,
+                exists: true,
+                logicalBytes: bytes,
+                isPartial: partial,
+                note: partial ? reasonParts.joined(separator: "；") : nil
+            ))
+        }
+        _ = deadlineHit
+        return Report(targets: targets, incomplete: incomplete)
     }
 }
 

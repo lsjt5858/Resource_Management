@@ -41,6 +41,12 @@ struct MaintenanceAuditPage: View {
                 BrokenPreferenceAuditView(preview: preview)
                 Divider()
                 SharedFileListAuditView(preview: preview)
+                Divider()
+                LegacyOverridesView(preview: preview)
+                Divider()
+                MountedDiskImagesView(preview: preview)
+                Divider()
+                QuickLookCacheView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

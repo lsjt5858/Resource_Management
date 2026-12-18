@@ -175,9 +175,17 @@ SWIFT = {
         "brokenPreferenceAuditSkipsLinksOversizedUnreadableAndHonorsBounds",
         "sharedFileListAuditFindsMalformedListsAndSkipsRecentDocuments",
         "sharedFileListAuditHandlesLinksDepthOversizedAndLimits",
+        "legacyOverridesAuditDetectsTruthyAppNapAndDiskImageKeys",
+        "legacyOverridesAuditTreatsFalseWhitespaceAndCorruptPlistsConservatively",
+        "mountedDiskImageAuditParsesImageMountPairsAndClassifiesCandidates",
+        "mountedDiskImageAuditMapsRunnerFailuresTimeoutsAndCancellation",
+        "quickLookCacheAuditMeasuresFixedTargetsWithoutFollowingLinks",
+        "quickLookCacheAuditHandlesLinksEmptyUnreadableZeroAndLimits",
     ]) + tuple(["DesktopPresentationTests.OptimizeTaskAuditViewTests/" + name + "()" for name in [
         "optimizeTaskViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskViewsLiveStartEmptyAndDoNotAutoScan",
+        "optimizeTaskFollowupViewsPreviewShowDeterministicSamplesWithoutReadingHost",
+        "optimizeTaskFollowupViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
     "app-behavior": tuple("DesktopPresentationTests.AppBehaviorPreferencesTests/" + name + "()" for name in [
         "preferenceDefaultsOffAndPersistsExplicitValues",
