@@ -5,9 +5,12 @@ import SwiftUI
 /// state takes one snapshot; later reads require the Refresh button.
 struct MountedVolumesF061View: View {
     let preview: Bool
+    @ObservedObject private var ejectController = VolumeEjectController.shared
     @State private var snapshot: MountedVolumesF061.Snapshot?
     @State private var reading = true
     @State private var revision = 0
+    @State private var pendingVolume: MountedVolumesF061.Volume?
+    @State private var ejectMessage: String?
 
     init(preview: Bool) {
         self.preview = preview
@@ -22,9 +25,15 @@ struct MountedVolumesF061View: View {
                     .disabled(preview || reading)
                     .accessibilityIdentifier("tools.mountedVolumes.refresh")
             }
-            Text("此处只查看系统报告的可弹出卷。")
+            Text("只处理系统报告的可弹出外盘与磁盘镜像；弹出前需确认，占用时不会强制卸载。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let ejectMessage {
+                Text(ejectMessage)
+                    .font(.caption)
+                    .foregroundStyle(ejectMessage.contains("失败") || ejectMessage.contains("阻止") ? Color.orange : Color.secondary)
+                    .accessibilityIdentifier("tools.mountedVolumes.message")
+            }
             if preview {
                 message("预览不读取本机挂载卷。")
             } else if let snapshot {
@@ -51,6 +60,26 @@ struct MountedVolumesF061View: View {
             snapshot = result
             reading = false
         }
+        .confirmationDialog(
+            "弹出 \(pendingVolume?.name ?? "卷")？",
+            isPresented: Binding(
+                get: { pendingVolume != nil },
+                set: { if !$0 { pendingVolume = nil } }
+            ),
+            titleVisibility: .visible, presenting: pendingVolume
+        ) { volume in
+            Button("弹出", role: .destructive) {
+                Task {
+                    let outcome = await ejectController.eject(volume, confirmed: true)
+                    ejectMessage = outcome.title
+                    pendingVolume = nil
+                    if case .ejected = outcome { reading = true; revision += 1 }
+                }
+            }
+            Button("取消", role: .cancel) { pendingVolume = nil }
+        } message: { _ in
+            Text("将卸载此设备上的所有卷并弹出整台设备。请先保存各卷上的文件；设备已更换或卷被占用时不会强制弹出。")
+        }
     }
 
     private func message(_ text: String) -> some View {
@@ -66,6 +95,10 @@ struct MountedVolumesF061View: View {
                     Text(Self.label(for: volume.kind))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("弹出…") { pendingVolume = volume }
+                        .controlSize(.small)
+                        .disabled(preview || volume.mediaID == nil || volume.kind == .unclassified)
+                        .accessibilityIdentifier("tools.mountedVolumes.eject.\(volume.mountPath)")
                 }
                 Text(volume.mountPath)
                     .font(.caption)

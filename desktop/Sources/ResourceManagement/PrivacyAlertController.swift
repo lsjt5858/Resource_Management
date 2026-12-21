@@ -4,6 +4,7 @@ import CoreAudio
 import CoreMediaIO
 import Foundation
 import ResourceCore
+import UserNotifications
 
 struct PrivacyActiveApp: Identifiable, Equatable, Sendable {
     let bundleID: String
@@ -53,6 +54,50 @@ protocol PrivacyUsageDetecting: AnyObject {
     func detect() -> PrivacyUsageSnapshot
 }
 
+@MainActor
+protocol PrivacyNotificationSink {
+    func requestPermission() async -> Bool
+    func post(kind: PrivacyAlertEvent.Kind, appName: String) async -> Bool
+}
+
+@MainActor
+struct SystemPrivacyNotificationSink: PrivacyNotificationSink {
+    static var supported: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    func requestPermission() async -> Bool {
+        guard Self.supported else { return false }
+        return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
+    }
+
+    func post(kind: PrivacyAlertEvent.Kind, appName: String) async -> Bool {
+        guard Self.supported else { return false }
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard status == .authorized || status == .provisional else { return false }
+        let content = UNMutableNotificationContent()
+        switch kind {
+        case .camera:
+            content.title = "摄像头正在使用"
+            content.body = "检测到摄像头被占用。打开资源管理查看设备状态。"
+        case .microphone:
+            content.title = "麦克风正在使用"
+            content.body = "\(appName) 正在使用麦克风。打开资源管理查看详情。"
+        }
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: "privacy.\(kind.rawValue).\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            ))
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
 /// F069 · 摄像头与麦克风提醒真实控制器。
 ///
 /// - 使用 CoreAudio 查询正在输入麦克风的应用（Bundle ID / PID / 名称）；
@@ -67,24 +112,53 @@ final class PrivacyAlertController: ObservableObject {
     @Published private(set) var preferences: PrivacyAlertPreferences.Preferences
     @Published private(set) var recentAlerts: [PrivacyAlertEvent] = []
     @Published private(set) var isMonitoring = false
+    @Published private(set) var systemNotificationsEnabled = false
 
+    @Published private(set) var notificationMessage: String?
+    private var permissionRevision = UUID()
     private let detector: PrivacyUsageDetecting
     private let defaults: UserDefaults
     private let pollInterval: TimeInterval
+    private let notificationSink: any PrivacyNotificationSink
     private var timer: Timer?
     private var knownMicrophoneIDs: Set<String> = []
     private var cameraWasInUse = false
+    private static let notificationsKey = "privacyAlerts.systemNotifications"
 
     init(
         detector: PrivacyUsageDetecting = SystemPrivacyUsageDetector(),
         defaults: UserDefaults = .standard,
-        pollInterval: TimeInterval = 2.0
+        pollInterval: TimeInterval = 2.0,
+        notificationSink: any PrivacyNotificationSink = SystemPrivacyNotificationSink()
     ) {
         self.detector = detector
         self.defaults = defaults
         self.pollInterval = max(0.1, pollInterval)
+        self.notificationSink = notificationSink
         self.preferences = PrivacyAlertPreferences.load(from: defaults)
+        self.systemNotificationsEnabled = defaults.bool(forKey: Self.notificationsKey)
     }
+
+    @discardableResult
+    func setSystemNotificationsEnabled(_ enabled: Bool) async -> Bool {
+        let token = UUID(); permissionRevision = token
+        notificationMessage = nil
+        guard enabled else {
+            systemNotificationsEnabled = false
+            defaults.set(false, forKey: Self.notificationsKey)
+            return true
+        }
+        let allowed = await notificationSink.requestPermission()
+        guard permissionRevision == token else { return false }
+        if !allowed { notificationMessage = "未取得通知权限：请从已安装的 .app 运行，并在系统设置 → 通知中允许提醒。" }
+        systemNotificationsEnabled = allowed
+        defaults.set(allowed, forKey: Self.notificationsKey)
+        if allowed { startMonitoring() }
+        return allowed
+    }
+
+    func resumeNotificationsIfEnabled() { if systemNotificationsEnabled { startMonitoring() } }
+    func leaveTool() { if !systemNotificationsEnabled { stopMonitoring() } }
 
     func startMonitoring() {
         guard !isMonitoring else { return }
@@ -112,7 +186,7 @@ final class PrivacyAlertController: ObservableObject {
         let next = detector.detect()
         snapshot = next
         let activeIDs = Set(next.microphoneApps.map(\.bundleID))
-        for app in next.microphoneApps where !knownMicrophoneIDs.contains(app.bundleID) {
+        for app in next.microphoneApps where next.microphoneKnown && !knownMicrophoneIDs.contains(app.bundleID) {
             if !preferences.isMuted(bundleID: app.bundleID, device: .microphone) {
                 appendAlert(PrivacyAlertEvent(
                     kind: .microphone,
@@ -121,7 +195,7 @@ final class PrivacyAlertController: ObservableObject {
                 ))
             }
         }
-        knownMicrophoneIDs = activeIDs
+        if next.microphoneKnown { knownMicrophoneIDs = activeIDs }
         if next.cameraKnown {
             if next.cameraInUse && !cameraWasInUse {
                 appendAlert(PrivacyAlertEvent(kind: .camera, appName: "摄像头"))
@@ -171,6 +245,14 @@ final class PrivacyAlertController: ObservableObject {
         recentAlerts.insert(alert, at: 0)
         if recentAlerts.count > 20 {
             recentAlerts = Array(recentAlerts.prefix(20))
+        }
+        guard systemNotificationsEnabled else { return }
+        let sink = notificationSink
+        Task {
+            guard systemNotificationsEnabled else { return }
+            if !(await sink.post(kind: alert.kind, appName: alert.appName)), systemNotificationsEnabled {
+                notificationMessage = "系统未接收本次提醒；请检查通知权限。应用内提醒仍保留。"
+            }
         }
     }
 }
@@ -244,12 +326,12 @@ final class SystemPrivacyUsageDetector: PrivacyUsageDetecting {
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
             )
-            var bundleID: CFString = "" as CFString
-            var bundleSize = UInt32(MemoryLayout<CFString>.size)
+            var bundleID: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout.size(ofValue: bundleID))
             guard AudioObjectGetPropertyData(
                 objectID, &bundleAddress, 0, nil, &bundleSize, &bundleID
-            ) == noErr else { continue }
-            let rawBundleID = bundleID as String
+            ) == noErr, let bundleID else { continue }
+            let rawBundleID = bundleID.takeRetainedValue() as String
             guard let normalized = PrivacyAlertPreferences.normalize(rawBundleID) else { continue }
             let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? normalized
             if !apps.contains(where: { $0.bundleID == normalized }) {
@@ -289,7 +371,7 @@ final class SystemPrivacyUsageDetector: PrivacyUsageDetecting {
                 mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
             )
             var running: UInt32 = 0
-            var runningSize = UInt32(MemoryLayout<UInt32>.size)
+            let runningSize = UInt32(MemoryLayout<UInt32>.size)
             var runningUsed: UInt32 = 0
             if CMIOObjectGetPropertyData(
                 device, &runningAddress, 0, nil, runningSize, &runningUsed, &running

@@ -92,6 +92,7 @@ enum AboutSupportLinkF076: String, CaseIterable {
 struct AboutSupportF076View: View {
     let preview: Bool
     @State private var liveBuild: AboutBuildF076?
+    @StateObject private var updateController = SelfUpdateController.shared
 
     private var build: AboutBuildF076? {
         preview ? .read(preview: true) : liveBuild
@@ -109,6 +110,8 @@ struct AboutSupportF076View: View {
                     .foregroundStyle(.secondary)
                 buildDetails
                 Divider()
+                selfUpdateSection
+                Divider()
                 Text("文档与支持").font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(AboutSupportLinkF076.allCases, id: \.self) { link in
@@ -117,7 +120,7 @@ struct AboutSupportF076View: View {
                     }
                 }
                 .disabled(preview)
-                Text("点击链接会在浏览器打开。本应用不自动检查、下载或安装更新。")
+                Text("点击链接会在浏览器打开。桌面更新只检查本项目的桌面发布并打开对应发布页，不自动下载或安装更新。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -128,6 +131,56 @@ struct AboutSupportF076View: View {
             guard !preview else { return }
             let loaded = await Task.detached(priority: .utility) { AboutBuildF076.read(preview: false) }.value
             if !Task.isCancelled { liveBuild = loaded }
+        }
+    }
+
+    private var selfUpdateSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("检查更新").font(.headline)
+            HStack(spacing: 10) {
+                Picker("更新渠道", selection: Binding(
+                    get: { preview ? SelfUpdateChannel.stable : updateController.channel },
+                    set: { updateController.channel = $0 }
+                )) {
+                    ForEach(SelfUpdateChannel.allCases) { channel in
+                        Text(channel.title).tag(channel)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(preview)
+                .accessibilityIdentifier("aboutF076.updateChannel")
+                Button(updateController.isChecking ? "正在检查…" : "检查更新") {
+                    Task { _ = await updateController.check() }
+                }
+                .controlSize(.small)
+                .disabled(preview || updateController.isChecking)
+                .accessibilityIdentifier("aboutF076.checkUpdates")
+                if !preview, updateController.latestRelease != nil {
+                    Button("打开发布页") { _ = updateController.openLatestRelease() }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("aboutF076.openRelease")
+                }
+            }
+            if preview {
+                Text("预览：检查更新只读取上游发布记录，不自动下载或安装。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let result = updateController.result {
+                Text(result.title)
+                    .font(.caption)
+                    .foregroundStyle(result.title.contains("失败") ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("aboutF076.updateResult")
+                if case .available(_, let release) = result, !release.notes.isEmpty {
+                    Text(release.notes.prefix(300))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                }
+            }
+            Text("测试版渠道会包含预发布版本；仅打开上游发布页，不自动下载或安装。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

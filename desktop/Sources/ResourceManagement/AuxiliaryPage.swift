@@ -38,7 +38,7 @@ struct AuxiliaryPage: View {
             NetworkAuxiliaryView(active: page, snapshot: snapshot, navigate: navigate,
                                  interruption: interruption, onOpenStatus: onOpenStatus, networkSamples: networkSamples)
         case .menuPanel:
-            MenuPanelAuxiliaryView(snapshot: snapshot)
+            MenuPanelAuxiliaryView(snapshot: snapshot, preview: preview)
         case .diagnostics:
             DiagnosticsPage(snapshot: snapshot, preview: preview, navigate: navigate)
         case .tools:

@@ -92,11 +92,23 @@ import Testing
             if case .appQuitWindowToggle = $0.control { return true }
             return false
         }.count == 1)
+        guard case .interfaceLanguage = rows[0].control else {
+            Issue.record("界面语言应使用真实偏好控件")
+            return
+        }
+        guard case .launchAtLogin = rows[1].control else {
+            Issue.record("登录时自动启动应使用真实登录项控件")
+            return
+        }
+        guard case .hideDockIcon = rows[2].control else {
+            Issue.record("隐藏程序坞图标应使用真实 Dock 控件")
+            return
+        }
         let placeholders = rows.filter {
             if case .unconfiguredToggle = $0.control { return true }
             return false
         }
-        #expect(placeholders.map(\.title) == ["登录时自动启动", "隐藏程序坞图标"])
+        #expect(placeholders.isEmpty)
     }
 
     @Test func previewSettingsRendersOffscreenWithoutWritingStandardPreference() throws {

@@ -46,6 +46,8 @@ struct NetworkAuxiliaryView: View {
                         .padding(.vertical, 7)
                 }
                 .buttonStyle(.plain)
+                .modifier(SiblingNavigation(tab: tab, active: active, group: tabs, navigate: navigate))
+                .accessibilityAddTraits(active == tab ? .isSelected : [])
                 .accessibilityIdentifier("route.\(tab.rawValue)")
                 .background(
                     RoundedRectangle(cornerRadius: 8)

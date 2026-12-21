@@ -10,6 +10,8 @@ struct BatchUninstallView: View {
     @State private var scanning: Set<String> = []
     @State private var confirming = false
     @State private var executing = false
+    @AppStorage("appControl.fastUninstall") private var fastUninstall = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(apps: [InstalledApp], preview: Bool) {
         self.preview = preview
@@ -97,7 +99,7 @@ struct BatchUninstallView: View {
                     .accessibilityIdentifier("uninstall.batch.notice")
             }
             let resultList = controller.results.values.sorted { $0.name < $1.name }
-            if !resultList.isEmpty {
+            if !resultList.isEmpty && !fastUninstall {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("最近执行结果").font(.callout.weight(.semibold))
                     ForEach(resultList) { result in
@@ -107,12 +109,14 @@ struct BatchUninstallView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .transition(.opacity)
                 .accessibilityIdentifier("uninstall.batch.results")
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary))
+        .animation(fastUninstall || reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.results.values.map(\.title).sorted())
         .accessibilityIdentifier("uninstall.batch.section")
         .onChange(of: apps.map(\.id)) { _, _ in
             guard !preview else { return }
@@ -158,6 +162,9 @@ struct BatchUninstallView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+            }
+            if fastUninstall, let result = controller.results[app.id] {
+                Text(result.title).font(.caption).foregroundStyle(resultColor(result.outcome))
             }
             if isSelected {
                 Picker(

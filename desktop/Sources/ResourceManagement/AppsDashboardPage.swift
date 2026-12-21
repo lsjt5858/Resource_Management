@@ -192,6 +192,7 @@ struct AppsDashboardPage: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .modifier(SiblingNavigation(tab: tab, active: active, group: tabs, navigate: navigate))
                     .accessibilityIdentifier("route.\(tab.rawValue)")
                     .accessibilityAddTraits(active == tab ? .isSelected : [])
                 }

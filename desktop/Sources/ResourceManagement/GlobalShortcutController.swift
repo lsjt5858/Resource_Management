@@ -94,13 +94,9 @@ final class GlobalShortcutController: ObservableObject {
         }
         switch action {
         case .mainWindow:
-            NSApp.activate(ignoringOtherApps: true)
-            if let window = NSApp.windows.first(where: { $0.canBecomeMain && $0.styleMask.contains(.titled) }) {
-                window.makeKeyAndOrderFront(nil)
-            }
+            DashboardWindowRouter.shared.show(panel: false)
         case .menuPanel:
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: .moleOpenMenuPanel, object: nil)
+            DashboardWindowRouter.shared.show(panel: true)
         case .keepAwake:
             let keepAwake = KeepAwakeController.shared
             if keepAwake.state.isActive {

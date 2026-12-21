@@ -22,6 +22,7 @@ struct StatusNotificationSettingsF070: View {
                 Task {
                     let succeeded = await coordinator.setEnabled(kind, enabled)
                     if succeeded { authorizationFailed.remove(kind) } else { authorizationFailed.insert(kind) }
+                    if coordinator === StatusNoticePolling.shared.coordinator { StatusNoticePolling.shared.startIfNeeded() }
                     pending.remove(kind)
                     revision &+= 1
                 }

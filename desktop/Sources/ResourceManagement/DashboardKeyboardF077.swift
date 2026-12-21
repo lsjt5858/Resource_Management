@@ -46,13 +46,38 @@ struct DashboardNavigation {
 
 enum DashboardKeyboardF077 {
     static func adjacent(to page: DesktopPage, offset: Int) -> DesktopPage? {
-        let tabs = DesktopPage.primaryTabs
-        guard let index = tabs.firstIndex(of: page.primary), tabs.indices.contains(index + offset) else { return nil }
+        adjacent(to: page.primary, offset: offset, within: DesktopPage.primaryTabs)
+    }
+
+    static func adjacent(to page: DesktopPage, offset: Int, within tabs: [DesktopPage]) -> DesktopPage? {
+        guard let index = tabs.firstIndex(of: page), tabs.indices.contains(index + offset) else { return nil }
         return tabs[index + offset]
     }
 
     static let destinations = DesktopPage.primaryTabs.enumerated().map { index, page in
         (digit: String(index + 1), page: page)
+    }
+
+    static let settingsDestinations = DesktopPage.settingsTabs
+    static let softwareDestinations = DesktopPage.softwareTabs
+    static let networkDestinations = DesktopPage.networkTabs
+
+    static func accessibilityLabel(for page: DesktopPage) -> String {
+        page.title
+    }
+
+    static func accessibilityHint(for page: DesktopPage) -> String {
+        if let index = DesktopPage.primaryTabs.firstIndex(of: page) {
+            return "切换到\(page.title)，快捷键 ⌘\(index + 1)"
+        }
+        switch page {
+        case .preferencesGeneral, .preferencesTools, .preferencesMenu:
+            return "打开设置 · \(page.title.replacingOccurrences(of: "设置 · ", with: ""))"
+        case .tools: return "打开系统工具"
+        case .ai: return "打开 AI 工具清理与维护"
+        case .about: return "打开关于与支持"
+        default: return page.title
+        }
     }
 
     static func canRefresh(_ page: DesktopPage, preview: Bool, busy: Bool, hasDisk: Bool, hasProject: Bool) -> Bool {
@@ -111,6 +136,13 @@ struct DashboardCommandsF077: Commands {
                         .disabled(navigate == nil)
                 }
             }
+            Divider()
+            Button("设置…") { navigate?(.preferencesGeneral) }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(navigate == nil)
+            Button("系统工具") { navigate?(.tools) }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+                .disabled(navigate == nil)
             Divider()
             Button("刷新当前页") { refresh?() }
                 .keyboardShortcut("r", modifiers: .command)

@@ -11,9 +11,11 @@ struct PrivacyAlertToolView: View {
             PrivacyAlertContent(
                 preview: true,
                 isMonitoring: true,
+                systemNotificationsEnabled: false,
                 snapshot: Self.sampleSnapshot,
                 preferences: Self.samplePreferences,
                 recentAlerts: Self.sampleAlerts,
+                onToggleSystemNotifications: {},
                 onToggleMonitoring: {},
                 onMute: { _, _ in },
                 onRestore: { _, _ in },
@@ -51,12 +53,16 @@ private struct PrivacyAlertLiveContent: View {
         PrivacyAlertContent(
             preview: false,
             isMonitoring: controller.isMonitoring,
+            systemNotificationsEnabled: controller.systemNotificationsEnabled,
             snapshot: controller.snapshot,
             preferences: controller.preferences,
             recentAlerts: controller.recentAlerts,
+            onToggleSystemNotifications: {
+                Task { _ = await controller.setSystemNotificationsEnabled(!controller.systemNotificationsEnabled) }
+            },
             onToggleMonitoring: {
                 if controller.isMonitoring {
-                    controller.stopMonitoring()
+                    Task { _ = await controller.setSystemNotificationsEnabled(false); controller.stopMonitoring() }
                 } else {
                     controller.startMonitoring()
                 }
@@ -74,19 +80,21 @@ private struct PrivacyAlertLiveContent: View {
                 controller.clearAlerts()
             }
         )
-        .onDisappear {
-            // 离开页面后停止轮询，避免后台持续查询。
-            controller.stopMonitoring()
-        }
+        .onDisappear { controller.leaveTool() }
+        if let message = controller.notificationMessage { Text(message).font(.caption).foregroundStyle(.orange) }
+        Text("开启系统通知后，应用运行期间会继续监测；停止监测会同时关闭通知。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }
 
 private struct PrivacyAlertContent: View {
     let preview: Bool
     let isMonitoring: Bool
+    let systemNotificationsEnabled: Bool
     let snapshot: PrivacyUsageSnapshot
     let preferences: PrivacyAlertPreferences.Preferences
     let recentAlerts: [PrivacyAlertEvent]
+    let onToggleSystemNotifications: () -> Void
     let onToggleMonitoring: () -> Void
     let onMute: (String, PrivacyAlertPreferences.Device) -> Void
     let onRestore: (String, PrivacyAlertPreferences.Device) -> Void
@@ -107,6 +115,12 @@ private struct PrivacyAlertContent: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle("同时发送系统通知", isOn: Binding(
+                get: { systemNotificationsEnabled },
+                set: { _ in onToggleSystemNotifications() }
+            ))
+            .disabled(preview)
+            .accessibilityIdentifier("tools.privacy.systemNotifications")
 
             HStack(spacing: 16) {
                 statusLabel("摄像头", value: cameraStatus, active: snapshot.cameraInUse)

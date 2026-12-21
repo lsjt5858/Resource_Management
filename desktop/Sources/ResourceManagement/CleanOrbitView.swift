@@ -13,6 +13,7 @@ enum CleanPlanetMode: Equatable {
 
 struct CleanOrbitView<Actions: View>: View {
     let mode: CleanPlanetMode
+    var showsAIEntry = true
     let canSwitch: Bool
     let switchMode: () -> Void
     @ViewBuilder let actions: Actions
@@ -23,9 +24,9 @@ struct CleanOrbitView<Actions: View>: View {
             let diameter = min(248, size.width * 0.28, size.height * 0.39)
             ZStack {
                 orbitingBody(.clean, selected: mode == .mac, size: size, diameter: diameter)
-                orbitingBody(.ai, selected: mode == .ai, size: size, diameter: diameter)
+                if showsAIEntry { orbitingBody(.ai, selected: mode == .ai, size: size, diameter: diameter) }
                 VStack(spacing: 18) {
-                    Text(mode.note)
+                    InterfaceText(mode.note)
                         .font(.system(size: 15, weight: .medium))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.white.opacity(0.73))

@@ -22,6 +22,7 @@ struct SettingsAuxiliaryView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     tabStrip
                     if active == .preferencesMenu {
+                        MenuBarStatusSettingsView(preview: preview)
                         statusPanelSettings
                         StatusAlertSettingsF070(preview: preview)
                         if let statusNotifications { StatusNotificationSettingsF070(coordinator: statusNotifications) }
@@ -94,12 +95,16 @@ struct SettingsAuxiliaryView: View {
                 Button {
                     navigate(tab)
                 } label: {
-                    Text(SettingsAuxiliaryView.shortTitle(tab))
+                    InterfaceText(SettingsAuxiliaryView.shortTitle(tab))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("route.\(tab.rawValue)")
+                .accessibilityLabel(DashboardKeyboardF077.accessibilityLabel(for: tab))
+                .accessibilityHint("左右方向键切换设置标签")
+                .accessibilityAddTraits(tab == active ? .isSelected : [])
+                .modifier(SiblingNavigation(tab: tab, active: active, group: tabs, navigate: navigate))
                 .background(
                     RoundedRectangle(cornerRadius: 8)
                         .fill(tab == active ? Color.primary.opacity(0.12) : Color.clear)
@@ -112,7 +117,7 @@ struct SettingsAuxiliaryView: View {
 
     private var footnote: some View {
         Text(active == .preferencesMenu
-             ? "面板和提醒偏好只应用于本窗口中的页面。标为「未接入」的选项尚不可用。"
+             ? "菜单栏驻留及已开启的系统通知在应用运行期间生效。标为「未接入」的选项尚不可用。"
              : "标为「未接入」的选项仅用于保留参考图中的分组和条目。")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -162,6 +167,12 @@ struct SettingsRow: Identifiable {
         case unconfiguredToggle
         /// Local app behavior preference persisted through AppBehaviorPreferences.
         case appQuitWindowToggle
+        case interfaceLanguage
+        case launchAtLogin
+        case hideDockIcon
+        case showsAIEntry
+        case fastUninstall
+        case betaUpdates
         /// Local cache removal destination preference persisted in UserDefaults.
         case cacheRemovalMenu
         /// A preference menu with no persisted selection; placeholder only.
@@ -184,7 +195,7 @@ private struct SettingsSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(heading)
+            InterfaceText(heading)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 4)
@@ -207,8 +218,8 @@ private struct SettingsRowView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(row.title).font(.body.weight(.medium))
-                Text(row.description).font(.caption).foregroundStyle(.secondary)
+                InterfaceText(row.title).font(.body.weight(.medium))
+                InterfaceText(row.description).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 16)
             trailing
@@ -222,6 +233,18 @@ private struct SettingsRowView: View {
             placeholderCapsule("未接入")
         case .appQuitWindowToggle:
             AppQuitWindowToggle(preview: preview)
+        case .interfaceLanguage:
+            InterfaceLanguageControl(preview: preview)
+        case .launchAtLogin:
+            LaunchAtLoginToggle(preview: preview)
+        case .hideDockIcon:
+            HideDockIconToggle(preview: preview)
+        case .showsAIEntry:
+            ShowsAIEntryToggle(preview: preview)
+        case .fastUninstall:
+            FastUninstallToggle(preview: preview)
+        case .betaUpdates:
+            BetaUpdatesToggle(preview: preview)
         case .cacheRemovalMenu:
             CacheRemovalMenuControl(preview: preview)
         case .unconfiguredAction:
@@ -326,59 +349,49 @@ private struct CacheRemovalMenuControl: View {
 extension SettingsAuxiliaryView {
     static let generalSections: [SettingsSection] = [
         SettingsSection(heading: "App 偏好", rows: [
-            SettingsRow(title: "界面语言", description: "跟随系统 中文，修改后重启本工具生效", control: .unconfiguredMenu),
-            SettingsRow(title: "登录时自动启动", description: "登录后菜单栏工具随时可用（未接入，不代表当前已开启）", control: .unconfiguredToggle),
-            SettingsRow(title: "隐藏程序坞图标", description: "关闭主窗口后，程序坞里不再显示本工具", control: .unconfiguredToggle),
-            SettingsRow(title: "⌘Q 仅关闭窗口", description: "默认关闭。开启后 ⌘Q 只关闭当前窗口，应用不退出，可从 Dock 重新打开；退出请使用「资源管理 → 退出资源管理」菜单。其他后台与登录项偏好仍未接入。", control: .appQuitWindowToggle),
+            SettingsRow(title: "界面语言", description: "主导航和通用设置支持中英文，即时生效；未翻译的工具内容保留中文", control: .interfaceLanguage),
+            SettingsRow(title: "登录时自动启动", description: "通过系统登录项注册本应用，登录后自动可用", control: .launchAtLogin),
+            SettingsRow(title: "隐藏程序坞图标", description: "隐藏后仅保留菜单栏/窗口入口，可通过本设置恢复", control: .hideDockIcon),
+            SettingsRow(title: "⌘Q 仅关闭窗口", description: "默认关闭。开启后 ⌘Q 只关闭当前窗口，应用不退出，可从 Dock 重新打开；退出请使用「资源管理 → 退出资源管理」菜单。", control: .appQuitWindowToggle),
             SettingsRow(title: "主窗口快捷键", description: "在设置 › 工具的「全局快捷键」中配置，可在任意 App 中显示主窗口", control: .navigation(.preferencesTools, label: "配置"))
         ]),
         SettingsSection(heading: "清理", rows: [
-            SettingsRow(title: "显示 AI 工具清理与维护入口", description: "在清理页查看 AI 工具的缓存、旧版本和闲置数据", control: .unconfiguredToggle),
+            SettingsRow(title: "显示 AI 工具清理与维护入口", description: "控制清理首页是否显示「AI 工具清理与维护」入口", control: .showsAIEntry),
             SettingsRow(title: "缓存删除方式", description: "仅影响清理页缓存，卸载内容仍移到废纸篓；清理执行尚未接入，仅保存偏好", control: .cacheRemovalMenu),
-            SettingsRow(title: "快速卸载模式", description: "跳过完成动画，直接在列表中显示结果", control: .unconfiguredToggle),
+            SettingsRow(title: "快速卸载模式", description: "批量卸载跳过结果动画，直接在对应应用行显示结果；仍需逐项确认", control: .fastUninstall),
             SettingsRow(title: "不清理的项目", description: "清理时将跳过这些项目", control: .manageExclusions)
         ]),
         SettingsSection(heading: "更新与许可证", rows: [
-            SettingsRow(title: "许可证", description: "自用版不接入购买、试用或许可证设备管理", control: .unconfiguredAction),
-            SettingsRow(title: "接收测试版更新", description: "提前体验新功能，可能不够稳定", control: .unconfiguredToggle)
+            SettingsRow(title: "许可证", description: "自用版不接入购买、试用或许可证设备管理", control: .navigation(.about, label: "查看")),
+            SettingsRow(title: "接收测试版更新", description: "检查更新时包含预发布版本；仅打开上游发布页，不自动安装", control: .betaUpdates)
         ])
     ]
 
     static let toolsSections: [SettingsSection] = [
         SettingsSection(heading: "应用工具", rows: [
-            SettingsRow(title: "系统工具", description: "查看应用内已有的只读系统工具", control: .navigation(.tools, label: "打开"))
+            SettingsRow(title: "系统工具", description: "打开系统工具页配置保持常亮、清洁屏幕、外屏、电池、风扇与硬件助手", control: .navigation(.tools, label: "打开"))
         ]),
-        SettingsSection(heading: "保持常亮", rows: [
-            SettingsRow(title: "常亮模式", description: "合盖后屏幕不熄灭，任务继续运行", control: .unconfiguredMenu),
-            SettingsRow(title: "显示常亮图标", description: "常亮开启时在菜单栏显示咖啡杯图标", control: .unconfiguredToggle)
-        ]),
-        SettingsSection(heading: "清洁屏幕", rows: [
-            SettingsRow(title: "清洁屏幕时长", description: "选择自动退出时间，也可用快捷键提前结束", control: .unconfiguredMenu),
-            SettingsRow(title: "清洁屏幕辅助功能权限", description: "清洁屏幕时拦截亮度、音量等按键，退出后恢复", control: .unconfiguredAction)
+        SettingsSection(heading: "保持常亮与清洁屏幕", rows: [
+            SettingsRow(title: "常亮模式、时长与咖啡杯指示", description: "在系统工具中配置保持目标、时长与低电量/过热暂停", control: .navigation(.tools, label: "打开系统工具")),
+            SettingsRow(title: "清洁屏幕时长与辅助功能权限", description: "在系统工具中配置退出方式并检查特殊键拦截权限", control: .navigation(.tools, label: "打开系统工具"))
         ]),
         SettingsSection(heading: "桌面与访达", rows: [
-            SettingsRow(title: "外屏亮度与音量", description: "亮度随指针切换外屏，音量随当前外屏音频输出", control: .unconfiguredToggle)
+            SettingsRow(title: "外屏亮度与音量、桌面显示与 Finder 剪切移动", description: "在系统工具中配置外屏媒体键、桌面隐藏与访达剪切移动", control: .navigation(.tools, label: "打开系统工具"))
         ]),
-        SettingsSection(heading: "电池", rows: [
-            SettingsRow(title: "电池充电保护", description: "接近 80% 时暂停充电，适合长期插电使用", control: .unconfiguredToggle)
-        ]),
-        SettingsSection(heading: "硬件访问", rows: [
-            SettingsRow(title: "降温后自动结束风扇加速", description: "温度回落后交由系统自动调节", control: .unconfiguredToggle),
-            SettingsRow(title: "风扇与充电助手", description: "调节风扇转速和充电上限，安装时需要管理员确认", control: .unconfiguredAction)
+        SettingsSection(heading: "电池与硬件访问", rows: [
+            SettingsRow(title: "电池充电保护、风扇降温与硬件助手", description: "在系统工具中配置充电上限、风扇档位与硬件助手安装", control: .navigation(.tools, label: "打开系统工具"))
         ])
     ]
 
     static let menuSections: [SettingsSection] = [
         SettingsSection(heading: "显示", rows: [
-            SettingsRow(title: "在菜单栏显示本工具", description: "查看 Mac 状态，快速使用常亮和清洁屏幕（未接入，不代表当前已驻留菜单栏）", control: .unconfiguredToggle),
-            SettingsRow(title: "菜单栏显示内容", description: "选择图标、仅网速、运行数据或图标与数据", control: .unconfiguredMenu),
-            SettingsRow(title: "菜单栏形象", description: "形象选项与第三方动画致谢暂无参考图，仅占位", control: .unconfiguredMenu)
+            SettingsRow(title: "菜单栏形象", description: "在设置 › 工具中配置随 CPU 变化的菜单栏动画形象", control: .navigation(.preferencesTools, label: "配置"))
         ]),
         SettingsSection(heading: "交互", rows: [
-            SettingsRow(title: "交换左右键操作", description: "左键打开快捷菜单，右键打开状态面板", control: .unconfiguredToggle)
+            SettingsRow(title: "菜单栏状态面板", description: "查看应用内状态面板与自定义指标", control: .navigation(.menuPanel, label: "打开状态面板"))
         ]),
         SettingsSection(heading: "提醒", rows: [
-            SettingsRow(title: "摄像头麦克风提醒", description: "App 开始使用摄像头或麦克风时提醒，可在通知中单独关闭", control: .unconfiguredToggle)
+            SettingsRow(title: "摄像头麦克风提醒", description: "在系统工具中开启设备监测与系统通知", control: .navigation(.tools, label: "打开系统工具"))
         ])
     ]
 }

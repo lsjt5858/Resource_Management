@@ -1,7 +1,7 @@
 import ApplicationServices
 import SwiftUI
 
-enum PermissionScopeF074: String, CaseIterable {
+enum PermissionScopeF074: String, CaseIterable, Hashable {
     case accessibility, fullDiskAccess, finderAutomation, appManagement, administrator
 
     var title: String {
@@ -23,9 +23,9 @@ enum PermissionScopeF074: String, CaseIterable {
         case .finderAutomation:
             "本页不向 Finder 发送自动化事件。若系统已有记录，可在「系统设置 → 隐私与安全性 → 自动化」查看。"
         case .appManagement:
-            "本应用不更新或删除其他 App。可在「系统设置 → 隐私与安全性 → App 管理」查看。"
+            "状态无法从此处可靠判断。可在「系统设置 → 隐私与安全性 → App 管理」查看。"
         case .administrator:
-            "管理员授权与具体操作有关。本应用不请求管理员授权，也不检查账户角色。"
+            "管理员授权与具体操作有关。需要时由系统单次确认；此处不申请，不检查账户角色。"
         }
     }
 }
@@ -63,10 +63,17 @@ struct PermissionStatusF074 {
 /// Embeddable section for 通用 preferences; it owns neither settings nor navigation.
 struct PermissionStatusF074View: View {
     let preview: Bool
-    @State private var liveStatus = PermissionStatusF074()
+    @ObservedObject private var center = PermissionCenterController.shared
 
-    private var status: PermissionStatusF074 {
-        preview ? .read(preview: true) : liveStatus
+    private func state(for scope: PermissionScopeF074) -> PermissionState {
+        if preview {
+            switch scope {
+            case .accessibility: return .granted
+            case .fullDiskAccess: return .notDetermined
+            case .finderAutomation, .appManagement, .administrator: return .unknown
+            }
+        }
+        return center.state(for: scope)
     }
 
     var body: some View {
@@ -77,28 +84,46 @@ struct PermissionStatusF074View: View {
                     .foregroundStyle(.secondary)
                 if preview { SampleBadge() }
                 Spacer()
-                Button("重新检查辅助功能", action: refresh)
+                Button("重新检查", action: refresh)
                     .controlSize(.small)
                     .disabled(preview)
                     .accessibilityIdentifier("permissionsF074.refresh")
             }
-            Text("只读检查辅助功能。其他权限未核验，状态不代表已授予或已拒绝。")
+            Text("只读检查辅助功能和 Finder 自动化；完全磁盘访问与 App 管理请到系统设置核对，管理员权限按操作授权。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(PermissionScopeF074.allCases, id: \.self) { scope in
                 Divider()
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(scope.title).font(.body.weight(.medium))
+                        InterfaceText(scope.title).font(.body.weight(.medium))
                         Spacer()
-                        Text(status.evidence(for: scope).label)
+                        InterfaceText(state(for: scope).label)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(state(for: scope) == .granted ? Color.green : Color.secondary)
                     }
                     Text(scope.guidance).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if scope == .accessibility {
+                            Button("请求授权") { center.requestAccessibility() }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .disabled(preview)
+                                .accessibilityIdentifier("permissionsF074.request.\(scope.rawValue)")
+                        }
+                        if scope != .administrator { Button("打开系统设置") { center.openSettings(for: scope) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .disabled(preview)
+                            .accessibilityIdentifier("permissionsF074.settings.\(scope.rawValue)") }
+                    }
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("permissionsF074.\(scope.rawValue)")
+            }
+            if !preview, let message = center.lastMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear(perform: refresh)
@@ -106,6 +131,6 @@ struct PermissionStatusF074View: View {
 
     private func refresh() {
         guard !preview else { return }
-        liveStatus = .read(preview: false)
+        center.refresh()
     }
 }

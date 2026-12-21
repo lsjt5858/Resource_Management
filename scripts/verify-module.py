@@ -165,6 +165,45 @@ SWIFT = {
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "control-surface-integration": (
+        "DesktopPresentationTests.ControlSurfaceIntegrationTests/reopeningDeliversPendingPanelToNewWindowExactlyOnce()",
+        "DesktopPresentationTests.ControlSurfaceIntegrationTests/localizedNavigationActuallyRendersDifferentGlyphsOffscreen()",
+        "DesktopPresentationTests.notificationConsentThresholdsAndPreferencesUseAnIsolatedReceiver()",
+        "DesktopPresentationTests.notificationDeliveryDoesNotLatchFailureOrTreatThresholdAsLow()",
+    ),
+    "volume-eject": tuple("DesktopPresentationTests.VolumeEjectTests/" + name + "()" for name in [
+        "volumeEjectRequiresConfirmationAndRejectsSystemVolumes",
+        "volumeEjectCallsUnmountAndReportsFailure",
+    ]),
+    "menu-panel-metrics": tuple("DesktopPresentationTests.MenuPanelMetricsTests/" + name + "()" for name in [
+        "menuPanelMetricsReadsRealSnapshotFields",
+        "menuPanelMetricsKeepsMissingReadingsUnavailable",
+    ]),
+    "privacy-notifications": tuple("DesktopPresentationTests.PrivacyNotificationTests/" + name + "()" for name in [
+        "privacyNotificationsRequirePermissionAndPersist",
+        "privacyNotificationsPostOnNewDeviceUseOnlyWhenEnabled",
+    ]),
+    "keyboard-accessibility": tuple("DesktopPresentationTests.KeyboardAccessibilityF186Tests/" + name + "()" for name in [
+        "keyboardAdjacentNavigatesPrimarySettingsSoftwareAndNetworkGroups",
+        "keyboardDestinationsAndAccessibilityMetadataCoverAllPrimaryAndAuxiliaryPages",
+    ]),
+    "self-update": tuple("DesktopPresentationTests.SelfUpdateTests/" + name + "()" for name in [
+        "selfUpdateChecksLatestStableAndBetaByChannel",
+        "selfUpdateReportsUpToDateFailureAndVersionComparison",
+    ]),
+    "permission-center": tuple("DesktopPresentationTests.PermissionCenterTests/" + name + "()" for name in [
+        "permissionCenterRefreshesAllFiveScopes",
+        "permissionCenterRequestsAccessibilityAndOpensSettings",
+    ]),
+    "menu-bar-status": tuple("DesktopPresentationTests.MenuBarStatusTests/" + name + "()" for name in [
+        "menuBarStatusEnableTickDisableAndPersist",
+        "menuBarStatusClickRoutingRespectsSwapPreference",
+        "menuBarStatusReportsInstallFailure",
+    ]),
+    "app-control-preferences": tuple("DesktopPresentationTests.AppControlPreferencesTests/" + name + "()" for name in [
+        "appControlPreferencesPersistLanguageAIEntryAndFastUninstall",
+        "appControlPreferencesLaunchAtLoginAndDockIconUseBackends",
+    ]),
     "main-menu-quick-actions": tuple("DesktopPresentationTests.MainMenuQuickActionTests/" + name + "()" for name in [
         "mainMenuQuickActionsDispatchEachActionAndRecordOutcome",
         "mainMenuQuickActionsPreserveBlockedAndFailedOutcomes",

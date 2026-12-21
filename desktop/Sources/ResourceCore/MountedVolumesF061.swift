@@ -1,6 +1,7 @@
 import Darwin
 import DiskArbitration
 import Foundation
+import IOKit
 
 /// One read-only snapshot of mounted volumes whose media macOS reports as ejectable.
 public enum MountedVolumesF061 {
@@ -14,6 +15,8 @@ public enum MountedVolumesF061 {
         public let name: String
         public let mountPath: String
         public let kind: Kind
+        // A mount path or BSD name may be reused after unplugging a device.
+        public var mediaID: UInt64? = nil
     }
 
     public enum Snapshot: Equatable, Sendable {
@@ -44,6 +47,7 @@ public enum MountedVolumesF061 {
         let isNetwork: Bool?
         let deviceProtocol: String?
         let deviceModel: String?
+        var mediaID: UInt64? = nil
     }
 
     public static func read() -> Snapshot {
@@ -84,7 +88,7 @@ public enum MountedVolumesF061 {
             volumes.append(.init(
                 name: name.isEmpty ? URL(fileURLWithPath: mount.path, isDirectory: true).lastPathComponent : name,
                 mountPath: mount.path,
-                kind: kind
+                kind: kind, mediaID: metadata.mediaID
             ))
         }
         if incomplete { return volumes.isEmpty ? .unavailable : .partial(volumes) }
@@ -142,6 +146,10 @@ public enum MountedVolumesF061 {
             return number.boolValue
         }
 
+        let media = DADiskCopyIOMedia(disk)
+        var entryID: UInt64 = 0
+        let identity: UInt64? = media != 0 && IORegistryEntryGetRegistryEntryID(media, &entryID) == KERN_SUCCESS ? entryID : nil
+        if media != 0 { IOObjectRelease(media) }
         let volumeURL = fields[kDADiskDescriptionVolumePathKey] as? URL
         return .init(
             mountPath: volumeURL.flatMap { $0.isFileURL ? $0.path : nil },
@@ -150,7 +158,8 @@ public enum MountedVolumesF061 {
             isInternal: flag(kDADiskDescriptionDeviceInternalKey),
             isNetwork: flag(kDADiskDescriptionVolumeNetworkKey),
             deviceProtocol: fields[kDADiskDescriptionDeviceProtocolKey] as? String,
-            deviceModel: fields[kDADiskDescriptionDeviceModelKey] as? String
+            deviceModel: fields[kDADiskDescriptionDeviceModelKey] as? String,
+            mediaID: identity
         )
     }
 }

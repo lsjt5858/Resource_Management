@@ -6,11 +6,14 @@ import UniformTypeIdentifiers
 @main struct ResourceManagementApp: App {
     @NSApplicationDelegateAdaptor(ResourceManagementAppDelegate.self) private var appDelegate
     @StateObject private var exclusionPreferences = CandidateExclusionPreferences()
-    private let statusNotifications = StatusNotificationCoordinatorF070()
+    @StateObject private var preferences = AppControlPreferencesController.shared
+    private let statusNotifications = StatusNoticePolling.shared.coordinator
 
     var body: some Scene {
-        WindowGroup("资源管理") {
-            Dashboard(exclusionPreferences: exclusionPreferences, statusNotifications: statusNotifications).frame(minWidth: 820, minHeight: 530)
+        WindowGroup("资源管理", id: "resource-main") {
+            Dashboard(exclusionPreferences: exclusionPreferences, statusNotifications: statusNotifications)
+                .environment(\.locale, preferences.language.locale)
+                .frame(minWidth: 820, minHeight: 530)
         }
         .defaultSize(width: 1200, height: 768)
         .commands {
@@ -25,7 +28,10 @@ private final class ResourceManagementAppDelegate: NSObject, NSApplicationDelega
         guard let app = notification.object as? NSApplication else { return }
 
         // 通过 swift run 启动的可执行文件需要显式注册为普通应用，才会出现在 Dock。
-        _ = app.setActivationPolicy(.regular)
+        AppControlPreferencesController.shared.restoreDockOnLaunch()
+        _ = MenuBarStatusController.shared
+        PrivacyAlertController.shared.resumeNotificationsIfEnabled()
+        StatusNoticePolling.shared.startIfNeeded()
 
         if let image = projectLogoImage() { app.applicationIconImage = image }
     }
@@ -111,6 +117,9 @@ struct Dashboard: View {
     @State private var navigation: DashboardNavigation
     @State private var menuOpen: Bool
     @StateObject private var mainMenuActions = MainMenuQuickActionController()
+    @StateObject private var appControlPreferences = AppControlPreferencesController.shared
+    @Environment(\.locale) private var interfaceLocale
+    @Environment(\.openWindow) private var openWindow
     @FocusState private var navFocus: NavFocus?
 
     private enum NavFocus: Hashable { case more, tab(DesktopPage), panelClose }
@@ -236,6 +245,11 @@ struct Dashboard: View {
                 }
             }
         }
+        .background { if !preview { DashboardWindowBinding(openNew: { openWindow(id: "resource-main") },
+            showPanel: { navigate(.menuPanel) }) } }
+        .onChange(of: appControlPreferences.showsAIEntry) { _, enabled in
+            if !enabled { aiInventory.stop(); showAIReview = false; setCleanMode(.mac) }
+        }
         .preferredColorScheme(.dark)
         .defaultFocus($navFocus, .tab(visible.primary))
         .focusedSceneValue(\.dashboardNavigate, preview || hasModal ? nil : navigateFromKeyboard)
@@ -350,7 +364,7 @@ struct Dashboard: View {
             navigate(tab)
             navFocus = .tab(tab)
         } label: {
-            Text(tab.title)
+            InterfaceText(tab.title)
                 .font(.system(size: 13, weight: .semibold))
                 .frame(width: 69, height: 35)
                 .background(active ? Color.white.opacity(0.98) : Color.clear, in: Capsule())
@@ -366,6 +380,8 @@ struct Dashboard: View {
         .onKeyPress(.rightArrow) { moveTab(by: 1) }
         .help("聚焦标签后，用左右方向键切换")
         .accessibilityIdentifier("route.\(tab.rawValue)")
+        .accessibilityLabel(InterfaceCopy.text(tab.title, locale: interfaceLocale))
+        .accessibilityHint(DashboardKeyboardF077.accessibilityHint(for: tab))
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -516,9 +532,9 @@ struct Dashboard: View {
                 let board = NSPasteboard.general; board.clearContents(); return board.setString(path, forType: .string)
             }, reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) }))
         } else {
-            CleanOrbitView(mode: cleanMode, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
+            CleanOrbitView(mode: cleanMode, showsAIEntry: preview || appControlPreferences.showsAIEntry, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
                 VStack(spacing: 10) {
-                    Button(cleanMode.action) {
+                    Button(InterfaceCopy.text(cleanMode.action, locale: interfaceLocale)) {
                         startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
                     }
                     .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
@@ -570,7 +586,7 @@ struct Dashboard: View {
             onRetryRules: { _ = exclusionPreferences.reloadRules() },
             onExcludePath: { path in editExclusions { try $0.addPath(path) } },
             onExcludeCategory: { category in editExclusions { $0.setCategory(category, excluded: true) } },
-            onOpenAI: { navigate(.ai) },
+            onOpenAI: appControlPreferences.showsAIEntry ? { navigate(.ai) } : nil,
             interruption: cleanInterruption
         )
 #if DEBUG
@@ -950,7 +966,7 @@ struct Dashboard: View {
         showLocalCleanupReview = false
         showUninstallReview = false
         if page == .ai {
-            guard !inventoryBusy else { return }
+            guard (preview || appControlPreferences.showsAIEntry), !inventoryBusy else { return }
             if navigation.panel != nil { closePanel() }
             if visible != .clean { navigate(.clean) }
             if showProjectReview && busy { stop() }
@@ -959,8 +975,10 @@ struct Dashboard: View {
             return
         }
         if DashboardNavigation.isPanel(page) {
+            let wasSibling = DesktopPage.settingsTabs.contains(page) && navigation.panel.map(DesktopPage.settingsTabs.contains) == true
+                || DesktopPage.networkTabs.contains(page) && navigation.panel.map(DesktopPage.networkTabs.contains) == true
             navigation.open(page)
-            navFocus = .panelClose
+            if !wasSibling { navFocus = .panelClose }
             return
         }
         let previous = visible
