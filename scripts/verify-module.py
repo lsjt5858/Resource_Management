@@ -177,6 +177,18 @@ SWIFT = {
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "ai-tool-db-vacuum": tuple("DesktopPresentationTests.AIToolDatabaseVacuumTests/" + name + "()" for name in [
+        "databaseVacuumRequiresConfirmationChecksRunningAndCreatesBackup",
+        "databaseVacuumBlocksHealthyNotSQLiteUnsafeAndSymlinkTargets",
+        "databaseVacuumRecordsBackendFailure",
+        "databaseVacuumPreviewRendersOffscreenWithoutReadingHost",
+    ]),
+    "ai-tool-uninstall": tuple("DesktopPresentationTests.AIToolUninstallTests/" + name + "()" for name in [
+        "aiToolUninstallAppOnlyKeepsData",
+        "aiToolUninstallRemovesSelectedUniqueDataAndKeepsSharedData",
+        "aiToolUninstallBlocksRunningUnconfirmedUnsafeAndKeepsAppOnDataFailure",
+        "aiToolUninstallPreviewRendersOffscreenWithoutReadingHost",
+    ]),
     "claude-duplicate-cleanup": tuple("DesktopPresentationTests.AIClaudeDuplicateTests/" + name + "()" for name in [
         "claudeDuplicateScanKeepsNewestAndListsOlderCopies",
         "claudeDuplicateExecuteMovesSelectedToTrashAndRequiresConfirmation",
