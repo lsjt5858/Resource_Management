@@ -38,6 +38,8 @@ struct AIReviewPage: View {
                 AIWorktreeView(preview: preview)
                 Divider()
                 AISessionCleanupView(preview: preview)
+                Divider()
+                AIClaudeDuplicateView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)

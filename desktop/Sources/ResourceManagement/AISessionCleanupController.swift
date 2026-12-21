@@ -158,6 +158,8 @@ final class AISessionCleanupController: ObservableObject {
              ("Codex", ".codex/archived_sessions"),
              ("Pi", ".pi/agent/sessions"):
             return true
+        case ("Cursor 文本副本", ".cursor/projects"):
+            return record.id.contains("/agent-transcripts/")
         default:
             return false
         }

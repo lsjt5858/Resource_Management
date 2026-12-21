@@ -126,6 +126,44 @@ import Vision
         #expect(wrongTool[".codex/sessions/old.jsonl"]?.title.contains("候选已变化") == true)
     }
 
+    @Test func sessionCleanupScansCursorTranscriptsOnly() async throws {
+        let (root, home, trash) = try makeHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now.addingTimeInterval(-40 * 86_400)
+        let recent = now.addingTimeInterval(-1 * 86_400)
+        let transcript = try writeSession(
+            ".cursor/projects/ws1/agent-transcripts/chat-1/chat-1.jsonl",
+            in: home,
+            modified: old
+        )
+        _ = try writeSession(
+            ".cursor/projects/ws1/agent-transcripts/chat-2/chat-2.jsonl",
+            in: home,
+            modified: recent
+        )
+        let unrelated = try writeSession(".cursor/projects/ws1/other.jsonl", in: home, modified: old)
+
+        let (controller, trashed) = makeController(home: home, trash: trash, now: now)
+        let report = await controller.scan(days: 30)
+        #expect(report.candidates.map(\.id) == [
+            ".cursor/projects/ws1/agent-transcripts/chat-1/chat-1.jsonl"
+        ])
+        #expect(report.candidates.first?.tool == "Cursor 文本副本")
+        #expect(!report.candidates.contains { $0.id.hasSuffix("other.jsonl") })
+
+        let results = controller.execute(
+            tool: "Cursor 文本副本",
+            days: 30,
+            selectedIDs: [".cursor/projects/ws1/agent-transcripts/chat-1/chat-1.jsonl"],
+            confirmed: true
+        )
+        #expect(results[".cursor/projects/ws1/agent-transcripts/chat-1/chat-1.jsonl"] == .movedToTrash)
+        #expect(!FileManager.default.fileExists(atPath: transcript.path))
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+        #expect(trashed() == ["chat-1.jsonl"])
+    }
+
     @Test func sessionCleanupSkipsSymlinksAndReportsIncomplete() async throws {
         let (root, home, trash) = try makeHome()
         defer { try? FileManager.default.removeItem(at: root) }

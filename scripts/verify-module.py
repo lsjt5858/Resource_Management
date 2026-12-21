@@ -173,8 +173,15 @@ SWIFT = {
     "ai-session-cleanup": tuple("DesktopPresentationTests.AISessionCleanupTests/" + name + "()" for name in [
         "sessionCleanupScansClaudeCodexPiAndMovesSelectedToTrash",
         "sessionCleanupRequiresConfirmationAndRevalidatesRetention",
+        "sessionCleanupScansCursorTranscriptsOnly",
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
+    ]),
+    "claude-duplicate-cleanup": tuple("DesktopPresentationTests.AIClaudeDuplicateTests/" + name + "()" for name in [
+        "claudeDuplicateScanKeepsNewestAndListsOlderCopies",
+        "claudeDuplicateExecuteMovesSelectedToTrashAndRequiresConfirmation",
+        "claudeDuplicateBlocksMissingOrChangedKeptCopy",
+        "claudeDuplicatePreviewRendersOffscreenWithoutReadingHost",
     ]),
     "cleanup-selection": tuple("DesktopPresentationTests.CleanupSelectionTests/" + name + "()" for name in [
         "cleanupSelectionMovesHomeTargetsToTrashAndKeepsTrashItems",

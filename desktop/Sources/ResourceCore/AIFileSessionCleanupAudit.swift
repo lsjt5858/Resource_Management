@@ -1,15 +1,16 @@
 import Darwin
 import Foundation
 
-/// F124 / F126 / F159 · 文件型 AI 会话历史只读扫描。
+/// F124 / F126 / F157 / F159 · 文件型 AI 历史只读扫描。
 ///
-/// 固定扫描四类文件型会话目录（相对 `root`）：
+/// 固定扫描：
 /// - Claude Code：`.claude/projects`
 /// - Codex：`.codex/sessions`、`.codex/archived_sessions`
 /// - Pi：`.pi/agent/sessions`
+/// - Cursor 对话文本副本：`.cursor/projects/**/agent-transcripts/**.jsonl`
 ///
 /// 只读取 `.jsonl` 普通文件的元数据（最后修改时间与逻辑大小），不读取对话正文；
-/// 符号链接与特殊文件不跟随；受条目上限与时间预算约束。Cursor 等数据库型历史不在此范围。
+/// 符号链接与特殊文件不跟随；受条目上限与时间预算约束。Cursor 聊天数据库与登录状态不在本范围。
 public enum AIFileSessionCleanupAudit {
     public struct Session: Identifiable, Equatable, Sendable {
         public let id: String
@@ -58,10 +59,11 @@ public enum AIFileSessionCleanupAudit {
         }
     }
 
-    public static let tools = ["Claude Code", "Codex", "Pi"]
-    public static let note = "仅处理文件型会话历史（Claude Code、Codex、Pi）；Cursor 等数据库型历史需单独处理。只读取会话元数据，不读取对话正文。"
+    public static let tools = ["Claude Code", "Codex", "Pi", "Cursor 文本副本"]
+    public static let note = "仅处理文件型历史（Claude Code、Codex、Pi）与 Cursor 对话文本副本；Cursor 聊天数据库与退出登录需单独处理。只读取文件元数据，不读取对话正文。"
 
     private static let piSource = ".pi/agent/sessions"
+    private static let cursorSource = ".cursor/projects"
     private static let maxDepth = 32
     private static let maxNotes = 64
 
@@ -81,8 +83,25 @@ public enum AIFileSessionCleanupAudit {
                 logicalBytes: $0.logicalBytes
             )
         }
-        let pi = scanPi(root: root, days: effectiveDays, now: now)
-        sessions += pi.candidates
+        let pi = scanFixedDirectory(
+            root: root,
+            components: [".pi", "agent", "sessions"],
+            tool: "Pi",
+            source: piSource,
+            days: effectiveDays,
+            now: now,
+            include: { _ in true }
+        )
+        let cursor = scanFixedDirectory(
+            root: root,
+            components: [".cursor", "projects"],
+            tool: "Cursor 文本副本",
+            source: cursorSource,
+            days: effectiveDays,
+            now: now,
+            include: { $0.contains("/agent-transcripts/") }
+        )
+        sessions += pi.candidates + cursor.candidates
         sessions.sort { lhs, rhs in
             let left = lhs.lastModified ?? .distantPast
             let right = rhs.lastModified ?? .distantPast
@@ -92,15 +111,15 @@ public enum AIFileSessionCleanupAudit {
         let candidateBytes = sessions.reduce(UInt64(0)) { saturatingAdd($0, $1.logicalBytes ?? 0) }
         return Report(
             retentionDays: effectiveDays,
-            scannedCount: base.scannedCount + pi.scannedCount,
-            scannedBytes: saturatingAdd(base.scannedBytes, pi.scannedBytes),
+            scannedCount: base.scannedCount + pi.scannedCount + cursor.scannedCount,
+            scannedBytes: saturatingAdd(saturatingAdd(base.scannedBytes, pi.scannedBytes), cursor.scannedBytes),
             candidates: sessions,
             candidateBytes: candidateBytes,
-            incomplete: base.incomplete + pi.incomplete
+            incomplete: base.incomplete + pi.incomplete + cursor.incomplete
         )
     }
 
-    private struct PiScan {
+    private struct DirectoryScan {
         var scannedCount = 0
         var scannedBytes: UInt64 = 0
         var candidates: [Session] = []
@@ -115,28 +134,36 @@ public enum AIFileSessionCleanupAudit {
         }
     }
 
-    private static func scanPi(root: URL, days: Int, now: Date) -> PiScan {
-        var state = PiScan()
+    private static func scanFixedDirectory(
+        root: URL,
+        components: [String],
+        tool: String,
+        source: String,
+        days: Int,
+        now: Date,
+        include: @escaping (String) -> Bool
+    ) -> DirectoryScan {
+        var state = DirectoryScan()
         guard root.isFileURL else {
-            state.note("根目录路径无效，未检查 Pi 会话")
+            state.note("根目录路径无效，未检查 \(source)")
             return state
         }
         let rootPath = root.standardizedFileURL.path
         let rootFD = rootPath.withCString { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) }
         guard rootFD >= 0 else {
-            state.note("无法打开主目录，未检查 Pi 会话")
+            state.note("无法打开主目录，未检查 \(source)")
             return state
         }
         defer { close(rootFD) }
         var current = rootFD
         var owned: Int32 = -1
         defer { if owned >= 0 { close(owned) } }
-        for component in [".pi", "agent", "sessions"] {
+        for component in components {
             let next = openat(current, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             if next < 0 {
                 let code = errno
                 if code == ENOENT { return state }
-                state.note("无法读取 \(piSource)：\(failureReason(code))")
+                state.note("无法读取 \(source)：\(failureReason(code))")
                 return state
             }
             if owned >= 0 { close(owned) }
@@ -144,24 +171,30 @@ public enum AIFileSessionCleanupAudit {
             current = next
         }
         let threshold = Double(days) * 86_400
-        walkPi(
+        walkJSONL(
             fd: current,
-            relativeDirectory: piSource,
+            relativeDirectory: source,
             depth: 0,
             threshold: threshold,
             now: now,
+            tool: tool,
+            source: source,
+            include: include,
             state: &state
         )
         return state
     }
 
-    private static func walkPi(
+    private static func walkJSONL(
         fd: Int32,
         relativeDirectory: String,
         depth: Int,
         threshold: TimeInterval,
         now: Date,
-        state: inout PiScan
+        tool: String,
+        source: String,
+        include: (String) -> Bool,
+        state: inout DirectoryScan
     ) {
         if state.stopped { return }
         if Task.isCancelled {
@@ -170,18 +203,18 @@ public enum AIFileSessionCleanupAudit {
             return
         }
         if depth >= maxDepth {
-            state.note("达到目录深度上限，部分 Pi 会话未检查")
+            state.note("达到目录深度上限，部分 \(source) 未检查")
             return
         }
         if ProcessInfo.processInfo.systemUptime >= state.deadline {
-            state.note("超过时间预算，部分 Pi 会话未检查")
+            state.note("超过时间预算，部分 \(source) 未检查")
             state.stopped = true
             return
         }
         let copy = dup(fd)
         guard copy >= 0, let dir = fdopendir(copy) else {
             if copy >= 0 { close(copy) }
-            state.note("部分 Pi 会话目录无法读取")
+            state.note("部分 \(source) 目录无法读取")
             return
         }
         defer { closedir(dir) }
@@ -193,31 +226,33 @@ public enum AIFileSessionCleanupAudit {
                 return
             }
             if ProcessInfo.processInfo.systemUptime >= state.deadline {
-                state.note("超过时间预算，部分 Pi 会话未检查")
+                state.note("超过时间预算，部分 \(source) 未检查")
                 state.stopped = true
                 return
             }
             errno = 0
             guard let entry = readdir(dir) else {
-                if errno != 0 { state.note("部分 Pi 会话目录无法读取") }
+                if errno != 0 { state.note("部分 \(source) 目录无法读取") }
                 return
             }
             let name = entryName(entry)
             if name == "." || name == ".." { continue }
             guard state.entriesRemaining > 0 else {
-                state.note("达到条目上限，部分 Pi 会话未检查")
+                state.note("达到条目上限，部分 \(source) 未检查")
                 state.stopped = true
                 return
             }
             state.entriesRemaining -= 1
             var info = stat()
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
-                state.note("部分 Pi 会话条目元数据无法读取")
+                state.note("部分 \(source) 条目元数据无法读取")
                 continue
             }
             switch info.st_mode & S_IFMT {
             case S_IFREG:
                 guard name.hasSuffix(".jsonl") else { continue }
+                let relative = relativeDirectory + "/" + name
+                guard include(relative) else { continue }
                 let bytes = UInt64(max(0, info.st_size))
                 state.scannedCount += 1
                 state.scannedBytes = saturatingAdd(state.scannedBytes, bytes)
@@ -225,34 +260,37 @@ public enum AIFileSessionCleanupAudit {
                 guard let modified, now.timeIntervalSince(modified) >= threshold else { continue }
                 state.candidates.append(
                     Session(
-                        id: relativeDirectory + "/" + name,
-                        tool: "Pi",
-                        source: piSource,
+                        id: relative,
+                        tool: tool,
+                        source: source,
                         lastModified: modified,
                         logicalBytes: bytes
                     )
                 )
             case S_IFDIR:
                 if depth + 1 >= maxDepth {
-                    state.note("达到目录深度上限，部分 Pi 会话未检查")
+                    state.note("达到目录深度上限，部分 \(source) 未检查")
                     continue
                 }
                 let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 if child < 0 {
                     let code = errno
                     if code == ELOOP {
-                        state.note("跳过 Pi 会话符号链接")
+                        state.note("跳过 \(source) 符号链接")
                     } else {
-                        state.note("部分 Pi 会话目录无法读取")
+                        state.note("部分 \(source) 目录无法读取")
                     }
                     continue
                 }
-                walkPi(
+                walkJSONL(
                     fd: child,
                     relativeDirectory: relativeDirectory + "/" + name,
                     depth: depth + 1,
                     threshold: threshold,
                     now: now,
+                    tool: tool,
+                    source: source,
+                    include: include,
                     state: &state
                 )
                 close(child)

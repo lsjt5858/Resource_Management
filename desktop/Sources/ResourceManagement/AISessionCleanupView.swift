@@ -47,6 +47,13 @@ struct AISessionCleanupView: View {
             source: ".pi/agent/sessions",
             lastModified: Date(timeIntervalSince1970: 1_700_200_000),
             logicalBytes: 32_000
+        ),
+        AIFileSessionCleanupAudit.Session(
+            id: ".cursor/projects/example/agent-transcripts/chat-1/chat-1.jsonl",
+            tool: "Cursor 文本副本",
+            source: ".cursor/projects",
+            lastModified: Date(timeIntervalSince1970: 1_700_300_000),
+            logicalBytes: 24_000
         )
     ]
 }
@@ -100,7 +107,7 @@ private struct AISessionCleanupLiveContent: View {
             }
             Button("取消", role: .cancel) { showConfirm = false }
         } message: {
-            Text("将把所选会话文件移到废纸篓，可从废纸篓恢复；清理后对应对话可能无法在原工具中继续（尤其 Codex）。不涉及 Cursor 等数据库型历史。")
+            Text("将把所选文件移到废纸篓，可从废纸篓恢复；清理后对应对话可能无法在原工具中继续（尤其 Codex）。Cursor 仅处理对话文本副本，不清空聊天数据库或退出登录。")
         }
     }
 
@@ -165,7 +172,7 @@ private struct AISessionCleanupContent: View {
                     .disabled(preview || busy || selected.isEmpty)
                     .accessibilityIdentifier("ai.sessionCleanup.move")
             }
-            Text("按保留期扫描并清理文件型会话历史：Claude Code、Codex、Pi；不读取对话正文，不处理 Cursor 等数据库型历史。")
+            Text("按保留期扫描并清理文件型历史（Claude Code、Codex、Pi）与 Cursor 对话文本副本；不读取对话正文，不处理 Cursor 聊天数据库或登录状态。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
