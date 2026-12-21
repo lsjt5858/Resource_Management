@@ -177,6 +177,18 @@ SWIFT = {
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "codex-image-cleanup": tuple("DesktopPresentationTests.CodexImageCleanupTests/" + name + "()" for name in [
+        "codexImageScanListsOnlyUnreferencedSessionFolders",
+        "codexImageExecuteMovesSelectedFolderAndRequiresConfirmation",
+        "codexImageRechecksReferencesSkipsSymlinksAndBlocksUnsafePath",
+        "codexImagePreviewRendersOffscreenWithoutReadingHost",
+    ]),
+    "periodic-maintenance": tuple("DesktopPresentationTests.PeriodicMaintenanceTests/" + name + "()" for name in [
+        "periodicMaintenanceSkipsUnavailableUnconfirmedAndEmptyScopes",
+        "periodicMaintenanceRunsSelectedScopesAndReportsFailure",
+        "periodicMaintenanceBackendUsesFixedPeriodicCommand",
+        "periodicMaintenancePreviewRendersOffscreenWithoutRunningCommand",
+    ]),
     "wifi-low-latency": tuple("DesktopPresentationTests.WiFiLowLatencyTests/" + name + "()" for name in [
         "wifiLowLatencyRequiresConfirmationAndUpdatesState",
         "wifiLowLatencyBackendUsesFixedIfconfigCommand",
