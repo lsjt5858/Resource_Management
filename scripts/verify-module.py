@@ -177,6 +177,23 @@ SWIFT = {
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "display-power": tuple("DesktopPresentationTests.DisplayPowerTests/" + name + "()" for name in [
+        "displayPowerTurnsOffOneAndKeepsAtLeastOneOn",
+        "displayPowerRestoresAllAndReportsCaptureFailure",
+        "displayPowerPreviewRendersOffscreenWithoutCapturingDisplays",
+    ]),
+    "external-display-control": tuple("DesktopPresentationTests.ExternalDisplayControlTests/" + name + "()" for name in [
+        "externalDisplayControlDefaultsOffRequiresAccessibilityAndPersists",
+        "externalDisplayControlAdjustsBrightnessVolumeAndMuteByPointerDisplay",
+        "externalDisplayBackendUsesFixedHelperProtocol",
+        "externalDisplayControlPreviewRendersOffscreenWithoutInstallingTap",
+    ]),
+    "hardware-helper-install": tuple("DesktopPresentationTests.HardwareHelperInstallTests/" + name + "()" for name in [
+        "helperInstallerRequiresConfirmationRestoresBeforeReinstallAndRemove",
+        "helperInstallerBlocksWhenRestoreFailsAndReportsFailure",
+        "helperInstallerBackendUsesFixedAdminCommandsAndRequiresSource",
+        "helperInstallerPreviewRendersOffscreenWithoutAdminPrompt",
+    ]),
     "tool-db-conversation-cleanup": tuple("DesktopPresentationTests.ToolDatabaseConversationCleanupTests/" + name + "()" for name in [
         "toolDatabaseCleanupRequiresConfirmationAndCodexQuitThenClearsSelected",
         "toolDatabaseCleanupHandlesEmptyUnknownAndFailure",

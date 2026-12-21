@@ -32,6 +32,7 @@ struct SettingsAuxiliaryView: View {
                             GlobalShortcutSettingsView(preview: preview)
                             FinderCutMoveSettingsView(preview: preview)
                             MenuBarRunnerSettingsView(preview: preview)
+                            HardwareHelperInstallView(preview: preview)
                         }
                     }
                     ForEach(sections, id: \.heading) { section in

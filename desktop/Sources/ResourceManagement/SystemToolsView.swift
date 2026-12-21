@@ -26,6 +26,10 @@ struct SystemToolsView: View {
                     Divider()
                     BatteryChargeLimitToolView(preview: preview)
                     Divider()
+                    DisplayPowerToolView(preview: preview)
+                    Divider()
+                    ExternalDisplayControlToolView(preview: preview)
+                    Divider()
                     PrivacyAlertToolView(preview: preview)
                     Divider()
                     Text("以下系统工具尚未接入。")
@@ -55,10 +59,7 @@ struct SystemToolsView: View {
 
     private var rows: [ChecklistRow] {
         [
-            ChecklistRow(title: "维护任务与结果报告", description: "逐项说明可执行的维护动作与读取结果，暂不运行。"),
-            ChecklistRow(title: "硬件助手安装与移除", description: "风扇与充电控制已通过固定助手协议接入；助手安装与移除尚未接入。"),
-            ChecklistRow(title: "合盖与快捷键", description: "保持常亮与清洁屏幕已接入；合盖防睡眠与快捷键尚未接入。"),
-            ChecklistRow(title: "外接显示器工具", description: "桌面隐藏已接入；外屏开关与外屏亮度音量尚未接入。")
+            ChecklistRow(title: "合盖防睡眠", description: "保持常亮与清洁屏幕已接入；合盖防睡眠需管理员权限尚未接入。")
         ]
     }
 }
