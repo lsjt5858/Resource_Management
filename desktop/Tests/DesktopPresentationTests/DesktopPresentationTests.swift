@@ -15,7 +15,7 @@ import Testing
         #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .preferencesTools, .speed])
     }
 
-    @MainActor @Test func mainMenuKeepsStableOrderAndDoesNotDispatchUnwiredActions() {
+    @MainActor @Test func mainMenuKeepsStableOrderAndWiresQuickActions() {
         let entries = MainMenuDropdown.entries
         let groupHeads = entries.filter(\.dividerBefore).map(\.id)
         #expect(entries.map(\.id) == [
@@ -24,14 +24,14 @@ import Testing
         ])
         #expect(Set(entries.map(\.id)).count == entries.count)
         #expect(groupHeads == ["network", "settings"])
-        #expect(entries.compactMap(\.route) == [.network, .ai, .diagnostics, .preferencesGeneral, .about])
+        #expect(entries.compactMap(\.route) == [.network, .ai, .diagnostics, .preferencesGeneral, .updates, .about])
+        #expect(entries.compactMap(\.quickAction) == [.keepAwake, .cleanScreen, .externalDisplay, .fanCooling, .hideDesktop])
+        #expect(entries.allSatisfy { $0.isAvailable })
+        #expect(MainMenuDropdown.enabledIDs == entries.map(\.id))
         let tools = SettingsAuxiliaryView.toolsSections.flatMap(\.rows).first { $0.title == "系统工具" }
         var routed: DesktopPage?
         tools?.performNavigation { routed = $0 }
         #expect(routed == .tools)
-        #expect(entries.filter { $0.route == nil }.map(\.id) == [
-            "keepAwake", "cleanScreen", "externalDisplay", "fanCooling", "hideDesktop", "appUpdate"
-        ])
     }
 
     struct Record: Codable {

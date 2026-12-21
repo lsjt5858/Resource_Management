@@ -165,6 +165,11 @@ SWIFT = {
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "main-menu-quick-actions": tuple("DesktopPresentationTests.MainMenuQuickActionTests/" + name + "()" for name in [
+        "mainMenuQuickActionsDispatchEachActionAndRecordOutcome",
+        "mainMenuQuickActionsPreserveBlockedAndFailedOutcomes",
+        "mainMenuEntriesExposeAllQuickActionsAndUpdateRoute",
+    ]),
     "operation-queue-center": tuple("DesktopPresentationTests.OperationQueueCenterTests/" + name + "()" for name in [
         "queueRunsOperationsSeriallyInFIFOAndReportsActiveWait",
         "queueCancelsOnlyWaitingTickets",

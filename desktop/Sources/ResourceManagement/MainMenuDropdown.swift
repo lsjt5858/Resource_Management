@@ -1,16 +1,15 @@
 import ResourceCore
 import SwiftUI
 
-/// Dropdown opened from the logo button (reference 02). Entries without a
-/// dedicated route are disabled system commands: this pass never registers a
-/// real menu-bar agent, brightness/screen/display/fan action, license flow or
-/// a third-party updater.
+/// Dropdown opened from the logo button (reference 02). System quick actions
+/// call their real controllers; routed entries navigate to their pages.
 struct MainMenuDropdown: View {
     let navigate: (DesktopPage) -> Void
+    var onQuickAction: (MainMenuQuickAction) -> Void = { _ in }
     var onDismiss: () -> Void = {}
     @FocusState private var focusedID: String?
 
-    static var enabledIDs: [String] { entries.filter { $0.route != nil }.map(\.id) }
+    static var enabledIDs: [String] { entries.filter(\.isAvailable).map(\.id) }
 
     static func step(from current: String?, by offset: Int) -> String? {
         let ids = enabledIDs
@@ -26,29 +25,35 @@ struct MainMenuDropdown: View {
         let title: String
         let icon: String
         let route: DesktopPage?
+        let quickAction: MainMenuQuickAction?
         let dividerBefore: Bool
 
-        init(_ id: String, _ title: String, _ icon: String, route: DesktopPage? = nil, dividerBefore: Bool = false) {
+        var isAvailable: Bool { route != nil || quickAction != nil }
+
+        init(_ id: String, _ title: String, _ icon: String,
+             route: DesktopPage? = nil, quickAction: MainMenuQuickAction? = nil,
+             dividerBefore: Bool = false) {
             self.id = id
             self.title = title
             self.icon = icon
             self.route = route
+            self.quickAction = quickAction
             self.dividerBefore = dividerBefore
         }
     }
 
     // Stable identities survive Dashboard redraws and do not depend on translated labels.
     static let entries: [Entry] = [
-        Entry("keepAwake", "保持常亮", "cup.and.saucer"),
-        Entry("cleanScreen", "清洁屏幕", "sparkles"),
-        Entry("externalDisplay", "关闭外屏", "display.2"),
-        Entry("fanCooling", "风扇降温", "fan"),
-        Entry("hideDesktop", "隐藏桌面", "desktopcomputer"),
+        Entry("keepAwake", "保持常亮", "cup.and.saucer", quickAction: .keepAwake),
+        Entry("cleanScreen", "清洁屏幕", "sparkles", quickAction: .cleanScreen),
+        Entry("externalDisplay", "关闭外屏", "display.2", quickAction: .externalDisplay),
+        Entry("fanCooling", "风扇降温", "fan", quickAction: .fanCooling),
+        Entry("hideDesktop", "隐藏桌面", "desktopcomputer", quickAction: .hideDesktop),
         Entry("network", "网络与测速", "speedometer", route: .network, dividerBefore: true),
         Entry("ai", "AI 工具清理", "moon", route: .ai),
         Entry("diagnostics", "运行诊断", "stethoscope", route: .diagnostics),
         Entry("settings", "设置", "gearshape", route: .preferencesGeneral, dividerBefore: true),
-        Entry("appUpdate", "检查更新", "arrow.clockwise"),
+        Entry("appUpdate", "检查更新", "arrow.clockwise", route: .updates),
         Entry("about", "关于本应用", "info.circle", route: .about)
     ]
 
@@ -74,8 +79,14 @@ struct MainMenuDropdown: View {
         .onKeyPress(.upArrow) { focusedID = Self.step(from: focusedID, by: -1); return .handled }
         .onKeyPress(.downArrow) { focusedID = Self.step(from: focusedID, by: 1); return .handled }
         .onKeyPress(.return) {
-            guard let route = Self.entries.first(where: { $0.id == focusedID })?.route else { return .ignored }
-            navigate(route)
+            guard let entry = Self.entries.first(where: { $0.id == focusedID }) else { return .ignored }
+            if let route = entry.route {
+                navigate(route)
+            } else if let quickAction = entry.quickAction {
+                onQuickAction(quickAction)
+            } else {
+                return .ignored
+            }
             return .handled
         }
         .onExitCommand(perform: onDismiss)
@@ -83,17 +94,23 @@ struct MainMenuDropdown: View {
 
     private func menuEntry(_ entry: Entry) -> some View {
         Button {
-            guard let route = entry.route else { return }
-            navigate(route)
+            guard entry.isAvailable else { return }
+            if let route = entry.route {
+                navigate(route)
+            } else if let quickAction = entry.quickAction {
+                onQuickAction(quickAction)
+            }
         } label: {
-            MenuRowLabel(entry: entry, available: entry.route != nil, highlighted: focusedID == entry.id)
+            MenuRowLabel(entry: entry, available: entry.isAvailable, highlighted: focusedID == entry.id)
         }
         .buttonStyle(.plain)
-        .focusable(entry.route != nil)
+        .focusable(entry.isAvailable)
         .focused($focusedID, equals: entry.id)
-        .disabled(entry.route == nil)
-        .accessibilityIdentifier(entry.route.map { "route.\($0.rawValue)" } ?? "menu.disabled.\(entry.id)")
-        .accessibilityLabel(entry.route == nil ? "\(entry.title)：未接入" : entry.title)
+        .disabled(!entry.isAvailable)
+        .accessibilityIdentifier(entry.route.map { "route.\($0.rawValue)" }
+            ?? entry.quickAction.map { "menu.action.\($0.rawValue)" }
+            ?? "menu.disabled.\(entry.id)")
+        .accessibilityLabel(entry.isAvailable ? entry.title : "\(entry.title)：未接入")
     }
 
     private struct MenuRowLabel: View {

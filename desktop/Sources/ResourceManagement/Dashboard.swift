@@ -110,6 +110,7 @@ struct Dashboard: View {
 
     @State private var navigation: DashboardNavigation
     @State private var menuOpen: Bool
+    @StateObject private var mainMenuActions = MainMenuQuickActionController()
     @FocusState private var navFocus: NavFocus?
 
     private enum NavFocus: Hashable { case more, tab(DesktopPage), panelClose }
@@ -299,6 +300,16 @@ struct Dashboard: View {
                 MainMenuDropdown(navigate: { page in
                     closeMenu()
                     navigate(page)
+                }, onQuickAction: { action in
+                    closeMenu()
+                    guard !preview else { return }
+                    let outcome = mainMenuActions.perform(action)
+                    switch outcome {
+                    case .completed:
+                        issue = nil
+                    case .blocked(let reason), .failed(let reason):
+                        issue = reason
+                    }
                 }, onDismiss: closeMenu)
                     .fixedSize()
                     .offset(x: -4, y: 50)

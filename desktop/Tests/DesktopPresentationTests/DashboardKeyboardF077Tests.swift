@@ -31,11 +31,12 @@ import Testing
     #expect(navigation.panel == nil && navigation.primaryRoute == .status)
 }
 
-@MainActor @Test func menuKeyboardSkipsUnwiredActionsAndWrapsBetweenAvailableItems() {
-    #expect(MainMenuDropdown.step(from: nil, by: 1) == "network")
-    #expect(MainMenuDropdown.step(from: "settings", by: 1) == "about")
-    #expect(MainMenuDropdown.step(from: "about", by: 1) == "network")
-    #expect(MainMenuDropdown.step(from: "network", by: -1) == "about")
+@MainActor @Test func menuKeyboardWrapsBetweenAvailableItems() {
+    #expect(MainMenuDropdown.step(from: nil, by: 1) == "keepAwake")
+    #expect(MainMenuDropdown.step(from: "settings", by: 1) == "appUpdate")
+    #expect(MainMenuDropdown.step(from: "appUpdate", by: 1) == "about")
+    #expect(MainMenuDropdown.step(from: "about", by: 1) == "keepAwake")
+    #expect(MainMenuDropdown.step(from: "keepAwake", by: -1) == "about")
 }
 
 @Test func f077RefreshShortcutNeverStartsAnUnsupportedReadOrInterruptsAnActiveOne() {
