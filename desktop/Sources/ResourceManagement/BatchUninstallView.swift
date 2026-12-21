@@ -9,6 +9,7 @@ struct BatchUninstallView: View {
     @StateObject private var controller: BatchUninstallController
     @State private var scanning: Set<String> = []
     @State private var confirming = false
+    @State private var executing = false
 
     init(apps: [InstalledApp], preview: Bool) {
         self.preview = preview
@@ -50,7 +51,7 @@ struct BatchUninstallView: View {
                 if preview { SampleBadge() }
                 Spacer(minLength: 12)
                 Button("执行所选批量操作") { confirming = true }
-                    .disabled(preview || !plan.canProceed)
+                    .disabled(preview || executing || !plan.canProceed)
                     .accessibilityIdentifier("uninstall.batch.execute")
             }
             Text("同批逐项选择「卸载并清理所选数据」或「仅清理数据（保留程序）」；仅清理数据不会移除应用包；数据候选来自只读残留检查，执行前再次校验固定用户数据目录。")
@@ -123,8 +124,12 @@ struct BatchUninstallView: View {
             titleVisibility: .visible
         ) {
             Button("执行", role: .destructive) {
-                _ = controller.execute()
                 confirming = false
+                executing = true
+                Task { @MainActor in
+                    _ = await controller.executeQueued()
+                    executing = false
+                }
             }
             Button("取消", role: .cancel) { confirming = false }
         } message: {

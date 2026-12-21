@@ -32,6 +32,8 @@ struct MaintenanceAuditPage: View {
                 header
                 MaintenanceTaskCenterView(preview: preview)
                 Divider()
+                OperationQueueView(preview: preview)
+                Divider()
                 launchdSection
                 Divider()
                 BrokenLoginItemCleanupView(preview: preview)

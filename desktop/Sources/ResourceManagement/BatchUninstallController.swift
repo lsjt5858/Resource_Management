@@ -226,6 +226,22 @@ final class BatchUninstallController: ObservableObject {
         return UninstallBatchPlanner.makePlan(requests)
     }
 
+    /// 通过共享操作队列执行批量卸载：与清理、优化、更新等独占操作互斥排队。
+    func executeQueued() async -> [String: BatchUninstallItemResult] {
+        var output: [String: BatchUninstallItemResult] = [:]
+        _ = await OperationQueueCenterController.shared.enqueue(
+            kind: .uninstall,
+            title: "批量卸载与仅清理数据"
+        ) { @MainActor in
+            output = self.execute()
+            if output.isEmpty {
+                return .skipped(self.lastMessage ?? "批量计划尚未就绪。")
+            }
+            return .completed("已处理 \(output.count) 个应用")
+        }
+        return output
+    }
+
     @discardableResult
     func execute() -> [String: BatchUninstallItemResult] {
         let selectedApps = apps.filter { selectedAppIDs.contains($0.id) }

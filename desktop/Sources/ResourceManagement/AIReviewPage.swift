@@ -36,6 +36,8 @@ struct AIReviewPage: View {
                 AIDataOccupancyView(preview: preview)
                 Divider()
                 AIWorktreeView(preview: preview)
+                Divider()
+                AISessionCleanupView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)

@@ -165,6 +165,17 @@ SWIFT = {
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "operation-queue-center": tuple("DesktopPresentationTests.OperationQueueCenterTests/" + name + "()" for name in [
+        "queueRunsOperationsSeriallyInFIFOAndReportsActiveWait",
+        "queueCancelsOnlyWaitingTickets",
+        "operationQueuePreviewRendersOffscreenWithoutRunningOperations",
+    ]),
+    "ai-session-cleanup": tuple("DesktopPresentationTests.AISessionCleanupTests/" + name + "()" for name in [
+        "sessionCleanupScansClaudeCodexPiAndMovesSelectedToTrash",
+        "sessionCleanupRequiresConfirmationAndRevalidatesRetention",
+        "sessionCleanupSkipsSymlinksAndReportsIncomplete",
+        "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
+    ]),
     "cleanup-selection": tuple("DesktopPresentationTests.CleanupSelectionTests/" + name + "()" for name in [
         "cleanupSelectionMovesHomeTargetsToTrashAndKeepsTrashItems",
         "cleanupSelectionRequiresSeparatePermanentConfirmationAndRejectsUnsafeTargets",
