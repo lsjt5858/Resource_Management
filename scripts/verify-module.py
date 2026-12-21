@@ -196,6 +196,17 @@ SWIFT = {
         "optimizeTaskStorageViewsPreviewShowDeterministicSamplesWithoutReadingHost",
         "optimizeTaskStorageViewsLiveStartEmptyAndDoNotAutoScan",
     ]]),
+    "maintenance-task-center": tuple("DesktopPresentationTests.MaintenanceTaskCenterTests/" + name + "()" for name in [
+        "memoryCleanupSkipsNormalPressureAndRunsPurgeWhenLow",
+        "maintenanceTaskCenterRunsSpecsAndBuildsGroupedReport",
+        "maintenanceTaskCenterPreviewRendersOffscreenWithoutRunningTasks",
+    ]),
+    "process-stop": tuple("DesktopPresentationTests.ProcessStopTests/" + name + "()" for name in [
+        "stopSendsSignalAfterIdentityMatches",
+        "stopBlocksIdentityChangesMissingProtectedAndInvalidProcesses",
+        "stopReportsSignalFailureAndStopsOnlyAllowedSelectedProcesses",
+        "previewRendersOffscreenWithoutStoppingProcesses",
+    ]),
     "command-line-updates": tuple("DesktopPresentationTests.CommandLineUpdateTests/" + name + "()" for name in [
         "commandLineUpdateRefreshQueueAndRetryFailed",
         "commandLineUpdateBlocksRunningToolAndHandlesRefreshFailure",

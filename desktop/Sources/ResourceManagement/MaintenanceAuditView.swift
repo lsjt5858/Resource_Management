@@ -30,6 +30,8 @@ struct MaintenanceAuditPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                MaintenanceTaskCenterView(preview: preview)
+                Divider()
                 launchdSection
                 Divider()
                 BrokenLoginItemCleanupView(preview: preview)

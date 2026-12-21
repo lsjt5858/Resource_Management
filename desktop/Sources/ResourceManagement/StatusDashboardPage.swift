@@ -41,6 +41,7 @@ struct StatusDashboardPage: View {
                     PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
                 }
                 processCard
+                ProcessStopView(ranking: snapshot?.processRanking, preview: preview)
                 if let breakdown = snapshot?.healthBreakdown {
                     DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
                         HealthBreakdownView(breakdown: breakdown)
