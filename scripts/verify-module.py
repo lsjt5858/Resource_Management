@@ -177,6 +177,18 @@ SWIFT = {
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "codex-project-cleanup": tuple("DesktopPresentationTests.CodexProjectCleanupTests/" + name + "()" for name in [
+        "codexProjectScanFindsTwoLevelFoldersAndSkipsSymlinks",
+        "codexProjectExecuteMovesSelectedFolderAndRequiresConfirmation",
+        "codexProjectBlocksUnsafePathUnknownAndFailure",
+        "codexProjectPreviewRendersOffscreenWithoutReadingHost",
+    ]),
+    "cursor-chat-cleanup": tuple("DesktopPresentationTests.CursorChatCleanupTests/" + name + "()" for name in [
+        "cursorChatScanFindsFixedDatabasesAndSkipsSymlinks",
+        "cursorChatExecuteRequiresConfirmationAndCursorQuitThenClearsSelected",
+        "cursorChatBlocksUnsafePathUnknownAndFailure",
+        "cursorChatPreviewRendersOffscreenWithoutReadingHost",
+    ]),
     "ai-tool-db-vacuum": tuple("DesktopPresentationTests.AIToolDatabaseVacuumTests/" + name + "()" for name in [
         "databaseVacuumRequiresConfirmationChecksRunningAndCreatesBackup",
         "databaseVacuumBlocksHealthyNotSQLiteUnsafeAndSymlinkTargets",
