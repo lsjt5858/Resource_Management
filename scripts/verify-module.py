@@ -177,6 +177,19 @@ SWIFT = {
         "sessionCleanupSkipsSymlinksAndReportsIncomplete",
         "sessionCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "tool-db-conversation-cleanup": tuple("DesktopPresentationTests.ToolDatabaseConversationCleanupTests/" + name + "()" for name in [
+        "toolDatabaseCleanupRequiresConfirmationAndCodexQuitThenClearsSelected",
+        "toolDatabaseCleanupHandlesEmptyUnknownAndFailure",
+        "toolDatabaseBackendParsesThreadsAndCreatesBackupBeforeDelete",
+        "toolDatabaseCleanupPreviewRendersOffscreenWithoutReadingHost",
+    ]),
+    "hardware-helper-controls": tuple("DesktopPresentationTests.HardwareHelperControlTests/" + name + "()" for name in [
+        "fanControlRejectsNonAutoWhenHelperUnavailable",
+        "fanControlAppliesModesAutoRestoresAndReturnsToSystem",
+        "batteryLimitEnablesTemporaryFullRestoresAndRejectsUnavailable",
+        "hardwareHelperBackendUsesFixedProtocolAndMissingHelperIsNotApplicable",
+        "hardwareHelperPreviewsRenderOffscreenWithoutCallingHelper",
+    ]),
     "codex-image-cleanup": tuple("DesktopPresentationTests.CodexImageCleanupTests/" + name + "()" for name in [
         "codexImageScanListsOnlyUnreferencedSessionFolders",
         "codexImageExecuteMovesSelectedFolderAndRequiresConfirmation",

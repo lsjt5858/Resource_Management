@@ -50,6 +50,8 @@ struct AIReviewPage: View {
                 CursorChatCleanupView(preview: preview)
                 Divider()
                 CodexImageCleanupView(preview: preview)
+                Divider()
+                ToolDatabaseConversationCleanupView(preview: preview)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
