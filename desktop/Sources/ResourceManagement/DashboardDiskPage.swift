@@ -302,6 +302,8 @@ struct DashboardDiskPage: View {
                     TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
                 }
                 .frame(maxHeight: .infinity)
+                Divider()
+                CleanupSelectionView(files: files, preview: preview)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

@@ -165,6 +165,18 @@ SWIFT = {
         "uninstallReviewPreviewShowsDeterministicSamplesWithoutReadingHost",
         "uninstallReviewLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
+    "cleanup-selection": tuple("DesktopPresentationTests.CleanupSelectionTests/" + name + "()" for name in [
+        "cleanupSelectionMovesHomeTargetsToTrashAndKeepsTrashItems",
+        "cleanupSelectionRequiresSeparatePermanentConfirmationAndRejectsUnsafeTargets",
+        "cleanupSelectionBlocksSymlinkEscapeAndDuplicatePlan",
+        "cleanupSelectionPreviewRendersOffscreenWithoutTouchingFiles",
+    ]),
+    "batch-uninstall": tuple("DesktopPresentationTests.BatchUninstallTests/" + name + "()" for name in [
+        "batchUninstallClearDataOnlyKeepsAppAndTrashesSelectedTargets",
+        "batchUninstallRemovesAppAndDataAndBlocksRunningOrUnconfirmed",
+        "batchUninstallBlocksSystemPathsSharedTargetsAndUnsafeTargets",
+        "batchUninstallPreviewRendersOffscreenWithoutScanningOrTrashing",
+    ]),
     "optimize-audit": tuple("ResourceCoreTests." + name + "()" for name in [
         "quarantineAuditReadsOnlyCountWithReadOnlySQLiteArguments",
         "quarantineAuditSkipsMissingLinkedAndUnreadableDatabases",

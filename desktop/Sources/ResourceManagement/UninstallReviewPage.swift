@@ -103,6 +103,8 @@ struct UninstallReviewPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                BatchUninstallView(apps: effectiveApps, preview: preview)
+                Divider()
                 if effectiveApps.isEmpty {
                     Text("尚未读取应用清单。请先在软件页读取应用清单后再审查来源、多副本、残留证据、配置引用与运行变更。")
                         .font(.callout)
