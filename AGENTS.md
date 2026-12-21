@@ -29,10 +29,6 @@ Use these exact names in synchronization records: **Mole Mac**, **Mole for Windo
 
 Every checkout uses root `SYNC.md` as its synchronization entry point. Read `.claude/references/product-sync.md` before any sync pass, any `SYNC.md` row, and any fix to a contract the three CLIs share (the Go TUIs, byte and width formatting, the operation log, the sudo gate).
 
-## Project
-
-Mole is a macOS system cleanup and optimization tool with shell and Go components. It performs file cleanup, app protection checks, and maintenance tasks, so safety rules matter more than speed.
-
 ## Product Direction
 
 Mole is a terminal-first macOS maintenance toolkit. Its core job is to help power users inspect reclaimable space, remove known-safe leftovers, uninstall apps safely, run bounded maintenance, and check health from a CLI, script, or compact TUI. It is not a general Mac control center, package manager, background monitor, or GUI feature mirror.
@@ -80,9 +76,9 @@ A magnitude answer needs a sample from real users, not the maintainer's disk. Wh
 - `lib/core/app_protection_data.sh` - readonly bundle ID and pattern arrays consumed by `app_protection.sh`. Data only, no logic.
 - `cmd/analyze/` and `cmd/status/` - Go TUIs (see `.claude/rules/go-tuis.md`).
 - `tests/` - Bats suites, PTY drivers and fixtures (see `.claude/rules/tests.md`).
-- `scripts/` - check, test, build, and release helpers. `audit_bundle_drift.sh` backs the monthly bundle audit; `audit_function_duplication.py` gates same-body-different-name shell functions and runs inside `check.sh` (`--list` shows every group); `audit_destructive_sinks.py` enforces explicit safety annotations on raw recursive deletion commands; `audit_bats_assertions.py` rejects Bats assertions that cannot fail; `audit_timeout_status.py` keeps every comparison against the timeout status 124 inside `lib/core/timeout.sh`; `audit_skill_commands.py` checks every `mo` command and flag in `skills/mole` against this branch and the `windows` branch; `check_source_bans.py` fails the patterns the rules ban (`plutil -p`, running the `/usr/bin/git` shim, localized README code lines); `check_guidance_budget.py` caps `AGENTS.md` and rule sizes and checks rule `paths:` and `.agents/skills` links; per-PR perf is covered by `tests/core_performance.bats`.
+- `scripts/` - build, test, release and audit tools; `check.sh` lists and runs the source gates. `audit_bundle_drift.sh` backs the monthly bundle audit. Per-PR performance is covered by `tests/core_performance.bats`.
 - `docs/SECURITY_DESIGN.md` - design doc for the path validation / app protection / # SAFE annotation contract.
-- `SECURITY_AUDIT.md` - security review notes.
+- `docs/SECURITY_AUDIT.md` - security review notes.
 
 ## Commands
 

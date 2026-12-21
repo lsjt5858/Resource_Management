@@ -39,7 +39,7 @@ if [[ "$BRANCH" != "lxx" ]]; then
 fi
 
 RUN_DIR="$(mktemp -d "$OUT_PARENT/f107-source-run-XXXXXX")"
-EV_DIR="$PROJECT_ROOT/review/f107-source-label"
+EV_DIR="$RUN_DIR/evidence"
 mkdir -p "$EV_DIR" "$RUN_DIR/tmp"
 
 echo "[verify-f107-source-label] project=$PROJECT_ROOT"

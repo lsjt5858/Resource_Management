@@ -296,11 +296,13 @@ BATS
 
     [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     [[ "$release_minos" =~ ^[0-9]+\.[0-9]+$ ]] || return 1
-    for requirements_doc in "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/CONTRIBUTING.md"; do
-        run grep -F "macOS $macos_major or newer" "$requirements_doc"
-        [ "$status" -eq 0 ]
-    done
-    run grep -F "Go $go_major_minor+" "$PROJECT_ROOT/CONTRIBUTING.md"
+    run grep -F '(docs/CONTRIBUTING.md)' "$PROJECT_ROOT/README.md"
+    [ "$status" -eq 0 ]
+    run grep -F "需要 macOS $macos_major 或更新版本" "$PROJECT_ROOT/README.md"
+    [ "$status" -eq 0 ]
+    run grep -F "macOS $macos_major or newer" "$PROJECT_ROOT/docs/CONTRIBUTING.md"
+    [ "$status" -eq 0 ]
+    run grep -F "Go $go_major_minor+" "$PROJECT_ROOT/docs/CONTRIBUTING.md"
     [ "$status" -eq 0 ]
 }
 

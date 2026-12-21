@@ -156,7 +156,7 @@ Open: no known source repair remains in this eight-item queue. The host-test fix
 ## 2026-10-26 Residual closure
 
 - Frozen follow-up sources: main `32b70a91` and windows `d1ab34a2`, both matching their remote branches. The earlier complete review remains the module baseline; this follow-up covers its residual entries and affected callers.
-- Queue: all 24 original limitation entries, M01-M14 in the [macOS audit](../SECURITY_AUDIT.md#known-limitations-and-future-work) and W01-W10 in the [Windows audit](https://github.com/tw93/Mole/blob/windows/SECURITY_AUDIT.md#known-limitations). Two are fixed, 22 retain explicitly explained product/system/evidence boundaries. Two additional concrete gaps found during closure are also fixed below. No entry was silently dropped.
+- Queue: all 24 original limitation entries, M01-M14 in the [macOS audit](SECURITY_AUDIT.md#known-limitations-and-future-work) and W01-W10 in the [Windows audit](https://github.com/tw93/Mole/blob/windows/SECURITY_AUDIT.md#known-limitations). Two are fixed, 22 retain explicitly explained product/system/evidence boundaries. Two additional concrete gaps found during closure are also fixed below. No entry was silently dropped.
 - Source repairs: main `bc3d642a` and `79e255a8`; windows `3b6b0b0b` and `20d12930`, with review record `954312b5`.
 - Next window from: main `79e255a8`, windows `954312b5`.
 
@@ -178,7 +178,7 @@ Open: no confirmed defect in this follow-up is left without a repair. The integr
 ## 2026-10-26 Whole dual CLI safety review
 
 - Initial complete-tree sources: main `ec968fc8` (production identical to `00f8279e`) and windows `8bff8583`. Incremental windows were `70eed1b0..ec968fc8` and `e5257672..8bff8583`; complete scope was not limited to them. Concurrent main commits `0f9c0df4`, `4f9abf8b` and `c8fe24f1` were preserved, reviewed and included in final integration; `502b3483` only updates contributors.
-- Scope: both complete CLIs, safety/correctness, performance/lifecycle and stale rules/docs, plus four adversarial passes. Both desktop apps, releases, real vendor uninstall and privileged cleanup are outside this task. The [macOS audit](../SECURITY_AUDIT.md) and [Windows audit](https://github.com/tw93/Mole/blob/windows/SECURITY_AUDIT.md) own module matrices and residual risks.
+- Scope: both complete CLIs, safety/correctness, performance/lifecycle and stale rules/docs, plus four adversarial passes. Both desktop apps, releases, real vendor uninstall and privileged cleanup are outside this task. The [macOS audit](SECURITY_AUDIT.md) and [Windows audit](https://github.com/tw93/Mole/blob/windows/SECURITY_AUDIT.md) own module matrices and residual risks.
 - Merged PR inventory from 2026-10-24: six IDs, #1833, #1835, #1838, #1840, #1842 and #1852. The older same-day items precede the recorded repair baseline; #1852 is included in `00f8279e`. This is a review inventory, not authorization to reply or close threads.
 - Source repairs: `541690b5` (Analyze) and `16f5c5d7` (developer cleanup), plus Windows `34f646c2`; Windows review record `d1e199c0`.
 - Next window from: main `16f5c5d7`, windows `d1e199c0`.

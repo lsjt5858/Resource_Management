@@ -198,7 +198,7 @@ class GateDecisions(unittest.TestCase):
         self.assertEqual(len(problems), 4, problems)
 
     def test_no_run_anywhere_in_the_window_blocks(self):
-        notes, problems = evaluate([("t", ["SYNC.md"], secrets_only()), ("d", ["SECURITY_AUDIT.md"], [])])
+        notes, problems = evaluate([("t", ["SYNC.md"], secrets_only()), ("d", ["docs/SECURITY_AUDIT.md"], [])])
         self.assertEqual(len(problems), 4, problems)
 
 
@@ -263,7 +263,7 @@ class FiltersMatchTheGate(unittest.TestCase):
     def sample_paths(self) -> list[str]:
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True,
                                  text=True, check=True).stdout.split()
-        synthetic = ["docs/img/new.png", "docs/new-note.md", "docs/sub/deep.md", "skills/mole/new.md",
+        synthetic = ["docs/img/new.png", "docs/new-note.md", "docs/sub/deep.md", "docs/CONTRIBUTING.md", "skills/mole/new.md",
                      ".claude/rules/new.md", ".claude/hooks/new.sh", ".claude/skills/x/run.sh",
                      ".github/ISSUE_TEMPLATE/new.yml", ".github/workflows/new.yml", "lib/new/x.sh",
                      "tests/new.bats", "cmd/x/new.go", "README_XX.md", "plugins/mole/x.json",

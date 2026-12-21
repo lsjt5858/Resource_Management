@@ -89,11 +89,6 @@ tests/tmp-*/
 tests/*.tmp
 tests/*.log
 /scripts/.verify-batch-menu-history/
-/review/f093-f094/
-/review/f100-f102-batch/
-/review/f104-config-path/
-/review/f104-f107/
-/review/f107-source-label/
 
 # Generated local HTML share packages (source files live in docs/)
 /.trae-html-share-packages/

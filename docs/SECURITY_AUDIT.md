@@ -46,7 +46,7 @@ The follow-up freezes `main` at `32b70a91` and `windows` at `d1ab34a2`, rechecks
 | Invalid UTF-8 made history output invalid JSON | `history_json_escape` preserves valid scalar sequences and replaces each malformed byte with U+FFFD in JSON only. Raw logs, text mode and action paths remain unchanged. No new flag or output field. | Both the byte-level helper and the real history router failed on old source. Tests cover every nonzero byte, canonical scalar boundaries, overlong/surrogate/out-of-range/truncated encodings, deterministic mixed-byte inputs, valid multilingual text and unchanged log bytes. |
 | Physical cache-root lookup swallowed interruption | `owner_cache_root_is_safe` preserves the failing subshell status instead of collapsing it to an ordinary refusal. An interrupted lookup now cancels later cleanup; an ordinary lookup failure still skips only that cache. | The real `clean_uv_cache` caller failed on old source. Executable fixture owners and probes cover interrupted, failed and successful `cd`/`pwd` paths without invoking a real cache command. |
 
-Follow-up verification is recorded in [the audit log](docs/weekly-audit.md#2026-10-26-residual-closure). The original verification and its test-isolation correction below remain historical evidence, not a claim that every earlier test was mocked.
+Follow-up verification is recorded in [the audit log](weekly-audit.md#2026-10-26-residual-closure). The original verification and its test-isolation correction below remain historical evidence, not a claim that every earlier test was mocked.
 
 ### Verification Receipt
 
@@ -60,7 +60,7 @@ GitHub CI must be read at the final pushed revision, separately from these local
 
 ### Changes Since the Recorded CLI Review Baseline
 
-Compared with the `70eed1b0` baseline recorded in [the audit log](docs/weekly-audit.md), the source now includes:
+Compared with the `70eed1b0` baseline recorded in [the audit log](weekly-audit.md), the source now includes:
 
 - `797a484c`: exact UUID-container metadata and NativeMessaging manifest ownership, with identity/content checks at the removal boundary. JetBrains selectors remain bound to the reviewed app metadata. The new cases are in `tests/uninstall_safety.bats` and `tests/uninstall_remove_file_list.bats`.
 - `52c5a7fa` and `9c33da94`: named application caches recheck their owner at the final sink without refreshing away the original path identity. Purge requires stronger node-project evidence and checks activity again before removal. Neighboring idle, live, unknown and replacement cases are covered in `tests/clean_app_caches.bats` and `tests/purge.bats`.

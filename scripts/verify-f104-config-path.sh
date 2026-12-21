@@ -49,7 +49,7 @@ if [[ "$BRANCH" != "lxx" ]]; then
 fi
 
 RUN_DIR="$(mktemp -d "$OUT_PARENT/f104-config-run-XXXXXX")"
-EV_DIR="$PROJECT_ROOT/review/f104-config-path"
+EV_DIR="$RUN_DIR/evidence"
 mkdir -p "$EV_DIR" "$RUN_DIR/tmp"
 
 echo "[verify-f104-config-path] project=$PROJECT_ROOT"

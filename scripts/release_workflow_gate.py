@@ -52,14 +52,13 @@ NON_CODE = re.compile(
 
 # Non-code files a workflow still reads, so a change to them must run it.
 READS = {
-    # check.sh: diagnostic placement scans README, CONTRIBUTING, docs/*.md and
+    # check.sh: diagnostic placement scans README, docs/*.md (including CONTRIBUTING) and
     # the issue templates; the incident ledger and skill command audits read
     # docs/incidents.md, skills/ and the plugin copy; the guidance budget reads
     # AGENTS.md, .claude/rules and the .agents links, and the source bans read
     # every README copy.
     "Check": re.compile(
         r"^README\.md$"
-        r"|^CONTRIBUTING\.md$"
         r"|^docs/[^/]*\.md$"
         r"|^\.github/ISSUE_TEMPLATE/"
         r"|^skills/"
@@ -74,7 +73,7 @@ READS = {
     # SKILL.md each link resolves to, and Security Checks the incident ledger.
     "Validation": re.compile(
         r"^README\.md$"
-        r"|^CONTRIBUTING\.md$"
+        r"|^docs/CONTRIBUTING\.md$"
         r"|^docs/incidents\.md$"
         r"|^\.claude/hooks/"
         r"|^\.agents/"

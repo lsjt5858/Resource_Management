@@ -13,13 +13,13 @@
 #   - no remote contact, no hook execution; the daily-use bin/analyze-go is
 #     never overwritten
 #
-# Evidence is copied to review/f093-f094 by default; pass another existing
-# directory to retain it elsewhere.
+# Evidence defaults to the temporary run directory; pass a directory to keep
+# it elsewhere.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EVIDENCE="${1:-$ROOT/review/f093-f094}"
 WORK="$(mktemp -d /tmp/verify-batch-analyze.XXXXXX)"
+EVIDENCE="${1:-$WORK/evidence}"
 trap 'chmod -R u+w "$WORK" 2>/dev/null || true' EXIT
 
 mkdir -p "$WORK/bin" "$WORK/home" "$WORK/tmp" "$EVIDENCE"

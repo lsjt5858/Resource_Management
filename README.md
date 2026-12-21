@@ -27,6 +27,8 @@ swift run --package-path desktop ResourceManagement
 
 这会启动本地开发版；不会安装到系统应用目录。若本机 Go 构建遇到信号崩溃，使用[基线与复验](docs/基线与复验.md)记录的兼容参数。
 
+单独运行 Mole CLI (macOS) 需要 macOS 12 或更新版本，相关构建要求见[贡献指南](docs/CONTRIBUTING.md)。
+
 ```bash
 swift test --package-path desktop
 RESOURCE_LIVE_CHECKOUT="$PWD" swift test --package-path desktop
@@ -39,6 +41,12 @@ RESOURCE_LIVE_CHECKOUT="$PWD" swift test --package-path desktop
 - [Mole 功能全览](docs/Mole%20功能全览.html)：可离线打开，按「已开发」筛选；每项有现状和下一步。
 - [功能对齐矩阵](docs/功能对齐矩阵.md)：按稳定编号记录实现路线与验收范围。
 - [开发计划](docs/项目开发计划.md)：阶段目标和危险操作的验收边界。
+
+## 工程目录
+
+`desktop/` 是 SwiftUI 桌面端（含测试），`cmd/` 和 `internal/` 是 Go 源码，`bin/` 和 `lib/` 是命令行入口脚本及共享模块，`scripts/` 和 `tests/` 存放工程脚本与测试。根目录的 `mo`、`mole`、`install.sh` 是命令行与安装入口；本地 Go 构建产物写入 `bin/`。
+
+开发与发布相关文档统一放在 `docs/`：参见[贡献指南](docs/CONTRIBUTING.md)、[安全政策](docs/SECURITY.md)、[安全审计](docs/SECURITY_AUDIT.md)和[商标说明](docs/TRADEMARK.md)。
 
 ## 来源与许可
 
