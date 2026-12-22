@@ -11,6 +11,10 @@ ROOT = Path(__file__).resolve().parent.parent
 # SwiftPM currently keeps business modules in two shared, flat test targets.
 # Keep exact discovered identifiers here, not broad substrings or whole targets.
 SWIFT = {
+    "network-measurements": (
+        "ResourceCoreTests.NetworkMeasurementsTests/nettopUsesPairedCountersAndRejectsRestarts()",
+        "ResourceCoreTests.NetworkMeasurementsTests/speedParserKeepsMissingMetricsSeparate()",
+    ),
     "clean-orbit": (
         "ResourceCoreTests.aiDataInventoryReadsOnlyMetadataAndDoesNotFollowLinks()",
         "ResourceCoreTests.macAndAIPresetsStaySeparateAndHonorProtectedPaths()",

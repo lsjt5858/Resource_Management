@@ -7,7 +7,7 @@ enum CleanPlanetMode: Equatable {
     var action: String { self == .mac ? "扫描 Mac" : "扫描 AI 数据" }
     var other: Self { self == .mac ? .ai : .mac }
     var note: String {
-        self == .mac ? "查看本机可读取的应用缓存、浏览器缓存、日志和开发缓存。" : "按工具盘点本机 AI 数据，不读取会话正文。"
+        self == .mac ? "扫描本机缓存与日志，先查看再决定清理。" : "按工具盘点 AI 数据，不读取会话正文。"
     }
 }
 
@@ -40,7 +40,7 @@ struct CleanOrbitView<Actions: View>: View {
 
     private func orbitingBody(_ page: DesktopPage, selected: Bool, size: CGSize, diameter: CGFloat) -> some View {
         let isMoon = page == .ai
-        return Button(action: switchMode) {
+        return Button(action: { if !selected && canSwitch { switchMode() } }) {
             DashboardCenterpiece(page: page, diameter: diameter)
                 .scaleEffect(selected ? 1 : 0.16)
                 .frame(width: selected ? diameter : max(44, diameter * 0.16),
@@ -48,8 +48,8 @@ struct CleanOrbitView<Actions: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(selected || !canSwitch)
-        .accessibilityHidden(selected)
+        .allowsHitTesting(!selected && canSwitch)
+        .accessibilityHidden(selected || !canSwitch)
         .accessibilityLabel(isMoon ? "切换至 AI 数据模式" : "切换至 Mac 扫描模式")
         .accessibilityIdentifier(isMoon ? "clean.orbit.ai" : "clean.orbit.mac")
         .modifier(OrbitPosition(phase: mode == .mac ? 0 : 1, isMoon: isMoon, canvas: size))

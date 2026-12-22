@@ -47,15 +47,16 @@ struct OptimizeCommandPage: View {
                     if !report.checked.isEmpty { Text("已检查：" + report.checked.joined(separator: "、")).font(.caption).foregroundStyle(.secondary) }
                 }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                DashboardHero(page: .optimize, note: failure ?? "检查本机命令链接是否仍指向已安装的 App，不更改系统。") {
+                DashboardHero(page: .optimize, note: failure ?? "查看可用的维护任务，确认后才会执行。") {
                     if run != nil { ProgressView("正在检查…") }
                     else {
                         VStack(spacing: 12) {
-                            Button("检查失效命令", action: start).buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview).accessibilityIdentifier("optimize.commandAudit")
-                            Button("维护任务只读检查…") { showingMaintenance = true }
-                                .buttonStyle(.link)
-                                .font(.caption)
+                            Button("优化 Mac") { showingMaintenance = true }
+                                .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
                                 .accessibilityIdentifier("optimize.maintenanceAudit")
+                            Button("检查失效命令…", action: start)
+                                .buttonStyle(.link).font(.caption).disabled(preview)
+                                .accessibilityIdentifier("optimize.commandAudit")
                         }
                     }
                 }

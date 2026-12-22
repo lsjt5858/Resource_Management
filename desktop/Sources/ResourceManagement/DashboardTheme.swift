@@ -47,6 +47,11 @@ enum DashboardTheme {
     }
 }
 
+/// Stop decorative redraws while the owning route is fully covered by another panel.
+extension EnvironmentValues {
+    @Entry var dashboardDecorationVisible = true
+}
+
 /// Original animated surface with a procedural static fallback if a texture is unavailable.
 struct DashboardCenterpiece: View {
     let page: DesktopPage

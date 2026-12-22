@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
                 .environment(\.locale, preferences.language.locale)
                 .frame(minWidth: 820, minHeight: 530)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 768)
         .commands {
             DashboardCommandsF077()
@@ -232,6 +233,7 @@ struct Dashboard: View {
                         chrome
                         content.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .environment(\.dashboardDecorationVisible, navigation.panel == nil)
                     .opacity(navigation.panel == nil ? 1 : 0)
                     .allowsHitTesting(navigation.panel == nil && !menuOpen)
                     .disabled(navigation.panel != nil || menuOpen)
@@ -385,12 +387,11 @@ struct Dashboard: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Read-only local build marker. No activation, trial, purchase or license
-    /// flow exists in this pass; the badge states the fact instead of a brand.
+    /// Local build marker; does not imply that confirmed maintenance actions are read-only.
     private var localBadge: some View {
         HStack(spacing: 6) {
             Circle().fill(DashboardTheme.mint).frame(width: 6, height: 6)
-            Text("本地只读版").font(.system(size: 11, weight: .medium))
+            Text("本地版").font(.system(size: 11, weight: .medium))
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
@@ -398,7 +399,7 @@ struct Dashboard: View {
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(DashboardTheme.mint.opacity(0.24)).allowsHitTesting(false) }
         .foregroundStyle(.white.opacity(0.77))
         .accessibilityIdentifier("build.readonly")
-        .accessibilityLabel("本地只读版：无激活或购买入口")
+        .accessibilityLabel("本地版：无激活或购买入口")
     }
 
     // MARK: - Content routing

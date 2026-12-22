@@ -248,6 +248,7 @@ struct PlanetRotation: View {
     var previewPhase: Double? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dashboardDecorationVisible) private var decorationVisible
 
     /// Seconds for one full turn of the visible surface.
     static let period: TimeInterval = 30
@@ -260,17 +261,21 @@ struct PlanetRotation: View {
         return turns - turns.rounded(.down)
     }
 
-    static func fixedPhase(reduceMotion: Bool, scenePhase: ScenePhase) -> Double? {
-        reduceMotion || scenePhase != .active ? 0 : nil
+    static func fixedPhase(reduceMotion: Bool, scenePhase: ScenePhase, decorationVisible: Bool = true) -> Double? {
+        reduceMotion || scenePhase != .active || !decorationVisible ? 0 : nil
+    }
+
+    private var restingPhase: Double? {
+        Self.fixedPhase(reduceMotion: reduceMotion, scenePhase: scenePhase, decorationVisible: decorationVisible)
     }
 
     var body: some View {
         if let phase = previewPhase {
             surface(seconds: phase)
-        } else if let still, texture == nil || Self.fixedPhase(reduceMotion: reduceMotion, scenePhase: scenePhase) != nil {
+        } else if let still, texture == nil || restingPhase != nil {
             Image(decorative: still, scale: 1).resizable().interpolation(.high)
                 .clipShape(Circle()).accessibilityHidden(true).allowsHitTesting(false)
-        } else if let phase = Self.fixedPhase(reduceMotion: reduceMotion, scenePhase: scenePhase) {
+        } else if let phase = restingPhase {
             surface(seconds: phase)
         } else {
             // Follow the display refresh rate like Mole Mac's planet scene; the

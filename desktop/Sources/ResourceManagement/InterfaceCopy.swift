@@ -23,7 +23,7 @@ enum InterfaceCopy {
         "系统权限":"System permissions", "辅助功能":"Accessibility", "完全磁盘访问":"Full Disk Access", "Finder 自动化":"Finder Automation", "App 管理":"App Management", "管理员权限":"Administrator approval",
         "重新检查":"Check again", "请求授权":"Request access", "打开系统设置":"Open System Settings", "已授予":"Granted", "未授予":"Not granted", "未确认":"Undetermined", "未核验":"Not verified",
         "扫描 Mac":"Scan Mac", "扫描 AI 数据":"Scan AI data", "扫描项目…":"Scan project…", "废纸篓与快照检查…":"Trash and snapshots…", "排除规则…":"Exclusions…", "AI 数据审查…":"Review AI data…", "选择目录并盘点…":"Choose folder…",
-        "查看本机可读取的应用缓存、浏览器缓存、日志和开发缓存。":"Review readable app, browser, log and developer caches.", "按工具盘点本机 AI 数据，不读取会话正文。":"Inspect AI storage by tool without reading conversation content.",
+        "扫描本机缓存与日志，先查看再决定清理。":"Review local caches and logs before cleaning.", "按工具盘点 AI 数据，不读取会话正文。":"Inspect AI storage by tool without reading conversation content.",
         "主导航和通用设置支持中英文，即时生效；未翻译的工具内容保留中文":"Navigation and preferences update immediately. Untranslated tool content remains in Chinese.",
         "通过系统登录项注册本应用，登录后自动可用":"Register this app as a macOS login item.", "隐藏后仅保留菜单栏/窗口入口，可通过本设置恢复":"Remove the Dock icon. You can restore it here.",
         "默认关闭。开启后 ⌘Q 只关闭当前窗口，应用不退出，可从 Dock 重新打开；退出请使用「资源管理 → 退出资源管理」菜单。":"When enabled, ⌘Q closes the window. Use the app menu to quit.",

@@ -48,6 +48,7 @@ import Testing
     #expect(PlanetRotation.fixedPhase(reduceMotion: false, scenePhase: .active) == nil)
     #expect(PlanetRotation.fixedPhase(reduceMotion: true, scenePhase: .active) == 0)
     #expect(PlanetRotation.fixedPhase(reduceMotion: false, scenePhase: .background) == 0)
+    #expect(PlanetRotation.fixedPhase(reduceMotion: false, scenePhase: .active, decorationVisible: false) == 0)
 
     // SwiftUI render of the real centerpiece: test that phase changes visible pixels,
     // not merely the index or bytes in the texture. The center and circle stay fixed.

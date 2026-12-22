@@ -10,6 +10,13 @@ struct NetworkAuxiliaryView: View {
     var interruption: Dashboard.ReadInterruption? = nil
     var onOpenStatus: (() -> Void)? = nil
     var networkSamples: [NetworkTrendSeries.Sample] = []
+    var preview = false
+    @State private var processRates: [NetworkMeasurements.ProcessRate]?
+    @State private var processFailed = false
+    @State private var speed: NetworkMeasurements.Speed?
+    @State private var speedIssue: String?
+    @State private var testingSpeed = false
+    @State private var speedTask: Task<Void, Never>?
 
     private var tabs: [DesktopPage] { DesktopPage.networkTabs }
 
@@ -33,6 +40,21 @@ struct NetworkAuxiliaryView: View {
             .frame(maxWidth: .infinity)
             .padding(24)
         }
+        .task(id: active) {
+            guard !preview, active == .network else { return }
+            while !Task.isCancelled {
+                do {
+                    let rows = try await NetworkMeasurements.processRates()
+                    try Task.checkCancellation(); processRates = rows; processFailed = false
+                } catch {
+                    if Task.isCancelled { return }
+                    processRates = nil; processFailed = true
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        .onChange(of: active) { _, route in if route != .speed { speedTask?.cancel() } }
+        .onDisappear { speedTask?.cancel() }
     }
 
     private var tabStrip: some View {
@@ -118,22 +140,68 @@ struct NetworkAuxiliaryView: View {
                 Text("上传").font(.caption).foregroundStyle(.secondary)
             }
             Divider().opacity(0.4)
-            Text("未采集到按进程的网络数据。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 12)
+            if let rows = processRates, !rows.isEmpty {
+                ForEach(rows.prefix(12)) { row in
+                    HStack(spacing: 8) {
+                        Image(systemName: "network").foregroundStyle(.secondary)
+                        Text(row.name).font(.callout.weight(.medium)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(Self.rate(row.receive)).frame(width: 82, alignment: .trailing)
+                        Text(Self.rate(row.send)).frame(width: 82, alignment: .trailing)
+                    }
+                    .font(.caption.monospacedDigit()).padding(.vertical, 5)
+                }
+            } else {
+                Text(preview ? "预览不读取本机进程。" : processFailed ? "系统未返回可读取的进程流量；正在等待下一次采样。" : processRates == nil ? "正在采集进程上下行…" : "当前没有可比较的进程采样。")
+                    .font(.callout).foregroundStyle(.secondary).padding(.vertical, 12)
+            }
         }
     }
 
     private var speedBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("测速未接入", systemImage: "gauge")
-                .font(.headline)
-            Text("当前不能发起测速，也没有延时和历史结果。已有上传和下载汇总可在「网络」查看。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Label("网络测速", systemImage: "gauge").font(.headline)
+            Text("使用 macOS 系统测速服务，测试会产生网络流量。只在点击后运行，不保存连接详情。")
+                .font(.callout).foregroundStyle(.secondary)
+            if let speed {
+                HStack(spacing: 10) {
+                    rateCard(name: "下载", rate: Self.throughput(speed.down), color: .blue)
+                    rateCard(name: "上传", rate: Self.throughput(speed.up), color: .green)
+                }
+                if let latency = speed.latency { Text("基础延时 \(latency.formatted(.number.precision(.fractionLength(0)))) ms").font(.caption.monospacedDigit()) }
+            }
+            if let speedIssue { Text(speedIssue).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                Button(testingSpeed ? "正在测试…" : "开始测速", action: startSpeed)
+                    .disabled(preview || testingSpeed).accessibilityIdentifier("speed.start")
+                if testingSpeed {
+                    ProgressView().controlSize(.small)
+                    Button("取消") { speedTask?.cancel() }
+                }
+            }
             Button("返回网络汇总") { navigate(.network) }
         }
+    }
+
+    private func startSpeed() {
+        guard !preview, !testingSpeed else { return }
+        testingSpeed = true; speedIssue = nil
+        speedTask = Task { @MainActor in
+            defer { testingSpeed = false; speedTask = nil }
+            do {
+                let result = try await NetworkMeasurements.speed()
+                try Task.checkCancellation(); speed = result
+            } catch is CancellationError { speedIssue = "已取消测速。" }
+            catch { speedIssue = "本次测速未取得可用结果。请检查网络后重试。" }
+        }
+    }
+
+    private static func throughput(_ bits: Double?) -> String {
+        bits.map { ($0 / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " Mbps" } ?? "未采集"
+    }
+    private static func rate(_ bytes: Double) -> String {
+        if bytes >= 1_000_000 { return String(format: "%.1f MB/s", bytes / 1_000_000) }
+        return String(format: "%.1f KB/s", bytes / 1000)
     }
 }
 
