@@ -6,12 +6,19 @@ import ResourceCore
     @Published private(set) var fans: [PhysicalFan] = []
     @Published private(set) var readIssue: String?
     @Published private(set) var message: String?
-    @Published private(set) var requestedTier: FanBurst.Tier?
+    @Published private(set) var activeTier: FanBurst.Tier?
+    @Published private(set) var busy = false
     @Published private(set) var restoring = false
     private var engine: URL?
+    private var channel: PersistentFanChannel?
     private var inFlight = false
-    func refresh() async {
-        guard !inFlight else { return }; inFlight = true; defer { inFlight = false }
+    private var refreshGeneration = 0
+    func refresh(force: Bool = false) async {
+        guard force || !inFlight else { return }
+        inFlight = true
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        defer { if generation == refreshGeneration { inFlight = false } }
         do {
             if engine == nil {
                 guard let candidate = FanBurst.locate(), try await Task.detached(operation: { try PhysicalFanEngine.verified(candidate) }).value else { throw FanBurst.Failure.unavailable }
@@ -19,50 +26,90 @@ import ResourceCore
             }
             guard let engine else { throw FanBurst.Failure.unavailable }
             let values = try await PhysicalFanEngine.sample(engine)
+            guard generation == refreshGeneration else { return }
             try Task.checkCancellation(); fans = values; readIssue = values.isEmpty ? "未检测到可读风扇。" : nil
         } catch is CancellationError { }
-        catch { fans = []; readIssue = "无法读取风扇；请核对 Apple Silicon 机型与随包风扇组件。" }
+        catch { if generation == refreshGeneration { fans = []; readIssue = "无法读取风扇；请核对 Apple Silicon 机型与随包风扇组件。" } }
     }
     var automatic: Bool { !fans.isEmpty && fans.allSatisfy { $0.controlMode == .auto || $0.controlMode == .system } }
     var allAuto: Bool { !fans.isEmpty && fans.allSatisfy { $0.controlMode == .auto } }
     var systemManaged: Bool { fans.contains { $0.controlMode == .system } }
     var verifiedTier: FanBurst.Tier? {
-        guard let requestedTier, requestedTier.matchesReadback(fans) else { return nil }
-        return requestedTier
+        guard let activeTier, activeTier.matchesReadback(fans) else { return nil }
+        return activeTier
     }
-    var restoringAvailable: Bool { requestedTier == nil && !restoring && (!automatic && !fans.isEmpty || needsRestoreCheck) }
+    var restoringAvailable: Bool {
+        FanBurst.canReturnToAuto(fans: fans, busy: busy || restoring, needsRestoreCheck: needsRestoreCheck)
+    }
     func canBoost(_ tier: FanBurst.Tier) -> Bool {
-        requestedTier == nil && !restoring && readIssue == nil && tier.canApply(to: fans)
+        guard readIssue == nil, !restoring else { return false }
+        return FanBurst.selectable(tier, fans: fans, activeTier: verifiedTier, busy: busy)
     }
     private var needsRestoreCheck = false
     func start(_ request: FanBurst.Request) {
-        guard let engine else { return }
+        guard let engine, !busy, !restoring else { return }
         switch request {
-        case .boost(let tier): guard canBoost(tier) else { return }; requestedTier = tier
-        case .restore: guard restoringAvailable else { return }; restoring = true
+        case .boost(let tier): guard canBoost(tier) else { return }; busy = true
+        case .restore: guard restoringAvailable else { return }; restoring = true; busy = true
         }
-        message = "等待系统授权；以硬件回读为准。"
+        message = channel == nil
+            ? "首次切换需要管理员授权；本次运行内后续切换无需再次输入。"
+            : "正在切换风扇档位；以硬件回读为准。"
         Task {
+            var failure: FanBurst.Failure?
             do {
-                try await FanBurst.run(request, engine: engine)
+                if channel == nil {
+                    let newChannel = PersistentFanChannel(engine: engine)
+                    channel = newChannel
+                }
+                guard let channel else { throw FanBurst.Failure.unavailable }
+                try await channel.apply(request)
                 needsRestoreCheck = false
                 switch request {
-                case .boost:
-                    message = "已验证目标档位并交回 macOS；目标转速不等于实测转速。"
+                case .boost(let tier):
+                    activeTier = tier
+                    message = "已切换到\(tier.title)档；将保持运行，点「自动」停止并交回 macOS。"
                 case .restore:
-                    message = "已回读确认：风扇由 macOS 自动控制。"
+                    activeTier = nil
+                    message = "已交回 macOS 自动调节；本次运行内仍可直接切换降温或强冷。"
                 }
             } catch {
-                let failure = error as? FanBurst.Failure ?? .unconfirmed
-                switch failure {
-                case .interrupted, .restoreNotConfirmed, .unconfirmed: needsRestoreCheck = true
-                case .writeFailed, .modeNotConfirmed, .targetNotConfirmed: needsRestoreCheck = false
+                let caught = error as? FanBurst.Failure ?? .unconfirmed
+                failure = caught
+                switch caught {
+                case .interrupted, .restoreNotConfirmed, .unconfirmed:
+                    needsRestoreCheck = true
+                case .writeFailed, .modeNotConfirmed, .targetNotConfirmed, .authorizationCancelled, .authorizationFailed, .busy, .refused, .staging:
+                    needsRestoreCheck = false
                 default: break
                 }
-                message = failure.detail
+                if [.writeFailed, .modeNotConfirmed, .targetNotConfirmed].contains(caught) { activeTier = nil }
+                message = caught.detail
             }
-            switch request { case .boost: requestedTier = nil; case .restore: restoring = false }
-            await refresh()
+            if channel?.isAlive != true {
+                channel?.discardIfDead()
+                channel = nil
+            }
+            await refresh(force: true)
+            switch request {
+            case .boost(let tier):
+                if failure == nil {
+                    if tier.matchesReadback(fans) { activeTier = tier }
+                    else {
+                        activeTier = nil
+                        message = "未回读到\(tier.title)目标档位，请检查实时档位后重试。"
+                    }
+                }
+            case .restore:
+                if failure == nil && !allAuto && !systemManaged {
+                    needsRestoreCheck = true
+                    message = FanBurst.Failure.restoreNotConfirmed.detail
+                } else if failure == nil {
+                    activeTier = nil
+                }
+            }
+            busy = false
+            restoring = false
         }
     }
 }
@@ -91,8 +138,6 @@ struct PhysicalFanPanel: View {
     var controls = true
     @ObservedObject private var session = PhysicalFanSession.shared
     @Environment(\.dashboardDecorationVisible) private var visible
-    @State private var pendingTier: FanBurst.Tier?
-    @State private var showConfirmation = false
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if preview { Text("预览不读取或调节硬件").font(.caption) }
@@ -110,39 +155,36 @@ struct PhysicalFanPanel: View {
                 }
                 if controls {
                     HStack(spacing: 6) {
-                        modeButton("自动", id: "fan.mode.auto", selected: session.allAuto && session.requestedTier == nil,
+                        modeButton("自动", id: "fan.mode.auto", selected: session.allAuto && session.verifiedTier == nil,
                                    enabled: session.restoringAvailable) { session.start(.restore) }
                         ForEach(FanBurst.Tier.allCases) { tier in
                             modeButton(tier.title, id: "fan.mode.\(tier.rawValue)", selected: session.verifiedTier == tier,
                                        enabled: session.canBoost(tier)) {
-                                pendingTier = tier; showConfirmation = true
+                                session.start(.boost(tier))
                             }
                         }
                     }
-                    if let active = session.verifiedTier {
-                        Text("\(active.title)运行中，到时交回 macOS。")
-                            .font(.caption2).foregroundStyle(.secondary)
+                    if session.busy {
+                        Text(session.message ?? "等待系统授权；以硬件回读为准。")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else if let active = session.verifiedTier {
+                        Text("\(active.title)运行中，持续保持；点「自动」停止并交回 macOS。")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else if let msg = session.message {
                         Text(msg).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else if session.systemManaged {
                         Text("系统接管中，暂不能进入手动档；风扇由 macOS 调节。")
                             .font(.caption2).foregroundStyle(.secondary)
                     } else if session.automatic {
-                        Text(session.canBoost(.cooling) ? "由系统自动调节" : "由系统自动调节；降温档须有可读转速，且不会降速。")
+                        Text(session.canBoost(.cooling) ? "由系统自动调节；首次切换需输入一次管理员密码。" : "由系统自动调节；降温档须有可读转速，且不会降速。")
                             .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }.task(id: visible) {
             guard !preview, visible else { return }
             while !Task.isCancelled { await session.refresh(); do { try await Task.sleep(for:.seconds(2)) } catch { break } }
-        }
-        .confirmationDialog("短时提速", isPresented: $showConfirmation, titleVisibility: .visible, presenting: pendingTier) { tier in
-            Button("\(tier.title) \(FanBurst.seconds) 秒") { session.start(.boost(tier)) }
-            Button("取消", role: .cancel) {}
-        } message: { tier in
-            let targets = session.fans.compactMap { fan in tier.targetRPM(for: fan).map { "风扇 \(fan.id + 1)：\($0) RPM" } }.joined(separator: "，")
-            Text("目标：\(targets)。需要 macOS 管理员授权，噪声可能增大；到时交回系统。")
         }
     }
 

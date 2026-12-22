@@ -261,9 +261,11 @@ SWIFT = {
         "measuredZeroAndMissingAreDifferentAndNeverAnimate",
         "tierTargetsUseEachFanRangeAndVerifyBeforeHighlighting",
         "systemModeIsDistinctAndBlocksBoostPreflight",
-        "transactionRestoresAndVerifiesEvenAfterPartialWrite",
+        "persistentSessionSwitchesTierAndRestoresOnlyWhenRequested",
+        "activeCoolingStillOffersStrongAndAutoWithoutReenteringAuthorization",
         "controlReceiptDistinguishesAuthorizationWriteAndReadback",
         "unprivilegedReceiptReturnsTheShellStageWithoutLeakingOutput",
+        "unprivilegedBrokerInvocationQuotesSessionArguments",
         "noAuthorizationUnderModuleVerification",
     ]),
     "hardware-helper-controls": tuple("DesktopPresentationTests.HardwareHelperControlTests/" + name + "()" for name in [
