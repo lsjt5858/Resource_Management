@@ -7,88 +7,20 @@ struct FanControlToolView: View {
 
     var body: some View {
         if preview {
-            FanControlContent(
-                preview: true,
-                availability: .available,
-                mode: .systemAuto,
-                message: nil,
-                onRefresh: {},
-                onMode: { _ in }
-            )
-        } else {
-            FanControlLiveContent()
-        }
-    }
-}
-
-@MainActor
-private struct FanControlLiveContent: View {
-    @ObservedObject private var controller = FanControlController.shared
-
-    var body: some View {
-        FanControlContent(
-            preview: false,
-            availability: controller.state.availability,
-            mode: controller.state.mode,
-            message: controller.lastMessage,
-            onRefresh: { controller.refresh() },
-            onMode: { _ = controller.setMode($0) }
-        )
-    }
-}
-
-private struct FanControlContent: View {
-    let preview: Bool
-    let availability: FanControlState.Availability
-    let mode: FanControlState.Mode
-    let message: String?
-    let onRefresh: () -> Void
-    let onMode: (FanControlState.Mode) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("风扇调速").font(.headline)
-                if preview { SampleBadge() }
-                Spacer(minLength: 12)
-                Button("刷新", action: onRefresh)
-                    .controlSize(.small)
-                    .disabled(preview)
-                    .accessibilityIdentifier("systemTools.fanControl.refresh")
+                SampleBadge()
+                PhysicalFanPanel(preview: true)
             }
-            Text("\(availability.message) · 当前档位：\(mode.title)")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(availability.isAvailable ? Color.primary : Color.secondary)
-                .accessibilityIdentifier("systemTools.fanControl.status")
-            HStack(spacing: 8) {
-                ForEach(FanControlState.Mode.allCases, id: \.rawValue) { option in
-                    Button(option.title) { onMode(option) }
-                        .controlSize(.small)
-                        .disabled(preview || (!availability.isAvailable && option != .systemAuto))
-                        .accessibilityIdentifier("systemTools.fanControl.mode.\(option.rawValue)")
-                }
-                Button("交回系统") {
-                    onMode(.systemAuto)
-                }
-                .controlSize(.small)
-                .disabled(preview)
-                .accessibilityIdentifier("systemTools.fanControl.return")
-            }
-            Text("支持自动、降温、强冷三档；温度不高于 60°C 时自动交回系统；需要受支持风扇与已安装硬件助手，缺失或不支持时只能保持自动。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(message.contains("失败") || message.contains("阻止") ? Color.orange : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("风扇调速").font(.headline)
+                PhysicalFanPanel(preview: false)
+                Text("显示每枚风扇的实测 RPM。动画按比例减速，停转或无读数时静止；读取无需授权。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary))
-        .accessibilityIdentifier("systemTools.fanControl.section")
     }
 }
 

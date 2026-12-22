@@ -1,0 +1,5 @@
+mactop v2.1.8, macOS arm64. Copyright (c) 2024–2026 Carsen Klock. MIT; see LICENSE.
+Official release: https://github.com/metaspartan/mactop/releases/tag/v2.1.8
+Archive SHA-256: 01a5c3d8811a7bdf13368f0ffec31c230a4fd5b18df840babc70ea686d404ae7
+Executable SHA-256: ece3aa0a71c485f5f2a4c74205fe21d6ad0f8c6541076e6246b8807f0510a066
+The unmodified CLI supplies real fan telemetry. Resource Management adds explicit consent, a bounded boost and verified automatic restoration. No privileged service is installed.

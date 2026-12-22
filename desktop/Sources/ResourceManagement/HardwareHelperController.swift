@@ -148,15 +148,9 @@ final class FanControlController: ObservableObject {
 
     func refresh() {
         let availability = backend.fanAvailability()
-        state = FanControlState.State(
-            availability: availability,
-            autoRestoreOnCoolDown: true,
-            coolDownThresholdCelsius: 60
-        )
-        if availability.isAvailable, let temperature = backend.currentTemperature(), temperature <= 60 {
-            _ = state.sampleTemperature(temperature)
-        }
+        state.updateAvailability(availability)
         lastMessage = availability.isAvailable ? nil : availability.message
+        if availability.isAvailable, let temperature = backend.currentTemperature() { _ = sampleTemperature(temperature) }
     }
 
     @discardableResult
@@ -190,18 +184,17 @@ final class FanControlController: ObservableObject {
 
     @discardableResult
     func sampleTemperature(_ celsius: Double) -> Bool {
-        let restored = state.sampleTemperature(celsius)
-        guard restored else { return false }
-        _ = backend.setFanMode(.systemAuto)
-        lastMessage = "温度已回落，自动交回系统散热。"
+        var next = state
+        guard next.sampleTemperature(celsius) else { return false }
+        if let rejection = backend.setFanMode(.systemAuto) { lastMessage = rejection.message; return false }
+        state = next; lastMessage = "温度已回落，自动交回系统散热。"
         return true
     }
 
     @discardableResult
     func returnToSystem() -> Bool {
-        guard state.returnToSystem() else { return false }
-        _ = backend.setFanMode(.systemAuto)
-        lastMessage = "已交回系统自动散热。"
+        guard state.mode != .systemAuto else { return false }
+        guard case .applied = setMode(.systemAuto) else { return false }
         return true
     }
 }

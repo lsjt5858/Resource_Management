@@ -319,6 +319,7 @@ struct Dashboard: View {
                 }, onQuickAction: { action in
                     closeMenu()
                     guard !preview else { return }
+                    if action == .fanCooling { navigate(.status); return }
                     let outcome = mainMenuActions.perform(action)
                     switch outcome {
                     case .completed:

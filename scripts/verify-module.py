@@ -248,6 +248,15 @@ SWIFT = {
         "toolDatabaseBackendParsesThreadsAndCreatesBackupBeforeDelete",
         "toolDatabaseCleanupPreviewRendersOffscreenWithoutReadingHost",
     ]),
+    "physical-fan": tuple("DesktopPresentationTests.PhysicalFanTests/" + name + "()" for name in [
+        "measuredZeroAndMissingAreDifferentAndNeverAnimate",
+        "tierTargetsUseEachFanRangeAndVerifyBeforeHighlighting",
+        "systemModeIsDistinctAndBlocksBoostPreflight",
+        "transactionRestoresAndVerifiesEvenAfterPartialWrite",
+        "controlReceiptDistinguishesAuthorizationWriteAndReadback",
+        "unprivilegedReceiptReturnsTheShellStageWithoutLeakingOutput",
+        "noAuthorizationUnderModuleVerification",
+    ]),
     "hardware-helper-controls": tuple("DesktopPresentationTests.HardwareHelperControlTests/" + name + "()" for name in [
         "fanControlRejectsNonAutoWhenHelperUnavailable",
         "fanControlAppliesModesAutoRestoresAndReturnsToSystem",

@@ -38,7 +38,7 @@ struct StatusDashboardPage: View {
                     batteryCard
                     diskCard
                     PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
-                    PlaceholderStatusCard(title: "风扇", note: "未采集转速与温度")
+                    StatusCard(title: "风扇", trailing: nil) { PhysicalFanPanel(preview: preview) }
                 }
                 processCard
                 ProcessStopView(ranking: snapshot?.processRanking, preview: preview)

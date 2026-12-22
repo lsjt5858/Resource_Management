@@ -50,7 +50,8 @@ public enum FanControlState {
 
     public struct State: Equatable, Sendable {
         public private(set) var mode: Mode = .systemAuto
-        public let availability: Availability
+        public private(set) var availability: Availability
+        public mutating func updateAvailability(_ value: Availability) { availability = value }
         public var autoRestoreOnCoolDown: Bool
         public let coolDownThresholdCelsius: Double
 

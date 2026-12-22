@@ -105,12 +105,7 @@ struct MenuPanelAuxiliaryView: View {
 
     private var fanCard: some View {
         PanelCard(title: "风扇", trailing: nil) {
-            if let rpm = metrics.fanRPM {
-                Text("\(rpm) RPM").font(.title2.monospacedDigit())
-                Text("来自状态快照").font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("未采集风扇转速").font(.callout).foregroundStyle(.secondary)
-            }
+            PhysicalFanPanel(preview: preview, controls: false)
         }
     }
 
