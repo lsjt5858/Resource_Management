@@ -17,6 +17,12 @@ struct StatusDashboardPage: View {
     var readError: String? = nil
 
     var body: some View {
+        GeometryReader { geometry in
+            scrollContent(wide: geometry.size.width >= 900)
+        }
+    }
+
+    private func scrollContent(wide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 header
@@ -40,7 +46,11 @@ struct StatusDashboardPage: View {
                     PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
                     StatusCard(title: "风扇", trailing: nil) { PhysicalFanPanel(preview: preview) }
                 }
-                processCard
+                if wide {
+                    ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview, compactTable: true)
+                } else {
+                    processCard
+                }
                 ProcessStopView(ranking: snapshot?.processRanking, preview: preview)
                 if let breakdown = snapshot?.healthBreakdown {
                     DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
@@ -82,7 +92,7 @@ struct StatusDashboardPage: View {
         StatusCard(title: "健康度", trailing: snapshot?.health_score == nil ? "未评定" : nil) {
             ZStack(alignment: .leading) {
                 if snapshot?.health_score != nil {
-                    DashboardCenterpiece(page: .disk, diameter: 57)
+                    DashboardCenterpiece(page: .status, diameter: 72)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.trailing, 2)
                 }
@@ -92,7 +102,7 @@ struct StatusDashboardPage: View {
                         Text(message).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .padding(.trailing, snapshot?.health_score == nil ? 0 : 69)
+                .padding(.trailing, snapshot?.health_score == nil ? 0 : 78)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let collected = snapshot?.collected_at {

@@ -535,13 +535,14 @@ struct Dashboard: View {
             }, reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) }))
         } else {
             CleanOrbitView(mode: cleanMode, showsAIEntry: preview || appControlPreferences.showsAIEntry, canSwitch: !inventoryBusy, switchMode: { setCleanMode(cleanMode.other) }) {
+                Button(InterfaceCopy.text(cleanMode.action, locale: interfaceLocale)) {
+                    startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
+                }
+                .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                .accessibilityIdentifier("clean.local.scan")
+                .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
+            } extras: {
                 VStack(spacing: 10) {
-                    Button(InterfaceCopy.text(cleanMode.action, locale: interfaceLocale)) {
-                        startInventory(inventory, scope: cleanScope, at: FileManager.default.homeDirectoryForCurrentUser)
-                    }
-                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
-                    .accessibilityIdentifier("clean.local.scan")
-                    .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
                     HStack(spacing: 16) {
                         if cleanMode == .mac {
                             Button("扫描项目…") { selectingAIFolder = false; showingPicker = true }

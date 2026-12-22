@@ -50,14 +50,15 @@ struct OptimizeCommandPage: View {
                 DashboardHero(page: .optimize, note: failure ?? "查看可用的维护任务，确认后才会执行。") {
                     if run != nil { ProgressView("正在检查…") }
                     else {
-                        VStack(spacing: 12) {
-                            Button("优化 Mac") { showingMaintenance = true }
-                                .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
-                                .accessibilityIdentifier("optimize.maintenanceAudit")
-                            Button("检查失效命令…", action: start)
-                                .buttonStyle(.link).font(.caption).disabled(preview)
-                                .accessibilityIdentifier("optimize.commandAudit")
-                        }
+                        Button("优化 Mac") { showingMaintenance = true }
+                            .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                            .accessibilityIdentifier("optimize.maintenanceAudit")
+                    }
+                } extras: {
+                    if run == nil {
+                        Button("检查失效命令…", action: start)
+                            .buttonStyle(.link).font(.caption).disabled(preview)
+                            .accessibilityIdentifier("optimize.commandAudit")
                     }
                 }
             }

@@ -126,6 +126,13 @@ struct AppsDashboardPage: View {
         ).filter { AppListEvidence.matches($0, filter: evidenceFilter, running: runningEvidence, updates: updateEvidence) }
     }
 
+    private var activeFilterCount: Int {
+        (source == "全部来源" ? 0 : 1) + (sizeFilter == .all ? 0 : 1) + (evidenceFilter == .all ? 0 : 1)
+    }
+
+    var hasActiveFilters: Bool { activeFilterCount > 0 }
+    var visibleAppCount: Int { filteredApps.count }
+
     private func updateFilterEvidence() {
         guard !preview else { return }
         if evidenceFilter == .running { runningEvidence = AppListEvidence.runningApplications() }
@@ -210,6 +217,7 @@ struct AppsDashboardPage: View {
                     .buttonStyle(.plain).disabled(preview).help("刷新").accessibilityLabel("刷新")
                 }
                 Spacer(minLength: 8)
+                if listState == .loaded { inventoryFilters }
                 sortButton(.name)
                 sortButton(.size)
                 unsupportedSort("最近使用")
@@ -250,7 +258,8 @@ struct AppsDashboardPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if showsInstalledCount, let count = apps?.count {
-                    Text("已安装 App  \(count) 个").font(.system(size: 13, weight: .semibold))
+                    Text(hasActiveFilters ? "已安装 App  \(count) 个 · 显示 \(visibleAppCount) 项" : "已安装 App  \(count) 个")
+                        .font(.system(size: 13, weight: .semibold))
                 }
                 if preview { SampleBadge() }
                 Spacer()
@@ -352,36 +361,34 @@ struct AppsDashboardPage: View {
         }
     }
 
+    private var inventoryFilters: some View {
+        Menu {
+            Picker("来源", selection: $source) {
+                ForEach(appSources, id: \.self) { Text($0).tag($0) }
+            }
+            Picker("容量", selection: $sizeFilter) {
+                ForEach(AppSizeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("状态", selection: $evidenceFilter) {
+                ForEach(AppListEvidence.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .accessibilityIdentifier("apps.filter.evidence")
+        } label: {
+            Label(activeFilterCount > 0 ? "筛选（\(activeFilterCount)）" : "筛选", systemImage: "line.3.horizontal.decrease")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(hasActiveFilters ? Color.white : Color.white.opacity(0.65))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityValue(hasActiveFilters ? "已启用 \(activeFilterCount) 项筛选" : "未筛选")
+        .accessibilityIdentifier("apps.filters")
+    }
+
     private var loadedBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("来源", selection: $source) {
-                    ForEach(appSources, id: \.self) { Text($0).tag($0) }
-                }.fixedSize()
-                Picker("容量", selection: $sizeFilter) {
-                    ForEach(AppSizeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.fixedSize()
-                Picker("排序", selection: $ordering) {
-                    ForEach(AppOrdering.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.fixedSize()
-                Button(reverse ? "降序" : "升序") { reverse.toggle() }
-                    .help("大小未知的条目始终排在末尾")
-                Spacer()
-                Text("显示 \(filteredApps.count) 项 · 只读清单")
+            if evidenceFilter != .all {
+                Text(evidenceFilter == .running ? "仅显示本次取样已确认运行的 App。" : "仅显示本次会话中手动查到更新的 App；不自动联网。")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            .controlSize(.small)
-            .font(.caption)
-            HStack {
-                Picker("状态", selection: $evidenceFilter) {
-                    ForEach(AppListEvidence.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .fixedSize().controlSize(.small)
-                .accessibilityIdentifier("apps.filter.evidence")
-                if evidenceFilter != .all {
-                    Text(evidenceFilter == .running ? "仅显示本次取样已确认运行的 App。" : "仅显示本次会话中手动查到更新的 App；不自动联网。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             if busy {
                 ProgressView("正在刷新，下方仍显示上次清单…").controlSize(.small)
@@ -412,9 +419,6 @@ struct AppsDashboardPage: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            Text("安装日期、最近使用时间未由 CLI 清单采集；本页不读取宿主隐私索引，也不展示或推测时间。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             switch emptyKind {
             case .noMatch:
                 ContentUnavailableView {
@@ -439,7 +443,7 @@ struct AppsDashboardPage: View {
                 )
             case .rows:
                 ScrollView {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 8) {
                         ForEach(filteredApps) { row in appRow(row) }
                     }
                 }
@@ -470,8 +474,8 @@ struct AppsDashboardPage: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(row.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    Text("\(row.size.text ?? "大小未知")  ·  \(row.source.text ?? "来源未知")  ·  \(row.bundle_id.text ?? "Bundle ID 未知")")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text([row.size.text ?? "大小未知", row.source.text].compactMap { $0 }.joined(separator: "  ·  "))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 12)
                 Image(systemName: selected ? "checkmark.square.fill" : "square")
@@ -480,7 +484,7 @@ struct AppsDashboardPage: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 59)
-            .background(Color.white.opacity(selected ? 0.10 : 0.035), in: RoundedRectangle(cornerRadius: 11))
+            .background(DashboardTheme.color(0xc78476).opacity(selected ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(RoundedRectangle(cornerRadius: 11))
         }
         .buttonStyle(.plain)

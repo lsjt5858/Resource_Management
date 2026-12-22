@@ -11,29 +11,28 @@ enum CleanPlanetMode: Equatable {
     }
 }
 
-struct CleanOrbitView<Actions: View>: View {
+struct CleanOrbitView<Actions: View, Extras: View>: View {
     let mode: CleanPlanetMode
     var showsAIEntry = true
     let canSwitch: Bool
     let switchMode: () -> Void
     @ViewBuilder let actions: Actions
+    @ViewBuilder let extras: Extras
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let diameter = min(248, size.width * 0.28, size.height * 0.39)
+            let layout = PlanetLandingLayout(canvas: size)
             ZStack {
-                orbitingBody(.clean, selected: mode == .mac, size: size, diameter: diameter)
-                if showsAIEntry { orbitingBody(.ai, selected: mode == .ai, size: size, diameter: diameter) }
-                VStack(spacing: 18) {
-                    InterfaceText(mode.note)
-                        .font(.system(size: 15, weight: .medium))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white.opacity(0.73))
-                    actions
-                }
-                .frame(maxWidth: min(size.width - 32, 650))
-                .position(x: size.width / 2, y: size.height * 0.80)
+                orbitingBody(.clean, selected: mode == .mac, size: size, diameter: layout.diameter)
+                if showsAIEntry { orbitingBody(.ai, selected: mode == .ai, size: size, diameter: layout.diameter) }
+                InterfaceText(mode.note)
+                    .font(.system(size: 17, design: .serif))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.74))
+                    .frame(maxWidth: max(1, min(size.width - 32, 650))).position(layout.caption)
+                actions.position(layout.action)
+                extras.frame(maxWidth: max(1, min(size.width - 32, 650))).position(layout.extras)
             }
         }
     }
@@ -69,8 +68,8 @@ struct OrbitPosition: AnimatableModifier {
     static func point(phase: CGFloat, isMoon: Bool, canvas: CGSize) -> CGPoint {
         let t = min(1, max(0, phase))
         let bow = 4 * t * (1 - t)
-        let x = isMoon ? 0.79 - 0.29 * t : 0.50 - 0.28 * t
-        let y = isMoon ? 0.15 + 0.23 * t - 0.11 * bow : 0.38 + 0.28 * t + 0.08 * bow
+        let x = isMoon ? 0.783 - 0.283 * t : 0.50 - 0.28 * t
+        let y = isMoon ? 0.135 + 0.240 * t - 0.11 * bow : 0.375 + 0.285 * t + 0.08 * bow
         return CGPoint(x: canvas.width * x, y: canvas.height * y)
     }
 

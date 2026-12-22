@@ -148,29 +148,36 @@ struct DashboardDiskPage: View {
         self.previewShowDistribution = previewShowDistribution
         self.previewShowTreemap = previewShowTreemap
         self._showDistribution = State(initialValue: preview && previewShowDistribution)
-        self._showTreemap = State(initialValue: preview && previewShowTreemap)
+        self._showTreemap = State(initialValue: (preview && previewShowTreemap) || (!preview && isOverview))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let report {
                 reportBody(report)
-            } else if busy || unavailable || cancelled {
+            } else if busy {
+                DashboardHero(page: .disk, note: "") {
+                    VStack(spacing: 18) {
+                        Text("正在探索文件夹").font(.system(size: 26, weight: .semibold))
+                        Label(directory.map { "正在分析 \($0.path)" } ?? "正在读取整盘概览", systemImage: "circle.fill")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 620)
+                            .help("显示本次请求的根目录，不代表正在读取这个子目录")
+                        Button("取消读取", action: onStop).buttonStyle(.link).disabled(preview)
+                    }
+                    .accessibilityIdentifier("disk.scanning")
+                }
+            } else if unavailable || cancelled {
                 HStack {
-                    if busy { ProgressView("正在分析…").controlSize(.small) }
                     if let directory {
                         Text(directory.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
                     Spacer()
-                    if busy {
-                        Button("取消读取", action: onStop).disabled(preview)
-                    } else {
-                        Button("选择目录…", action: onChooseDirectory).disabled(preview)
-                        Button("重试", action: onRefresh).disabled(preview)
-                    }
+                    Button("选择目录…", action: onChooseDirectory).disabled(preview)
+                    Button("重试", action: onRefresh).disabled(preview)
                 }
                 capacityExplanation
-                if !busy, let onBackToStart {
+                if let onBackToStart {
                     Button("返回分析首页", action: onBackToStart).buttonStyle(.link)
                 }
                 Spacer()
@@ -178,30 +185,108 @@ struct DashboardDiskPage: View {
                 emptyState
             }
         }
-        .padding(24)
+        .padding(isOverview ? 14 : 24)
+        .onChange(of: isOverview) { _, overview in
+            viewBinding.wrappedValue = overview ? .treemap : .directory
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
     private var emptyState: some View {
         DashboardHero(page: .disk, note: "按占用浏览目录与最大文件，找出空间用在哪里。") {
-            VStack(spacing: 12) {
-                Button("查看空间去向", action: onChooseDirectory)
-                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
-                    .disabled(preview)
-                    .help("选择一个目录进行只读分析")
-                HStack(spacing: 15) {
-                    if let onOpenOverview {
-                        Button("查看整盘概览", action: onOpenOverview).buttonStyle(.link).disabled(preview)
-                            .help("仅在点按后读取无参机器概览；概览条目不是整盘精确遍历")
-                    }
-                    if preview { SampleBadge() }
+            Button("查看空间去向", action: onOpenOverview ?? onChooseDirectory)
+                .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
+                .disabled(preview)
+                .help(onOpenOverview == nil ? "选择一个目录进行只读分析" : "读取整盘概览；不会自动删除或修改文件")
+        } extras: {
+            HStack(spacing: 15) {
+                if onOpenOverview != nil {
+                    Button("选择目录…", action: onChooseDirectory).buttonStyle(.link).disabled(preview)
+                        .help("只读分析指定目录")
                 }
-                .font(.caption)
-            }
+                if preview { SampleBadge() }
+            }.font(.caption)
         }
     }
 
-    private func reportBody(_ report: DiskReport) -> some View {
+    @ViewBuilder private func reportBody(_ report: DiskReport) -> some View {
+        if isOverview && (localView == .treemap || localView == .largeFiles) {
+            overviewBody(report)
+        } else {
+            detailedReportBody(report)
+        }
+    }
+
+    private func overviewBody(_ report: DiskReport) -> some View {
+        let rows = (report.entries ?? []).sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size }
+        let tree = DiskTreemap(entries: rows)
+        return HStack(alignment: .top, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                DashboardCenterpiece(page: .disk, diameter: 100)
+                    .frame(maxWidth: .infinity).padding(.top, 8)
+                Text("\(rows.count) 项 · \(capacitySummary.fileTotal)")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                HStack(spacing: 14) {
+                    Button("当前目录") { viewBinding.wrappedValue = .treemap }
+                        .foregroundStyle(localView == .treemap ? .primary : .secondary)
+                    Button("最大文件") { viewBinding.wrappedValue = .largeFiles }
+                        .foregroundStyle(localView == .largeFiles ? .primary : .secondary)
+                }.font(.callout.weight(.semibold)).buttonStyle(.plain).padding(.top, 9)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(rows) { row in
+                            Button {
+                                if row.is_dir, let child = Self.safeDirectChildURL(path: row.path, report: report) { directoryAction(child)() }
+                                else if !row.is_dir { revealAction(row.path, report: report)() }
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: row.is_dir ? "folder" : "doc").foregroundStyle(DashboardTheme.amber)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(row.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                                        Text(DashboardFormat.scanDescription(row.scan_status, row.size))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 2)
+                                    if row.is_dir { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                                }.frame(height: 45).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).disabled(preview || busy || !canActOnReport)
+                        }
+                    }
+                }
+                Button("目录与其他视图") { viewBinding.wrappedValue = .directory }.buttonStyle(.link).font(.caption)
+                if let onBackToStart { Button("分析首页", action: onBackToStart).buttonStyle(.link).font(.caption).disabled(busy) }
+            }.frame(width: 222)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 9) {
+                    Text("整个磁盘").font(.callout.weight(.semibold))
+                    Spacer()
+                    Text(capacitySummary.fileTotal).lineLimit(1)
+                    Text(capacitySummary.systemUsed).lineLimit(1)
+                    if busy { Button("取消读取", action: onStop).disabled(preview) }
+                    else {
+                        Button(action: onRefresh) { Image(systemName: unavailable ? "arrow.counterclockwise" : "arrow.clockwise") }
+                            .buttonStyle(.plain).disabled(preview).accessibilityLabel(unavailable ? "重试" : "刷新")
+                    }
+                }.font(.caption).foregroundStyle(.secondary).frame(minHeight: 25)
+                 .help(capacitySummary.explanation)
+                if localView == .largeFiles { largeFiles(report, showsCleanup: false) }
+                else if tree.hasMeasuredArea {
+                    treemapCanvas(tree, report: report, fillAvailable: true)
+                    aggregateMembers(tree, report: report)
+                } else {
+                    ContentUnavailableView("没有可绘制的实测占用", systemImage: "square.3.stack.3d")
+                }
+                if localView == .treemap && (tree.excluded.partial > 0 || tree.excluded.unavailable > 0 || tree.excluded.unknown > 0) {
+                    Text("面积图只含实测条目；部分或无法读取的项见左侧。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func detailedReportBody(_ report: DiskReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(report.path)
@@ -276,12 +361,17 @@ struct DashboardDiskPage: View {
         }
     }
 
-    private func largeFiles(_ report: DiskReport) -> some View {
+    private func largeFiles(_ report: DiskReport, showsCleanup: Bool = true) -> some View {
         let files = report.rankedLargeFiles
         return VStack(alignment: .leading, spacing: 8) {
             Text("按上游返回的扫描范围和占用排序；未返回时不代表不存在大文件。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if !showsCleanup {
+                Text("整盘概览仅提供只读查看；清理处置请在具体目录分析中使用。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if files.isEmpty {
                 ContentUnavailableView(
                     "没有返回大文件",
@@ -302,8 +392,10 @@ struct DashboardDiskPage: View {
                     TableColumn("打开位置") { row in revealButton(row.path, report: report) }.width(120)
                 }
                 .frame(maxHeight: .infinity)
-                Divider()
-                CleanupSelectionView(files: files, preview: preview)
+                if showsCleanup {
+                    Divider()
+                    CleanupSelectionView(files: files, preview: preview)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -399,20 +491,21 @@ struct DashboardDiskPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func treemapCanvas(_ tree: DiskTreemap, report: DiskReport) -> some View {
+    private func treemapCanvas(_ tree: DiskTreemap, report: DiskReport, fillAvailable: Bool = false) -> some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 ForEach(Array(tree.tiles.enumerated()), id: \.element.id) { index, tile in
-                    treemapTile(tile, index: index, count: tree.tiles.count, size: geo.size, report: report)
+                    treemapTile(tile, index: index, count: tree.tiles.count, size: geo.size, report: report, centered: fillAvailable)
                 }
             }
         }
-        .frame(height: 320)
+        .frame(height: fillAvailable ? nil : 320)
+        .frame(maxHeight: fillAvailable ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
-    private func treemapTile(_ tile: DiskTreemap.Tile, index: Int, count: Int, size: CGSize, report: DiskReport) -> some View {
+    private func treemapTile(_ tile: DiskTreemap.Tile, index: Int, count: Int, size: CGSize, report: DiskReport, centered: Bool) -> some View {
         let rect = tile.rect
         let frame = CGRect(
             x: rect.x * size.width,
@@ -420,11 +513,19 @@ struct DashboardDiskPage: View {
             width: max(0, rect.width * size.width),
             height: max(0, rect.height * size.height)
         )
-        let label = VStack(alignment: .leading, spacing: 2) {
-            Text(tile.name).lineLimit(1).truncationMode(.middle)
-            Text(tile.bytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tile.bytes))
-                .font(.caption).monospacedDigit()
+        let label = VStack(alignment: centered ? .center : .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                if centered { Image(systemName: tile.isDirectory ? "folder" : "doc").accessibilityHidden(true) }
+                Text(tile.name).lineLimit(1).truncationMode(.middle)
+            }.font(centered ? .callout.weight(.semibold) : .callout)
+            if !centered || frame.height > 50 {
+                Text(tile.bytesSaturated ? "超出可显示范围" : DashboardFormat.bytes(tile.bytes))
+                    .font(.caption).monospacedDigit()
+            }
         }
+        .padding(4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: centered ? .center : .topLeading)
+        .contentShape(Rectangle())
         Group {
             if tile.isDirectory, !tile.isAggregate {
                 // 只允许进入当前报告的直接目录；校验在点击时完成，渲染阶段不访问磁盘。
@@ -444,17 +545,17 @@ struct DashboardDiskPage: View {
                 label
             }
         }
-        .padding(4)
-        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
-        .background(Self.tileColor(index: index, count: count).opacity(0.9))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.15), lineWidth: 1))
+        .frame(width: max(0, frame.width - (centered ? 4 : 0)), height: max(0, frame.height - (centered ? 4 : 0)))
+        .background(centered ? Self.overviewTileColors[index % Self.overviewTileColors.count] : Self.tileColor(index: index, count: count).opacity(0.9))
+        .clipShape(RoundedRectangle(cornerRadius: centered ? 8 : 3))
+        .overlay { if !centered { RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.15)) } }
         .position(x: frame.midX, y: frame.midY)
     }
 
-    /// 点击时校验：绝对路径、无 `..` 穿越、词法父目录等于报告根路径、命中当前
-    /// 报告的直接目录条目；再复用 `report.revealURL` 复核解析后仍在目录内，
-    /// 并确认存在且为目录（不是文件）。渲染阶段不调用本方法。
+    /// 点击时校验：绝对路径、无 `..` 穿越、命中当前报告的目录条目；普通目录
+    /// 报告还要求词法父目录等于报告根，概览报告（根为 `/`）允许下钻其已列出的
+    /// 嵌套条目（如 Home、User Library 与缓存洞察），但必须通过 `verifiedDirectoryURL`
+    /// 确认原始路径不是符号链接、解析后仍在报告范围内且存在为目录。渲染阶段不调用本方法。
     /// internal 仅供离屏契约测试复用，不对外暴露。
     static func safeDirectChildURL(path: String, report: DiskReport) -> URL? {
         guard path.hasPrefix("/"), report.path.hasPrefix("/"),
@@ -462,6 +563,10 @@ struct DashboardDiskPage: View {
         // Check raw path components before URL normalization.
         guard !path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }),
               !report.path.utf8.split(separator: 47).contains(where: { $0.elementsEqual([46, 46]) }) else { return nil }
+
+        if report.overview == true {
+            return report.verifiedDirectoryURL(for: path)
+        }
 
         let root = URL(fileURLWithPath: report.path)
         let rootPath = root.standardizedFileURL.path
@@ -536,6 +641,8 @@ struct DashboardDiskPage: View {
     static func nextAggregatePath(current: String?, tile: DiskTreemap.Tile) -> String? {
         current == tile.path ? nil : tile.path
     }
+
+    private static let overviewTileColors = [0xa7836f, 0xb18045, 0xb96345, 0xa8764d, 0x9a8978].map { DashboardTheme.color(UInt32($0)) }
 
     private static func tileColor(index: Int, count: Int) -> Color {
         let hue = count > 1 ? Double(index) / Double(count - 1) : 0.08

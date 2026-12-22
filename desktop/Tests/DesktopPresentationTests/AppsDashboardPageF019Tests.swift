@@ -42,4 +42,9 @@ import Testing
         let page = Self.makePage(preview: true, previewSizeFilter: nil)
         #expect(page.sizeFilter == .all)
     }
+
+    @MainActor @Test func previewSizeFilterMarksFiltersActive() {
+        #expect(Self.makePage(preview: true, previewSizeFilter: .unknown).hasActiveFilters)
+        #expect(!Self.makePage(preview: false, previewSizeFilter: nil).hasActiveFilters)
+    }
 }

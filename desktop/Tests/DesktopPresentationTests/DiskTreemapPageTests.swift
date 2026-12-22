@@ -132,6 +132,28 @@ private func fixtureReport() -> DiskReport {
         #expect(DashboardDiskPage.safeDirectChildURL(path: child.path, report: after)?.path == sibling.resolvingSymlinksInPath().path)
     }
 
+    @MainActor @Test func overviewAllowsListedNestedDirectoryAndRejectsUnlistedOrLinkedEntries() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("home")
+        let nested = home.appendingPathComponent("Library")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let link = home.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: link, withDestinationURL: nested)
+        let entries: [[String: Any]] = [
+            ["name": "User Library", "path": nested.path, "scan_status": "complete", "size": 1, "is_dir": true],
+            ["name": "Alias", "path": link.path, "scan_status": "complete", "size": 1, "is_dir": true]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: [
+            "path": "/", "overview": true, "scan_status": "complete", "total_size": 2, "entries": entries
+        ])
+        let report = try JSONDecoder().decode(DiskReport.self, from: data)
+        #expect(DashboardDiskPage.safeDirectChildURL(path: nested.path, report: report)?.path == nested.resolvingSymlinksInPath().path)
+        #expect(DashboardDiskPage.safeDirectChildURL(path: link.path, report: report) == nil)
+        #expect(DashboardDiskPage.safeDirectChildURL(path: home.path, report: report) == nil)
+    }
+
     @MainActor @Test func previewRenderDoesNotInvokePickCallback() async throws {
         let app = NSApplication.shared
         if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }

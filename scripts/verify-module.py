@@ -30,9 +30,18 @@ SWIFT = {
         "DesktopPresentationTests.AppsDashboardPageF184Tests/uninstallStatusRendersMarsOffscreenOnlyWhileWaitingForAList()",
         "DesktopPresentationTests.AppsDashboardPageF184Tests/retainedOldListAfterFailureStaysLoaded()",
         "DesktopPresentationTests.AppsDashboardPageF184Tests/countOnlyShownWithCredibleList()",
+        "DesktopPresentationTests.AppsDashboardPageF019Tests/previewSizeFilterMarksFiltersActive()",
     ),
-    "disk-presentation": ("DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",),
-    "status-presentation": ("DesktopPresentationTests.StatusDashboardProcessRankingTests/statusRouteShowsTheRankingAndPreservesMissingMetrics()",),
+    "disk-presentation": (
+        "DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",
+        "DesktopPresentationTests.DiskDistributionPageTests/overviewAndScanStatesRenderWithoutHostActions()",
+        "DesktopPresentationTests.DiskTreemapPageTests/overviewAllowsListedNestedDirectoryAndRejectsUnlistedOrLinkedEntries()",
+    ),
+    "status-presentation": (
+        "DesktopPresentationTests.StatusDashboardProcessRankingTests/statusRouteShowsTheRankingAndPreservesMissingMetrics()",
+        "DesktopPresentationTests.StatusDashboardProcessRankingTests/compactProcessTableSortsOnlyVisibleRowsAndKeepsUnknownLast()",
+        "DesktopPresentationTests.StatusDashboardProcessRankingTests/nativeSearchEditsTheNarrowStatusPageWithoutRefreshing()",
+    ),
     "ai-session-review": (
         "ResourceCoreTests.scansFixedRootsOnlyJSONLWithToolAttributionAndMetadata()",
         "ResourceCoreTests.retentionFiltersAtBoundaryAndHandlesNonPositiveDays()",

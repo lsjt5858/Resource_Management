@@ -40,6 +40,36 @@ import Vision
         #expect(!text.contains("FixtureOutsideLimit") && !text.contains("argv-only-fixture") && !text.contains("secret-fixture"))
     }
 
+    @Test func compactProcessTableSortsOnlyVisibleRowsAndKeepsUnknownLast() async throws {
+        let fixture = try snapshot(#"""
+            {"process_collected_at":"2026-12-11T02:21:00Z","process_stale":false,"top_processes":[
+                {"pid":51,"ppid":1,"name":"Fixture Worker","cpu":101.5,"memory_bytes":4096},
+                {"pid":32,"ppid":1,"name":"Fixture Helper"},
+                {"pid":62,"ppid":1,"name":"Fixture Writer","cpu":0,"memory_bytes":8192},
+                {"pid":71,"ppid":1,"name":"Fixture Editor","cpu":20,"memory_bytes":4096},
+                {"pid":81,"ppid":1,"name":"Fixture Reader","cpu":10},
+                {"pid":41,"ppid":1,"name":"Fixture Outside Limit","memory_bytes":9000}]}
+            """#)
+        let ranking = fixture.processRanking
+        let rows = try #require(ranking.rows).prefix(5)
+        let indices = ranking.displayedIndices(matching: "Fixture")
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: false) == [2, 0, 3, 1, 4])
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: true) == [0, 3, 2, 1, 4])
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .cpu, ascending: false) == [0, 3, 4, 2, 1])
+        let host = try await Offscreen(ProcessRankingContent(ranking: ranking, preview: true, compactTable: true), width: 1176, height: 200)
+        let text = try host.renderedText()
+        #expect(text.contains("FixtureWorker") && text.contains("101.5") && text.contains("FixtureReader"))
+        #expect(text.contains("8KB") || text.contains("8kB"))
+        #expect(text.contains("进程采样时间") && text.contains("2026"))
+        #expect(!text.contains("FixtureOutsideLimit"))
+        if let output = ProcessInfo.processInfo.environment["RESOURCE_PARITY_RENDER_DIR"] {
+            let image = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
+            host.view.cacheDisplay(in: host.view.bounds, to: image)
+            try #require(image.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: output).appendingPathComponent("process-table.png"))
+        }
+    }
+
     @Test(arguments: [
         (#"{"collected_at":"2020-01-02T03:04:56Z"}"#, "未取得进程榜", false),
         (#"{"top_processes":null,"process_stale":true}"#, "未取得进程榜", true),
@@ -113,11 +143,11 @@ import Vision
         let view: NSView
         let window: NSWindow
 
-        init<Content: View>(_ content: Content, width: CGFloat) async throws {
+        init<Content: View>(_ content: Content, width: CGFloat, height: CGFloat = 1100) async throws {
             let app = NSApplication.shared
             if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
             try #require(app.activationPolicy() == .prohibited && !app.isActive)
-            let size = CGSize(width: width, height: 1100)
+            let size = CGSize(width: width, height: height)
             let view = NSHostingView(rootView: content
                 .environment(\.locale, Locale(identifier: "en_US"))
                 .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)

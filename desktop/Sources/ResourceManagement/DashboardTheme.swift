@@ -11,16 +11,16 @@ enum DashboardTheme {
         case .ai: palette = (0x21343c, 0x172229)
         default:
             switch page.primary {
-            case .clean: palette = (0x28324f, 0x1c2132)
-            case .apps: palette = (0x442522, 0x2a1a1d)
-            case .optimize: palette = (0x3a3734, 0x242324)
-            case .disk: palette = (0x523019, 0x312019)
-            case .status: palette = (0x49391d, 0x2b2419)
+            case .clean: palette = (0x263150, 0x1e2336)
+            case .apps: palette = (0x3f1e1d, 0x2b191c)
+            case .optimize: palette = (0x3b3634, 0x292527)
+            case .disk: palette = (0x502b14, 0x332018)
+            case .status: palette = (0x4c3b15, 0x2d2619)
             default: palette = (0x30323a, 0x202127)
             }
         }
         return LinearGradient(stops: [.init(color: color(palette.0), location: 0),
-                                      .init(color: color(palette.1), location: 0.72)],
+                                      .init(color: color(palette.1), location: 0.54)],
                               startPoint: .top, endPoint: .bottom)
     }
 
@@ -48,8 +48,15 @@ enum DashboardTheme {
 }
 
 /// Stop decorative redraws while the owning route is fully covered by another panel.
+private enum DashboardDecorationVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
-    @Entry var dashboardDecorationVisible = true
+    var dashboardDecorationVisible: Bool {
+        get { self[DashboardDecorationVisibleKey.self] }
+        set { self[DashboardDecorationVisibleKey.self] = newValue }
+    }
 }
 
 /// Original animated surface with a procedural static fallback if a texture is unavailable.
@@ -149,34 +156,48 @@ struct DashboardCenterpiece: View {
     }
 }
 
-struct DashboardHero<Actions: View>: View {
+/// Geometry measured from the 1200 × 768 pt reference window, relative to
+/// the content below the navigation bar. Secondary actions do not move the CTA.
+struct PlanetLandingLayout {
+    let canvas: CGSize
+    var diameter: CGFloat { min(244, canvas.width * 0.28, canvas.height * 0.39) }
+    var center: CGPoint { point(y: 0.375) }
+    var caption: CGPoint { point(y: 0.705) }
+    var action: CGPoint { point(y: 0.799) }
+    var extras: CGPoint { point(y: 0.881) }
+    func point(y: CGFloat) -> CGPoint { CGPoint(x: canvas.width / 2, y: canvas.height * y) }
+}
+
+struct DashboardHero<Actions: View, Extras: View>: View {
     let page: DesktopPage
     let note: String
     @ViewBuilder let actions: Actions
+    @ViewBuilder let extras: Extras
 
     var body: some View {
         GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = geometry.size.height
-            let diameter = min(248, width * 0.28, height * 0.39)
+            let layout = PlanetLandingLayout(canvas: geometry.size)
             ZStack {
-                DashboardCenterpiece(page: page, diameter: diameter)
-                    .position(x: width / 2, y: height * 0.38)
+                DashboardCenterpiece(page: page, diameter: layout.diameter).position(layout.center)
                 if page == .clean {
-                    DashboardCenterpiece(page: .optimize, diameter: diameter * 0.16)
-                        .position(x: width * 0.79, y: height * 0.15)
+                    DashboardCenterpiece(page: .ai, diameter: layout.diameter * 0.164)
+                        .position(x: geometry.size.width * 0.783, y: geometry.size.height * 0.135)
                 }
-                VStack(spacing: 22) {
-                    Text(note)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.73))
-                        .multilineTextAlignment(.center)
-                    actions
-                }
-                .frame(maxWidth: min(width - 32, 650))
-                .position(x: width / 2, y: height * (height < 500 ? 0.80 : 0.78))
+                Text(note)
+                    .font(.system(size: 17, design: .serif))
+                    .foregroundStyle(.white.opacity(0.74)).multilineTextAlignment(.center)
+                    .frame(maxWidth: max(1, min(geometry.size.width - 32, 650)))
+                    .position(layout.caption)
+                actions.position(layout.action)
+                extras.frame(maxWidth: max(1, min(geometry.size.width - 32, 650))).position(layout.extras)
             }
         }
+    }
+}
+
+extension DashboardHero where Extras == EmptyView {
+    init(page: DesktopPage, note: String, @ViewBuilder actions: () -> Actions) {
+        self.init(page: page, note: note, actions: actions, extras: { EmptyView() })
     }
 }
 

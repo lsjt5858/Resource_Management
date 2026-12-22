@@ -64,6 +64,36 @@ private func fixtureReport() -> DiskReport {
         #expect(production.distributionIsSelected == false)
     }
 
+    @MainActor @Test func overviewAndScanStatesRenderWithoutHostActions() throws {
+        let root = fixtureReport()
+        func page(overview: Bool, busy: Bool) -> DashboardDiskPage {
+            DashboardDiskPage(preview: true, busy: busy, report: busy ? nil : root, directory: nil,
+                onChooseDirectory: { Issue.record("unexpected chooser") }, onRefresh: { Issue.record("unexpected refresh") },
+                onStop: { Issue.record("unexpected cancellation") }, onPick: { _ in Issue.record("unexpected navigation") },
+                onReveal: { _, _ in Issue.record("unexpected reveal") }, showLargeFiles: .constant(false),
+                previewShowTreemap: overview, isOverview: overview)
+        }
+        let overview = page(overview: true, busy: false)
+        #expect(overview.treemapIsSelected)
+        let mode = URL(fileURLWithPath: "/example")
+        let live = DashboardDiskPage(preview: false, busy: false, report: nil, directory: mode,
+            onChooseDirectory: {}, onRefresh: {}, onStop: {}, onPick: { _ in }, onReveal: { _, _ in },
+            showLargeFiles: .constant(false), isOverview: true)
+        #expect(live.treemapIsSelected)
+        var renders: [Data] = []
+        for (name, view) in [("disk-overview", overview), ("disk-scanning", page(overview: false, busy: true))] {
+            let renderer = ImageRenderer(content: view.frame(width: 1200, height: 680)
+                .background(DashboardTheme.background(.disk)).environment(\.colorScheme, .dark))
+            let image = try #require(renderer.cgImage)
+            let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            renders.append(data)
+            if let path = ProcessInfo.processInfo.environment["RESOURCE_PARITY_RENDER_DIR"] {
+                try data.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
+            }
+        }
+        #expect(renders[0] != renders[1])
+    }
+
     @MainActor @Test func pageRendersOffscreenWithoutActivatingOrHostRead() async throws {
         let app = NSApplication.shared
         if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }

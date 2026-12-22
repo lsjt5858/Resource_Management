@@ -8,7 +8,7 @@ import Testing
     func point(_ phase: CGFloat, moon: Bool) -> CGPoint {
         OrbitPosition.point(phase: phase, isMoon: moon, canvas: canvas)
     }
-    let center = CGPoint(x: 500, y: 380)
+    let center = CGPoint(x: 500, y: 375)
     #expect(point(0, moon: false) == center)
     #expect(abs(point(1, moon: true).x - center.x) < 0.001)
     #expect(abs(point(1, moon: true).y - center.y) < 0.001)
