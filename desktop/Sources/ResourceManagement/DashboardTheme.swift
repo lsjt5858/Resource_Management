@@ -274,11 +274,35 @@ enum DashboardFormat {
 enum PreviewSample {
     private static let snapshotJSON = """
     {
-      "cpu": { "usage": 32.4, "logical_cpu": 10, "per_core": [12.0, 18.0, 9.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.5] },
-      "memory": { "total": 17179869184, "used": 11865767936, "available": 5314101248, "used_percent": 69.1 },
-      "disks": [ { "mount": "/", "device": "disk3s1", "used": 280100000000, "total": 494300000000, "used_percent": 56.7 } ],
+      "hardware": { "model": "MacBook Pro", "cpu_model": "Apple M1 Pro", "total_ram": "32.0 GB", "os_version": "macOS 15.7.3" },
+      "uptime": "1d 9h",
+      "uptime_seconds": 120012,
+      "cpu": { "usage": 32.4, "logical_cpu": 10, "p_core_count": 8, "e_core_count": 2,
+               "load1": 1.2, "load5": 1.1, "load15": 0.9,
+               "per_core": [12.0, 18.0, 9.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.5] },
+      "gpu": [ { "name": "Apple M1 Pro", "usage": 3.0, "core_count": 16, "memory_used": 512 } ],
+      "thermal": { "cpu_temp": 58, "gpu_temp": 55, "battery_temp": 30.5, "system_power": 18.9, "adapter_power": 90 },
+      "memory": { "total": 34359738368, "used": 26600000000, "available": 7759738368, "used_percent": 77.4,
+                  "swap_available": true, "swap_used": 7460000000, "swap_total": 8589934592, "pressure": "warn",
+                  "compression_status": "ok", "compressed_bytes": 1073741824,
+                  "wired_bytes": 4294967296, "app_estimate_bytes": 8589934592 },
+      "batteries": [ { "percent": 100, "status": "charged", "health": "Good", "cycle_count": 307, "capacity": 83 } ],
+      "disks": [ { "mount": "/", "device": "/dev/disk3s3s1", "used": 224607308736, "total": 494384795648,
+                   "used_percent": 46.0, "fstype": "apfs", "external": false, "smart_status": "verified",
+                   "free": 200000000000, "available": 268000000000, "purgeable": 3000000000 } ],
+      "network": [ { "name": "en0", "rx_rate_mbs": 1.2, "tx_rate_mbs": 0.3, "ip": "192.0.2.10" } ],
+      "network_history": { "rx_history": [0.5, 0.8, 1.2], "tx_history": [0.2, 0.2, 0.3] },
       "health_score": 87.0,
-      "collected_at": "预览样例快照"
+      "health_score_msg": "Good: Memory Pressure",
+      "collected_at": "预览样例快照",
+      "process_collected_at": "2026-12-10T12:00:00Z",
+      "process_stale": false,
+      "processes": [
+        { "pid": 240, "ppid": 1, "name": "预览样例 · 浏览器", "cpu": 36.1, "memory_bytes": 536870912 },
+        { "pid": 302, "ppid": 1, "name": "预览样例 · 编辑器", "cpu": 12.7, "memory_bytes": 268435456 },
+        { "pid": 640, "ppid": 1, "name": "预览样例 · 服务", "cpu": 4.5, "memory_bytes": 67108864 },
+        { "pid": 644, "ppid": 1, "name": "预览样例 · 同步", "cpu": 0.0, "memory_bytes": 16777216 }
+      ]
     }
     """
 

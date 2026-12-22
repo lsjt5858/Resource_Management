@@ -40,7 +40,7 @@ private struct ProcessStopLiveContent: View {
     }
 
     private var rows: [ProcessRanking.Row] {
-        Array((ranking?.rows ?? []).prefix(ProcessRanking.displayLimit))
+        Array((ranking?.rows ?? []).prefix(ProcessRanking.stopDisplayLimit))
     }
 
     var body: some View {
@@ -133,7 +133,7 @@ private struct ProcessStopContent: View {
                     .disabled(preview || selectedPIDs.isEmpty)
                     .accessibilityIdentifier("status.processStop.stopSelected")
             }
-            Text("仅针对上方进程榜中的进程：操作前重新核对 PID、启动时间与可执行路径，身份变化或受保护系统服务会被阻止；强制退出可能丢失未保存工作。")
+            Text("仅针对上方进程列表中的前 \(ProcessRanking.stopDisplayLimit) 项：操作前重新核对 PID、启动时间与可执行路径，身份变化或受保护系统服务会被阻止；强制退出可能丢失未保存工作。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

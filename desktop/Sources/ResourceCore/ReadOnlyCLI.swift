@@ -275,6 +275,7 @@ public struct Snapshot: Decodable, Sendable {
     public let batteryEvidence: BatteryEvidence
     public let networkDetail: NetworkDetail
     public let thermalEvidence: ThermalEvidence
+    public let hardwareEvidence: HardwareEvidence
 
     public var doctorPreview: String { DoctorPreview.text(for: self) }
 
@@ -299,6 +300,7 @@ public struct Snapshot: Decodable, Sendable {
         batteryEvidence = try BatteryEvidence(from: decoder)
         networkDetail = try NetworkDetail(from: decoder)
         thermalEvidence = try ThermalEvidence(from: decoder)
+        hardwareEvidence = try HardwareEvidence(from: decoder)
     }
 
     private static func decodeGPUList(_ values: KeyedDecodingContainer<CodingKeys>) -> [GPU]? {

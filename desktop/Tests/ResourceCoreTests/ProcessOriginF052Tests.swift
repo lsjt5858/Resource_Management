@@ -25,18 +25,21 @@ import Testing
         #expect(root.end == .recordedZero)
     }
 
-    @Test func showsRecordedPIDWithoutAttributingAnOutOfRankingParent() throws {
+    @Test func showsRecordedPIDWithoutAttributingAnOutOfListParent() throws {
         let ranking = try sample(#"""
             [{"pid":51,"ppid":42,"name":"Fixture Worker"},
              {"pid":100},{"pid":101},{"pid":102},{"pid":103},
-             {"pid":42,"ppid":1,"name":"Fixture Outside Limit"}]
+             {"pid":104,"ppid":1,"name":"Fixture Tail"}]
             """#)
         #expect(ranking.displayedIndices(matching: "42").isEmpty)
-        #expect(ProcessOriginF052(ranking: ranking, rowIndex: 5) == nil)
+        #expect(ProcessOriginF052(ranking: ranking, rowIndex: 6) == nil)
         let origin = try #require(ProcessOriginF052(ranking: ranking, rowIndex: 0))
         #expect(origin.parentPID == 42)
         #expect(origin.ancestors.isEmpty)
         #expect(origin.end == .outsideRanking(42))
+        let tail = try #require(ProcessOriginF052(ranking: ranking, rowIndex: 5))
+        #expect(tail.parentPID == 1)
+        #expect(tail.end == .outsideRanking(1))
     }
 
     @Test func stopsAtUnreportedParentWithoutUsingCommandOrAnUnsafeName() throws {
@@ -86,7 +89,7 @@ import Testing
         #expect(origin.end == reason)
     }
 
-    @Test func rejectsAmbiguousPIDMatchesIncludingRowsBeyondTheDisplayLimit() throws {
+    @Test func rejectsAmbiguousPIDMatchesAnywhereInTheList() throws {
         let ranking = try sample(#"""
             [{"pid":51,"ppid":42,"name":"Fixture Worker"},
              {"pid":42,"ppid":1,"name":"Fixture Parent"},

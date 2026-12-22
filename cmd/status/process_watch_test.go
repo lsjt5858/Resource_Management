@@ -352,6 +352,35 @@ func TestTopProcessesSortsByCPU(t *testing.T) {
 	}
 }
 
+func TestProcessSummariesKeepsEveryRowInCollectorOrderWithoutCommand(t *testing.T) {
+	procs := []ProcessInfo{
+		{PID: 3, PPID: 1, Name: "low", Command: "/usr/bin/low --private-token", CPU: 20, Memory: 3, MemoryBytes: 300},
+		{PID: 1, PPID: 0, Name: "high", Command: "high --secret", CPU: 120, Memory: 1},
+		{PID: 2, PPID: 1, Name: "mid", CPU: 0, Memory: 0, MemoryBytes: 0},
+	}
+	summaries := processSummaries(procs)
+	if len(summaries) != len(procs) {
+		t.Fatalf("processSummaries() len = %d, want %d", len(summaries), len(procs))
+	}
+	for i, want := range procs {
+		got := summaries[i]
+		if got.PID != want.PID || got.PPID != want.PPID || got.Name != want.Name ||
+			got.CPU != want.CPU || got.Memory != want.Memory || got.MemoryBytes != want.MemoryBytes {
+			t.Fatalf("processSummaries()[%d] = %+v, want %+v", i, got, want)
+		}
+	}
+	data, err := json.Marshal(summaries)
+	if err != nil {
+		t.Fatalf("marshal summaries: %v", err)
+	}
+	if strings.Contains(string(data), "command") || strings.Contains(string(data), "private-token") {
+		t.Fatalf("process summaries must not expose command lines: %s", data)
+	}
+	if got := processSummaries(nil); got != nil {
+		t.Fatalf("processSummaries(nil) = %#v, want nil", got)
+	}
+}
+
 func TestProcessNameFromCommand(t *testing.T) {
 	tests := []struct {
 		command string

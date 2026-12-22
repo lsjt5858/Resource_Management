@@ -23,7 +23,7 @@ import Vision
         let host = try await Offscreen(dashboard, width: 820)
         let text = try host.renderedText()
         try #require(text.contains("状态仪表盘"))
-        try #require(text.contains("CPU进程榜"), "The status route must render the ranking card.")
+        try #require(text.contains("进程"), "The status route must render the process card.")
         #expect(text.contains("缓存已陈旧"))
         #expect(text.split(separator: "\n").contains {
             $0.contains("进程采样时间") && $0.contains("2020") && $0.contains(":56")
@@ -37,12 +37,15 @@ import Vision
         let worker = try #require(text.range(of: "FixtureWorker"))
         let helper = try #require(text.range(of: "FixtureHelper"))
         #expect(worker.lowerBound < helper.lowerBound)
-        #expect(!text.contains("FixtureOutsideLimit") && !text.contains("argv-only-fixture") && !text.contains("secret-fixture"))
+        // Every returned process is echoed; command-line arguments are still never displayed.
+        #expect(text.contains("FixtureOutsideLimit"))
+        #expect(!text.contains("argv-only-fixture") && !text.contains("secret-fixture"))
     }
 
-    @Test func compactProcessTableSortsOnlyVisibleRowsAndKeepsUnknownLast() async throws {
+    @Test func compactProcessTableSortsAllRowsAndKeepsUnknownLast() async throws {
         let fixture = try snapshot(#"""
-            {"process_collected_at":"2026-12-11T02:21:00Z","process_stale":false,"top_processes":[
+            {"process_collected_at":"2026-12-11T02:21:00Z","process_stale":false,
+             "processes":[
                 {"pid":51,"ppid":1,"name":"Fixture Worker","cpu":101.5,"memory_bytes":4096},
                 {"pid":32,"ppid":1,"name":"Fixture Helper"},
                 {"pid":62,"ppid":1,"name":"Fixture Writer","cpu":0,"memory_bytes":8192},
@@ -51,17 +54,19 @@ import Vision
                 {"pid":41,"ppid":1,"name":"Fixture Outside Limit","memory_bytes":9000}]}
             """#)
         let ranking = fixture.processRanking
-        let rows = try #require(ranking.rows).prefix(5)
+        let rows = try #require(ranking.rows)
+        #expect(rows.count == 6)
         let indices = ranking.displayedIndices(matching: "Fixture")
-        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: false) == [2, 0, 3, 1, 4])
-        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: true) == [0, 3, 2, 1, 4])
-        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .cpu, ascending: false) == [0, 3, 4, 2, 1])
-        let host = try await Offscreen(ProcessRankingContent(ranking: ranking, preview: true, compactTable: true), width: 1176, height: 200)
+        #expect(indices == [0, 1, 2, 3, 4, 5])
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: false) == [5, 2, 0, 3, 1, 4])
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .memory, ascending: true) == [0, 3, 2, 5, 1, 4])
+        #expect(ProcessRankingContent.sorted(indices, in: rows, by: .cpu, ascending: false) == [0, 3, 4, 2, 1, 5])
+        let host = try await Offscreen(ProcessRankingContent(ranking: ranking, preview: true, compactTable: true), width: 1176, height: 420)
         let text = try host.renderedText()
         #expect(text.contains("FixtureWorker") && text.contains("101.5") && text.contains("FixtureReader"))
         #expect(text.contains("8KB") || text.contains("8kB"))
         #expect(text.contains("进程采样时间") && text.contains("2026"))
-        #expect(!text.contains("FixtureOutsideLimit"))
+        #expect(text.contains("FixtureOutsideLimit"))
         if let output = ProcessInfo.processInfo.environment["RESOURCE_PARITY_RENDER_DIR"] {
             let image = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
             host.view.cacheDisplay(in: host.view.bounds, to: image)
@@ -120,8 +125,12 @@ import Vision
         #expect(!text.contains("PID510"))
         try await type("Outside Limit")
         text = try host.renderedText()
-        #expect(text.contains("没有匹配的进程"))
+        #expect(text.contains("PID33"))
+        #expect(!text.contains("PID51") && !text.contains("PID510"))
         #expect(!text.contains("进程榜为空") && !text.contains("未取得进程榜"))
+        try await type("NoSuchProcess")
+        text = try host.renderedText()
+        #expect(text.contains("没有匹配的进程"))
         try await type("")
         text = try host.renderedText()
         #expect(text.contains("PID510"))

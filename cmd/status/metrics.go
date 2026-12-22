@@ -86,6 +86,7 @@ type MetricsSnapshot struct {
 	Sensors               []SensorReading    `json:"sensors"`
 	Bluetooth             []BluetoothDevice  `json:"bluetooth"`
 	TopProcesses          []ProcessInfo      `json:"top_processes"`
+	Processes             []ProcessSummary   `json:"processes,omitempty"`
 	ProcessCollectedAt    *time.Time         `json:"process_collected_at,omitempty"`
 	ProcessStale          *bool              `json:"process_stale,omitempty"`
 	ZombieCount           *int               `json:"zombie_count,omitempty"`
@@ -119,6 +120,18 @@ type ProcessInfo struct {
 	Command     string  `json:"command"`
 	CPU         float64 `json:"cpu"`
 	Memory      float64 `json:"memory"` // Percent of physical memory, kept for compatibility.
+	MemoryBytes uint64  `json:"memory_bytes,omitempty"`
+}
+
+// ProcessSummary is the read-only per-process record published in the full
+// `processes` list. It deliberately omits Command so command-line arguments do
+// not leak into the desktop or machine-readable status output.
+type ProcessSummary struct {
+	PID         int     `json:"pid"`
+	PPID        int     `json:"ppid"`
+	Name        string  `json:"name"`
+	CPU         float64 `json:"cpu"`
+	Memory      float64 `json:"memory"`
 	MemoryBytes uint64  `json:"memory_bytes,omitempty"`
 }
 
@@ -345,6 +358,7 @@ type snapshotEnrichment struct {
 
 type processEnrichment struct {
 	topProcesses          []ProcessInfo
+	processes             []ProcessSummary
 	collectedAt           time.Time
 	zombieCount           int
 	zombieParents         []ZombieParent
@@ -609,6 +623,26 @@ func collectProcessesInto(collected *collectedMetrics) error {
 	return nil
 }
 
+// processSummaries keeps the collector order (CPU descending from `ps -r`)
+// and every observed row, without exposing command-line arguments.
+func processSummaries(processes []ProcessInfo) []ProcessSummary {
+	if len(processes) == 0 {
+		return nil
+	}
+	rows := make([]ProcessSummary, 0, len(processes))
+	for _, p := range processes {
+		rows = append(rows, ProcessSummary{
+			PID:         p.PID,
+			PPID:        p.PPID,
+			Name:        p.Name,
+			CPU:         p.CPU,
+			Memory:      p.Memory,
+			MemoryBytes: p.MemoryBytes,
+		})
+	}
+	return rows
+}
+
 func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, collected collectedMetrics) MetricsSnapshot {
 	hwInfo := c.hardwareForSnapshot()
 
@@ -622,6 +656,7 @@ func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, 
 		hostInfo.Uptime,
 	)
 	var topProcs []ProcessInfo
+	var allProcs []ProcessSummary
 	var processCollectedAt *time.Time
 	var processStale *bool
 	var zombieCount *int
@@ -629,6 +664,7 @@ func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, 
 	var zombieParentsComplete *bool
 	if collected.hasProcesses {
 		topProcs = topProcesses(collected.allProcs, 5)
+		allProcs = processSummaries(collected.allProcs)
 		processTime := now
 		stale := false
 		processCollectedAt = &processTime
@@ -683,6 +719,7 @@ func (c *Collector) snapshotFromMetrics(now time.Time, hostInfo *host.InfoStat, 
 		Sensors:               collected.sensorStats,
 		Bluetooth:             collected.btStats,
 		TopProcesses:          topProcs,
+		Processes:             allProcs,
 		ProcessCollectedAt:    processCollectedAt,
 		ProcessStale:          processStale,
 		ZombieCount:           zombieCount,
@@ -717,6 +754,7 @@ func (c *Collector) cacheProcessEnrichment(snapshot MetricsSnapshot) {
 	}
 	c.processEnrichment = processEnrichment{
 		topProcesses:          slices.Clone(snapshot.TopProcesses),
+		processes:             slices.Clone(snapshot.Processes),
 		collectedAt:           collectedAt,
 		zombieCount:           *snapshot.ZombieCount,
 		zombieParents:         slices.Clone(snapshot.ZombieParents),
@@ -785,6 +823,7 @@ func (e snapshotEnrichment) apply(snapshot *MetricsSnapshot) {
 
 func (e processEnrichment) apply(snapshot *MetricsSnapshot) {
 	snapshot.TopProcesses = slices.Clone(e.topProcesses)
+	snapshot.Processes = slices.Clone(e.processes)
 	collectedAt := e.collectedAt
 	stale := true
 	snapshot.ProcessCollectedAt = &collectedAt

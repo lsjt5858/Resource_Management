@@ -23,7 +23,16 @@ struct StatusDashboardPage: View {
     }
 
     private func scrollContent(wide: Bool) -> some View {
-        ScrollView {
+        let hardwareInfo = StatusCardInfoBuilder.hardware(snapshot)
+        let cpuInfo = StatusCardInfoBuilder.cpu(snapshot)
+        let gpuInfo = StatusCardInfoBuilder.gpu(snapshot)
+        let memoryInfo = StatusCardInfoBuilder.memory(snapshot)
+        let batteryInfo = StatusCardInfoBuilder.battery(snapshot)
+        let diskInfo = StatusCardInfoBuilder.disk(snapshot)
+        let networkInfo = StatusCardInfoBuilder.network(snapshot) {
+            NetworkInterfaceDisplay.localizedType(forBSDName: $0, preview: preview)
+        }
+        return ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 header
                 if let interruption, !busy {
@@ -37,14 +46,14 @@ struct StatusDashboardPage: View {
                 }
                 StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
                 StatusCardGrid {
-                    healthCard
-                    cpuCard
-                    GPUEvidenceCard(gpus: snapshot?.gpu)
-                    memoryCard
-                    batteryCard
-                    diskCard
-                    PlaceholderStatusCard(title: "网络", note: "未采集实时速率与接入方式")
-                    StatusCard(title: "风扇", trailing: nil) { PhysicalFanPanel(preview: preview) }
+                    healthCard(info: hardwareInfo)
+                    cpuCard(info: cpuInfo)
+                    GPUEvidenceCard(gpus: snapshot?.gpu, info: gpuInfo)
+                    memoryCard(info: memoryInfo)
+                    batteryCard(info: batteryInfo)
+                    diskCard(info: diskInfo)
+                    networkCard(info: networkInfo)
+                    FanStatusCard(preview: preview)
                 }
                 if wide {
                     ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview, compactTable: true)
@@ -88,8 +97,8 @@ struct StatusDashboardPage: View {
         }
     }
 
-    private var healthCard: some View {
-        StatusCard(title: "健康度", trailing: snapshot?.health_score == nil ? "未评定" : nil) {
+    private func healthCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "健康度", info: info) {
             ZStack(alignment: .leading) {
                 if snapshot?.health_score != nil {
                     DashboardCenterpiece(page: .status, diameter: 72)
@@ -105,6 +114,9 @@ struct StatusDashboardPage: View {
                 .padding(.trailing, snapshot?.health_score == nil ? 0 : 78)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let uptime = snapshot?.hardwareEvidence.uptime, !uptime.isEmpty {
+                Text("已运行 \(uptime)").font(.caption).foregroundStyle(.secondary)
+            }
             if let collected = snapshot?.collected_at {
                 Text("快照：\(collected)").font(.caption).foregroundStyle(.secondary)
             }
@@ -116,8 +128,8 @@ struct StatusDashboardPage: View {
         return score.formatted(.number.precision(.fractionLength(0)))
     }
 
-    private var cpuCard: some View {
-        StatusCard(title: "CPU", trailing: nil) {
+    private func cpuCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "CPU", info: info) {
             if let usage = snapshot?.cpu?.usage {
                 Text(DashboardFormat.percent(usage))
                     .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
@@ -147,8 +159,8 @@ struct StatusDashboardPage: View {
         .accessibilityHidden(true)
     }
 
-    private var memoryCard: some View {
-        StatusCard(title: "内存", trailing: nil) {
+    private func memoryCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "内存", info: info) {
             Text(DashboardFormat.percent(snapshot?.memory?.used_percent))
                 .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
             StatusUtilizationTrack(percent: snapshot?.memory?.used_percent, tint: DashboardTheme.amber)
@@ -165,8 +177,8 @@ struct StatusDashboardPage: View {
         }
     }
 
-    private var diskCard: some View {
-        StatusCard(title: "可用空间", trailing: nil) {
+    private func diskCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "可用空间", info: info) {
             if let disks = snapshot?.disks, !disks.isEmpty {
                 ForEach(Array(disks.enumerated()), id: \.offset) { _, disk in
                     VStack(alignment: .leading, spacing: 2) {
@@ -203,8 +215,8 @@ struct StatusDashboardPage: View {
         }
     }
 
-    private var batteryCard: some View {
-        StatusCard(title: "电池", trailing: nil) {
+    private func batteryCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "电池", info: info) {
             if let evidence = snapshot?.batteryEvidence {
                 BatteryEvidenceContent(evidence: evidence)
             } else {
@@ -213,8 +225,32 @@ struct StatusDashboardPage: View {
         }
     }
 
+    private func networkCard(info: StatusCardInfo) -> some View {
+        StatusCard(title: "网络", info: info) {
+            if let detail = snapshot?.networkDetail, let rows = detail.interfaces, !rows.isEmpty {
+                let rates = NetworkAggregateRates(snapshot: snapshot)
+                Text("↓ \(rates.downloadText)")
+                    .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                Text("↑ \(rates.uploadText)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                ForEach(Array(rows.prefix(3).enumerated()), id: \.offset) { _, row in
+                    let label = NetworkInterfaceDisplay.localizedType(forBSDName: row.name, preview: preview) ?? row.name
+                    Text(label == row.name ? row.name : "\(row.name) · \(label)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } else {
+                Text("未采集实时速率与接入方式").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var processCard: some View {
-        StatusCard(title: "CPU 进程榜（最多 \(ProcessRanking.displayLimit) 项）", trailing: nil) {
+        StatusCard(title: "进程", trailing: nil) {
             ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview)
         }
     }
@@ -330,7 +366,15 @@ private struct StatusCardGrid: Layout {
 private struct StatusCard<Content: View>: View {
     let title: String
     let trailing: String?
-    @ViewBuilder let content: Content
+    let info: StatusCardInfo?
+    let content: Content
+
+    init(title: String, trailing: String? = nil, info: StatusCardInfo? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.trailing = trailing
+        self.info = info
+        self.content = content()
+    }
 
     private var symbol: (String, Color) {
         switch title {
@@ -351,8 +395,11 @@ private struct StatusCard<Content: View>: View {
             HStack(spacing: 6) {
                 Image(systemName: symbol.0).foregroundStyle(symbol.1).accessibilityHidden(true)
                 Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.84))
+                    .lineLimit(1)
                 Spacer(minLength: 4)
-                if let trailing {
+                if let info {
+                    StatusInfoBadge(info: info)
+                } else if let trailing {
                     Text(trailing).font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 5))
@@ -364,6 +411,76 @@ private struct StatusCard<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 13))
         .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+    }
+}
+
+/// 卡片右上角的信息徽标：轻点展开与右上角对应的详细读数，悬停显示同样的文本提示。
+private struct StatusInfoBadge: View {
+    let info: StatusCardInfo
+    @State private var expanded = false
+
+    var body: some View {
+        Button {
+            expanded.toggle()
+        } label: {
+            Text(info.badge)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+        }
+        .buttonStyle(.plain)
+        .help(info.helpText)
+        .popover(isPresented: $expanded, arrowEdge: .bottom) {
+            StatusInfoPopover(info: info)
+        }
+        .accessibilityLabel("\(info.title)：\(info.badge)")
+        .accessibilityHint("打开详细读数")
+        .accessibilityIdentifier("status.info.\(info.title)")
+    }
+}
+
+private struct StatusInfoPopover: View {
+    let info: StatusCardInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(info.title).font(.headline)
+            ForEach(Array(info.rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                    Text(row.label).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 18)
+                    Text(row.value)
+                        .font(.caption.monospacedDigit())
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let note = info.note {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(minWidth: 240, maxWidth: 360)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// 风扇读数由共享会话异步刷新，徽标随观察到的实测转速更新。
+private struct FanStatusCard: View {
+    let preview: Bool
+    @ObservedObject private var session = PhysicalFanSession.shared
+
+    var body: some View {
+        StatusCard(title: "风扇", info: StatusCardInfoBuilder.fan(session.fans)) {
+            PhysicalFanPanel(preview: preview)
+        }
     }
 }
 
@@ -382,17 +499,6 @@ private struct StatusUtilizationTrack: View {
             }
             .frame(height: 6)
             .accessibilityHidden(true)
-        }
-    }
-}
-
-private struct PlaceholderStatusCard: View {
-    let title: String
-    let note: String
-
-    var body: some View {
-        StatusCard(title: title, trailing: "未采集") {
-            Text(note).font(.callout).foregroundStyle(.secondary)
         }
     }
 }
@@ -446,6 +552,7 @@ private struct DiskIORatesRow: View {
 /// 封装功耗与温度无已验证的非提权来源，不出数，也不把分配量当成显存总量。
 private struct GPUEvidenceCard: View {
     let gpus: [Snapshot.GPU]?
+    let info: StatusCardInfo
 
     private var row: Snapshot.GPU? { gpus?.first }
     private var hasReading: Bool {
@@ -453,8 +560,8 @@ private struct GPUEvidenceCard: View {
     }
 
     var body: some View {
-        if let row, hasReading {
-            StatusCard(title: "GPU", trailing: nil) {
+        StatusCard(title: "GPU", info: info) {
+            if let row, hasReading {
                 if let name = row.name {
                     Text(name).font(.callout)
                 }
@@ -469,9 +576,9 @@ private struct GPUEvidenceCard: View {
                     Text("在役内存 \(memory.formatted(.number.precision(.fractionLength(0...1)))) MiB")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            } else {
+                Text("未采集 GPU 负载与频率").font(.callout).foregroundStyle(.secondary)
             }
-        } else {
-            PlaceholderStatusCard(title: "GPU", note: "未采集 GPU 负载与频率")
         }
     }
 }

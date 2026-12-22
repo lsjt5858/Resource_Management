@@ -34,8 +34,7 @@ package struct ProcessOriginF052: Equatable {
     }
 
     package init?(ranking: ProcessRanking, rowIndex: Int) {
-        guard let rows = ranking.rows,
-              rows.prefix(ProcessRanking.displayLimit).indices.contains(rowIndex) else { return nil }
+        guard let rows = ranking.rows, rows.indices.contains(rowIndex) else { return nil }
         guard ranking.freshness != .stale else {
             self.init(end: .staleSample)
             return
@@ -46,8 +45,8 @@ package struct ProcessOriginF052: Equatable {
         }
 
         let row = rows[rowIndex]
-        // The display cap limits attribution; an extra row can still disprove
-        // uniqueness if malformed input contains more than the normal five.
+        // Attribution is bounded to the same snapshot; duplicates anywhere in
+        // the list still disprove uniqueness.
         guard rows.firstIndex(where: { $0.pid == row.pid }) == rowIndex,
               rows.lastIndex(where: { $0.pid == row.pid }) == rowIndex else {
             self.init(end: .ambiguousProcess)
@@ -75,8 +74,7 @@ package struct ProcessOriginF052: Equatable {
                 end = .depthLimit
                 break
             }
-            guard let index = rows.firstIndex(where: { $0.pid == pid }),
-                  index < ProcessRanking.displayLimit else {
+            guard let index = rows.firstIndex(where: { $0.pid == pid }) else {
                 end = .outsideRanking(pid)
                 break
             }
@@ -99,7 +97,7 @@ package struct ProcessOriginF052: Equatable {
 
 extension ProcessRanking {
     package func displayedIndices(matching query: String) -> [Int] {
-        guard let displayed = rows?.prefix(Self.displayLimit), let matches = rows(matching: query) else { return [] }
-        return displayed.indices.filter { matches.contains(displayed[$0]) }
+        guard let allRows = rows, let matches = rows(matching: query) else { return [] }
+        return allRows.indices.filter { matches.contains(allRows[$0]) }
     }
 }

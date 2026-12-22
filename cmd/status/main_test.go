@@ -488,6 +488,7 @@ func TestMetricsSnapshotFieldsHaveCollectionClassifications(t *testing.T) {
 		"Sensors":               "enrichment",
 		"Bluetooth":             "enrichment",
 		"TopProcesses":          "live-or-enrichment",
+		"Processes":             "live-or-enrichment",
 		"ProcessCollectedAt":    "live-or-enrichment",
 		"ProcessStale":          "live-or-enrichment",
 		"ZombieCount":           "live-or-enrichment",

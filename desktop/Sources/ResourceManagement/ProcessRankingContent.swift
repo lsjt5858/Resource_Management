@@ -11,18 +11,19 @@ struct ProcessRankingContent: View {
     @State private var ascending = true
     @State private var query = ""
     @State private var selection: ProcessOriginF052.Selection?
+    @StateObject private var iconStore = ProcessAppIconStore()
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        let topRows = ranking?.rows?.prefix(ProcessRanking.displayLimit)
+        let rows = ranking?.rows
         let matches = ranking?.displayedIndices(matching: query) ?? []
-        let shown = compactTable ? Self.sorted(matches, in: topRows, by: order, ascending: ascending) : matches
+        let shown = compactTable ? Self.sorted(matches, in: rows, by: order, ascending: ascending) : matches
         let activeIndex = selection?.visibleIndex(in: ranking, among: shown)
         Group {
             if compactTable {
-                compactContent(topRows: topRows, shown: shown, activeIndex: activeIndex)
+                compactContent(rows: rows, shown: shown, activeIndex: activeIndex)
             } else {
-                legacyContent(topRows: topRows, shown: shown, activeIndex: activeIndex)
+                legacyContent(rows: rows, shown: shown, activeIndex: activeIndex)
             }
         }
         .onChange(of: activeIndex) { _, index in
@@ -30,15 +31,15 @@ struct ProcessRankingContent: View {
         }
     }
 
-    private func legacyContent(topRows: ArraySlice<ProcessRanking.Row>?, shown: [Int], activeIndex: Int?) -> some View {
+    private func legacyContent(rows: [ProcessRanking.Row]?, shown: [Int], activeIndex: Int?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 5) {
                 sampleDetails
-                searchField(enabled: topRows?.isEmpty == false)
+                searchField(enabled: rows?.isEmpty == false)
             }
 
-            if let ranking, let topRows {
-                if topRows.isEmpty {
+            if let ranking, let rows {
+                if rows.isEmpty {
                     notice("进程榜为空")
                 } else if shown.isEmpty {
                     notice("没有匹配的进程")
@@ -61,7 +62,7 @@ struct ProcessRankingContent: View {
                             selection = isOpen ? nil : ProcessOriginF052.Selection(ranking: ranking, rowIndex: index)
                         } label: {
                             HStack(spacing: 8) {
-                                RankingRow(row: topRows[index])
+                                RankingRow(row: rows[index], preview: preview, iconStore: iconStore)
                                 Image(systemName: isOpen ? "chevron.down" : "ellipsis")
                                     .font(.caption)
                                     .frame(width: 13)
@@ -88,7 +89,7 @@ struct ProcessRankingContent: View {
 
     enum ColumnOrder { case collector, name, memory, cpu, pid }
 
-    static func sorted(_ indices: [Int], in rows: ArraySlice<ProcessRanking.Row>?, by order: ColumnOrder, ascending: Bool) -> [Int] {
+    static func sorted(_ indices: [Int], in rows: [ProcessRanking.Row]?, by order: ColumnOrder, ascending: Bool) -> [Int] {
         guard let rows, order != .collector else { return indices }
         func compare<T: Comparable>(_ a: T?, _ b: T?, _ i: Int, _ j: Int) -> Bool {
             switch (a, b) {
@@ -127,12 +128,12 @@ struct ProcessRankingContent: View {
         .accessibilityValue(order == column ? (ascending ? "升序" : "降序") : "未排序")
     }
 
-    private func compactContent(topRows: ArraySlice<ProcessRanking.Row>?, shown: [Int], activeIndex: Int?) -> some View {
+    private func compactContent(rows: [ProcessRanking.Row]?, shown: [Int], activeIndex: Int?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 ProcessRankingColumns(compact: true) {
                     HStack(spacing: 4) {
-                        sortHeader(topRows.map { "名称（\($0.count)）" } ?? "名称", .name)
+                        sortHeader(rows.map { "名称（\($0.count)）" } ?? "名称", .name)
                         if order != .collector {
                             Button {
                                 order = .collector
@@ -155,38 +156,40 @@ struct ProcessRankingContent: View {
                     Image(systemName: compactSearchOpen ? "xmark.circle" : "magnifyingglass").frame(width: 16)
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .disabled(topRows?.isEmpty != false)
+                .disabled(rows?.isEmpty != false)
                 .accessibilityLabel(compactSearchOpen ? "关闭进程搜索" : "搜索进程")
             }
             .font(.system(size: 11, weight: .semibold))
             .padding(.leading, 22).padding(.trailing, 16).frame(height: 24)
-            .focusedSceneValue(\.dashboardFind, preview || topRows?.isEmpty != false ? nil : focusSearch)
+            .focusedSceneValue(\.dashboardFind, preview || rows?.isEmpty != false ? nil : focusSearch)
             Divider().opacity(0.3)
             if compactSearchOpen {
-                searchField(enabled: topRows?.isEmpty == false).padding(8)
+                searchField(enabled: rows?.isEmpty == false).padding(8)
                     .onAppear { if compactSearchOpen { searchFocused = true } }
             }
-            if let ranking, let topRows, !shown.isEmpty {
-                ForEach(shown, id: \.self) { index in
-                    let row = topRows[index]
-                    let isOpen = activeIndex == index
-                    HStack(spacing: 7) {
-                        RankingRow(row: row, compact: true)
-                        Button {
-                            selection = isOpen ? nil : ProcessOriginF052.Selection(ranking: ranking, rowIndex: index)
-                        } label: {
-                            Image(systemName: isOpen ? "chevron.down" : "ellipsis").frame(width: 16, height: 30)
+            if let ranking, let rows, !shown.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown, id: \.self) { index in
+                        let row = rows[index]
+                        let isOpen = activeIndex == index
+                        HStack(spacing: 7) {
+                            RankingRow(row: row, compact: true, preview: preview, iconStore: iconStore)
+                            Button {
+                                selection = isOpen ? nil : ProcessOriginF052.Selection(ranking: ranking, rowIndex: index)
+                            } label: {
+                                Image(systemName: isOpen ? "chevron.down" : "ellipsis").frame(width: 16, height: 30)
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .accessibilityLabel(isOpen ? "收起进程来源" : "查看进程来源")
+                            .accessibilityIdentifier("status.processOrigin.row.\(index)")
+                        }.padding(.leading, 12).padding(.trailing, 16)
+                        if isOpen, let origin = ProcessOriginF052(ranking: ranking, rowIndex: index) {
+                            ProcessOriginContentF052(origin: origin).padding(.horizontal, 16)
                         }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .accessibilityLabel(isOpen ? "收起进程来源" : "查看进程来源")
-                        .accessibilityIdentifier("status.processOrigin.row.\(index)")
-                    }.padding(.leading, 12).padding(.trailing, 16)
-                    if isOpen, let origin = ProcessOriginF052(ranking: ranking, rowIndex: index) {
-                        ProcessOriginContentF052(origin: origin).padding(.horizontal, 16)
                     }
                 }
             } else {
-                notice(topRows == nil ? "未取得进程榜" : topRows?.isEmpty == true ? "进程榜为空" : "没有匹配的进程")
+                notice(rows == nil ? "未取得进程榜" : rows?.isEmpty == true ? "进程榜为空" : "没有匹配的进程")
                     .padding(12)
             }
             sampleDetails.padding(.horizontal, 16).padding(.vertical, 6)
@@ -296,14 +299,16 @@ private struct ProcessRankingColumns<Name: View, Memory: View, CPU: View, Energy
 private struct RankingRow: View {
     let row: ProcessRanking.Row
     var compact = false
+    var preview = false
+    let iconStore: ProcessAppIconStore
 
     var body: some View {
         if compact {
             ProcessRankingColumns(compact: true) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Rectangle().fill(row.cpuPercent.map { $0 >= 40 ? loadColor($0) : DashboardTheme.line } ?? DashboardTheme.line)
                         .frame(width: 3, height: 14).accessibilityHidden(true)
-                    Image(systemName: "app.dashed").foregroundStyle(.secondary).accessibilityHidden(true)
+                    ProcessAppIcon(pid: row.pid, preview: preview, store: iconStore, size: 16)
                     name.fontWeight(.semibold).lineLimit(1)
                 }
             } memory: {
@@ -341,7 +346,7 @@ private struct RankingRow: View {
         ViewThatFits(in: .horizontal) {
             ProcessRankingColumns {
                 HStack(spacing: 7) {
-                    Image(systemName: "app.dashed").foregroundStyle(DashboardTheme.amber).accessibilityHidden(true)
+                    ProcessAppIcon(pid: row.pid, preview: preview, store: iconStore, size: 16)
                     name.lineLimit(1)
                 }
             } memory: {

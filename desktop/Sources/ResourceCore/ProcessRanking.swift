@@ -1,11 +1,14 @@
 import Foundation
 
-/// The finite `top_processes` list from Go status, in the order supplied by Go.
-/// The macOS collector returns up to five processes: CPU descending, then
-/// memory percent descending, then PID ascending. This is neither an app
-/// aggregate nor an inventory of every running process.
+/// The process list from Go status, in the order supplied by Go.
+/// New payloads publish the full read-only list in `processes`; older payloads
+/// keep the five-row `top_processes` ranking as a fallback. The order is CPU
+/// descending, then memory percent descending, then PID ascending. This is
+/// still neither an app aggregate nor a guaranteed inventory of every process.
 public struct ProcessRanking: Sendable {
-    package static let displayLimit = 5
+    /// The stop section stays bounded to the leading rows so a full process
+    /// list does not turn into hundreds of destructive controls.
+    package static let stopDisplayLimit = 5
     // A decoded ranking is one observation, even if a later one reuses its PIDs.
     let originScopeID = UUID()
 
@@ -78,13 +81,19 @@ public struct ProcessRanking: Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case top_processes, process_collected_at, process_stale, zombie_parents_complete
+        case top_processes, processes, process_collected_at, process_stale, zombie_parents_complete
     }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let parentsComplete = (try? fields.decode(Bool.self, forKey: .zombie_parents_complete)) == true
-        rows = Self.decodeRows(fields, parentsComplete: parentsComplete)
+        // Prefer the full list when present; fall back to the legacy ranking
+        // instead of mixing two observations from the same snapshot.
+        if let full = Self.decodeRows(fields, key: .processes, parentsComplete: parentsComplete) {
+            rows = full
+        } else {
+            rows = Self.decodeRows(fields, key: .top_processes, parentsComplete: parentsComplete)
+        }
         collectedAt = Self.decodeTime(try? fields.decode(String.self, forKey: .process_collected_at))
         switch try? fields.decode(Bool.self, forKey: .process_stale) {
         case true?: freshness = .stale
@@ -93,8 +102,10 @@ public struct ProcessRanking: Sendable {
         }
     }
 
-    private static func decodeRows(_ fields: KeyedDecodingContainer<CodingKeys>, parentsComplete: Bool) -> [Row]? {
-        guard var list = try? fields.nestedUnkeyedContainer(forKey: .top_processes) else { return nil }
+    private static func decodeRows(
+        _ fields: KeyedDecodingContainer<CodingKeys>, key: CodingKeys, parentsComplete: Bool
+    ) -> [Row]? {
+        guard var list = try? fields.nestedUnkeyedContainer(forKey: key) else { return nil }
         if list.isAtEnd { return [] }
         var decoded: [Row] = []
         // Consume one element even when it is not a process object.

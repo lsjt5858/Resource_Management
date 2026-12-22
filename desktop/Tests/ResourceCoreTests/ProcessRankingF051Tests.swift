@@ -79,6 +79,31 @@ func f051UnavailableListStaysUnavailable(_ json: String) throws {
     #expect(rows.map(\.residentMemoryBytes) == [8192, nil, 0, nil, nil])
 }
 
+@Test func f051FullProcessesPreferTheCompleteListAndFallBackToTopProcesses() throws {
+    let full = try ranking(#"""
+        {"top_processes":[{"pid":1,"ppid":0,"name":"Top"}],
+         "processes":[{"pid":1,"ppid":0,"name":"Top"},{"pid":2,"ppid":1,"name":"Second"},{"pid":3,"ppid":1,"name":"Third"}]}
+        """#)
+    #expect(full.rows?.map(\.pid) == [1, 2, 3])
+    #expect(full.rows(matching: "Third")?.map(\.pid) == [3])
+
+    let empty = try ranking(#"{"top_processes":[{"pid":1,"ppid":0,"name":"Top"}],"processes":[]}"#)
+    #expect(empty.rows?.isEmpty == true)
+
+    let missing = try ranking(#"{"top_processes":[{"pid":1,"ppid":0,"name":"Top"}]}"#)
+    #expect(missing.rows?.map(\.pid) == [1])
+
+    let malformed = try ranking(#"{"top_processes":[{"pid":1,"ppid":0,"name":"Top"}],"processes":{"pid":2}}"#)
+    #expect(malformed.rows?.map(\.pid) == [1])
+
+    let mixed = try ranking(#"""
+        {"processes":[null,{"pid":0},{"pid":"7"},{"pid":8,"ppid":1,"name":"Worker"},{"pid":9,"ppid":1,"command":"secret"}]}
+        """#)
+    #expect(mixed.rows?.map(\.pid) == [8, 9])
+    #expect(mixed.rows?.map(\.name) == ["Worker", nil])
+    #expect(mixed.rows(matching: "secret")?.isEmpty == true)
+}
+
 @Test func f051SearchUsesOnlyNameOrExactPIDAndKeepsCLIOrder() throws {
     let list = try ranking(#"""
         {"top_processes":[
@@ -152,7 +177,6 @@ func f051LiveStatusDecodesProcessRanking() async throws {
     let snapshot = try await ReadOnlyCLI(root: URL(fileURLWithPath: directory)).status()
     let list = snapshot.processRanking
     let rows = list.rows ?? []
-    let withinGoLimit = (1...5).contains(rows.count)
     let hasSampleTime = list.collectedAt != nil
     let hasVerifiedName = rows.contains { $0.name != nil }
     let cpuValues = rows.compactMap(\.cpuPercent)
@@ -161,7 +185,7 @@ func f051LiveStatusDecodesProcessRanking() async throws {
         list.rows(matching: String(row.pid))?.first?.pid == row.pid
     } == true
     // Keep real process contents out of Swift Testing's assertion diagnostics.
-    #expect(withinGoLimit)
+    #expect(!rows.isEmpty)
     #expect(hasSampleTime)
     #expect(list.freshness == .fresh)
     #expect(hasVerifiedName)
