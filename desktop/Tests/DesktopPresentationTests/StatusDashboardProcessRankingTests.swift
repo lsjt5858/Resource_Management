@@ -75,6 +75,35 @@ import Vision
         }
     }
 
+    @Test func processListKeepsOnlyApplicationRowsWhenAppFilterHidesSystemProcesses() async throws {
+        let fixture = try snapshot(#"""
+            {"process_collected_at":"2026-12-11T02:21:00Z","process_stale":false,"processes":[
+                {"pid":51,"ppid":1,"name":"Fixture Worker","cpu":101.5,"memory_bytes":4096},
+                {"pid":32,"ppid":1,"name":"Fixture Helper"},
+                {"pid":62,"ppid":1,"name":"Fixture Writer","cpu":0,"memory_bytes":8192},
+                {"pid":41,"ppid":1,"name":"System Daemon","memory_bytes":9000}]}
+            """#)
+        let view = ProcessRankingContent(ranking: fixture.processRanking, preview: true, compactTable: true,
+                                         appProcessFilter: { pid in pid == 51 || pid == 62 })
+        let host = try await Offscreen(view, width: 1176, height: 420)
+        let text = try host.renderedText()
+        #expect(text.contains("FixtureWorker") && text.contains("FixtureWriter"))
+        #expect(!text.contains("FixtureHelper") && !text.contains("SystemDaemon"))
+        // Fixture rows keep deterministic names without querying host AppKit identity.
+        #expect(text.contains("名称（2）") || text.contains("名称(2)"), "\(text)")
+    }
+
+    @Test func processListDistinguishesNoApplicationRowsFromUnavailableRanking() async throws {
+        let fixture = try snapshot(#"""
+            {"processes":[{"pid":32,"ppid":1,"name":"System Daemon"}]}
+            """#)
+        let view = ProcessRankingContent(ranking: fixture.processRanking, preview: true, compactTable: true,
+                                         appProcessFilter: { _ in false })
+        let host = try await Offscreen(view, width: 1176, height: 220)
+        let text = try host.renderedText()
+        #expect(text.contains("未发现带应用图标的进程"))
+    }
+
     @Test(arguments: [
         (#"{"collected_at":"2020-01-02T03:04:56Z"}"#, "未取得进程榜", false),
         (#"{"top_processes":null,"process_stale":true}"#, "未取得进程榜", true),

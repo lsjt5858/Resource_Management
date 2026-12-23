@@ -291,7 +291,10 @@ enum PreviewSample {
                    "used_percent": 46.0, "fstype": "apfs", "external": false, "smart_status": "verified",
                    "free": 200000000000, "available": 268000000000, "purgeable": 3000000000 } ],
       "network": [ { "name": "en0", "rx_rate_mbs": 1.2, "tx_rate_mbs": 0.3, "ip": "192.0.2.10" } ],
-      "network_history": { "rx_history": [0.5, 0.8, 1.2], "tx_history": [0.2, 0.2, 0.3] },
+      "network_history": {
+        "rx_history": [0.4, 0.55, 0.8, 1.6, 1.1, 0.7, 0.65, 0.9, 1.4, 1.2, 0.85, 0.6, 0.75, 1.35, 1.25, 0.95, 1.2],
+        "tx_history": [0.18, 0.2, 0.26, 0.52, 0.4, 0.25, 0.22, 0.3, 0.46, 0.38, 0.28, 0.21, 0.24, 0.42, 0.36, 0.29, 0.3]
+      },
       "health_score": 87.0,
       "health_score_msg": "Good: Memory Pressure",
       "collected_at": "预览样例快照",

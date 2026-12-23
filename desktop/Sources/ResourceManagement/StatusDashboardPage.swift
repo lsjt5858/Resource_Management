@@ -11,18 +11,54 @@ struct StatusDashboardPage: View {
     let onStop: () -> Void
 
     @State private var showHealthExplanation = false
+    @State private var trends = StatusTrendStore()
     var previewHealthExpanded = false
     var onDiagnostics: (() -> Void)? = nil
     var interruption: Dashboard.ReadInterruption? = nil
     var readError: String? = nil
+    /// 状态页可见且非预览时每 5 秒补充一次真实快照，驱动卡片趋势图更新。
+    var autoRefresh: Bool = false
 
     var body: some View {
         GeometryReader { geometry in
-            scrollContent(wide: geometry.size.width >= 900)
+            // Normal windows keep the cards fixed and scroll the lower section;
+            // very short windows fall back to one page scroll so nothing clips.
+            scrollContent(wide: geometry.size.width >= 900, pinnedCards: geometry.size.height >= 600)
+        }
+        .task(id: snapshot?.collected_at) {
+            if preview {
+                if trends.memory.isEmpty { trends = .preview(snapshot) }
+            } else {
+                var next = trends
+                next.record(snapshot)
+                if next != trends { trends = next }
+            }
+        }
+        .task(id: busy) {
+            guard autoRefresh, !preview, !busy else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if Task.isCancelled { return }
+                onRefresh()
+            }
         }
     }
 
-    private func scrollContent(wide: Bool) -> some View {
+    @ViewBuilder
+    private var interruptionView: some View {
+        if let interruption, !busy {
+            let detail = interruption == .failed ? "状态刷新失败" : "状态读取已取消"
+            Label(snapshot == nil ? detail + "，尚无快照。" : detail + "，下方为上次成功的快照。",
+                  systemImage: interruption == .failed ? "exclamationmark.triangle" : "stop.circle")
+                .font(.callout)
+                .foregroundStyle(interruption == .failed ? Color.orange : Color.secondary)
+                .accessibilityIdentifier("status.readFeedback")
+            if let readError { Text(readError).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder
+    private func scrollContent(wide: Bool, pinnedCards: Bool) -> some View {
         let hardwareInfo = StatusCardInfoBuilder.hardware(snapshot)
         let cpuInfo = StatusCardInfoBuilder.cpu(snapshot)
         let gpuInfo = StatusCardInfoBuilder.gpu(snapshot)
@@ -32,51 +68,63 @@ struct StatusDashboardPage: View {
         let networkInfo = StatusCardInfoBuilder.network(snapshot) {
             NetworkInterfaceDisplay.localizedType(forBSDName: $0, preview: preview)
         }
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 11) {
-                header
-                if let interruption, !busy {
-                    let detail = interruption == .failed ? "状态刷新失败" : "状态读取已取消"
-                    Label(snapshot == nil ? detail + "，尚无快照。" : detail + "，下方为上次成功的快照。",
-                          systemImage: interruption == .failed ? "exclamationmark.triangle" : "stop.circle")
-                        .font(.callout)
-                        .foregroundStyle(interruption == .failed ? Color.orange : Color.secondary)
-                        .accessibilityIdentifier("status.readFeedback")
-                    if let readError { Text(readError).font(.caption).foregroundStyle(.secondary) }
-                }
-                StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
-                StatusCardGrid {
-                    healthCard(info: hardwareInfo)
-                    cpuCard(info: cpuInfo)
-                    GPUEvidenceCard(gpus: snapshot?.gpu, info: gpuInfo)
-                    memoryCard(info: memoryInfo)
-                    batteryCard(info: batteryInfo)
-                    diskCard(info: diskInfo)
-                    networkCard(info: networkInfo)
-                    FanStatusCard(preview: preview)
-                }
-                if wide {
-                    ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview, compactTable: true)
-                } else {
-                    processCard
-                }
-                ProcessStopView(ranking: snapshot?.processRanking, preview: preview)
-                if let breakdown = snapshot?.healthBreakdown {
-                    DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
-                        HealthBreakdownView(breakdown: breakdown)
-                            .padding(.top, 8)
-                    } label: {
-                        Text("查看健康评分依据").font(.callout)
-                    }
-                }
-                StatusCard(title: "蓝牙配件电量", trailing: nil) {
-                    BluetoothAccessoryContent(accessories: snapshot?.bluetooth)
+        let cards = StatusCardGrid {
+            healthCard(info: hardwareInfo)
+            cpuCard(info: cpuInfo)
+            GPUEvidenceCard(gpus: snapshot?.gpu, info: gpuInfo, trend: trends.gpu)
+            memoryCard(info: memoryInfo)
+            batteryCard(info: batteryInfo)
+            diskCard(info: diskInfo)
+            networkCard(info: networkInfo)
+            FanStatusCard(preview: preview)
+        }
+        let bottomSections = VStack(alignment: .leading, spacing: 11) {
+            if wide {
+                ProcessRankingContent(ranking: snapshot?.processRanking, preview: preview, compactTable: true)
+            } else {
+                processCard
+            }
+            ProcessStopView(ranking: snapshot?.processRanking, preview: preview)
+            if let breakdown = snapshot?.healthBreakdown {
+                DisclosureGroup(isExpanded: preview && previewHealthExpanded ? .constant(true) : $showHealthExplanation) {
+                    HealthBreakdownView(breakdown: breakdown)
+                        .padding(.top, 8)
+                } label: {
+                    Text("查看健康评分依据").font(.callout)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            StatusCard(title: "蓝牙配件电量", trailing: nil) {
+                BluetoothAccessoryContent(accessories: snapshot?.bluetooth)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        if pinnedCards {
+            VStack(alignment: .leading, spacing: 11) {
+                header
+                interruptionView
+                StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
+                cards
+                ScrollView {
+                    bottomSections.padding(.bottom, 10)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    header
+                    interruptionView
+                    StatusAlertsF070View(alerts: SnapshotAlertsF070(snapshot: snapshot), preview: preview)
+                    cards
+                    bottomSections
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
     }
 
     private var header: some View {
@@ -117,9 +165,6 @@ struct StatusDashboardPage: View {
             if let uptime = snapshot?.hardwareEvidence.uptime, !uptime.isEmpty {
                 Text("已运行 \(uptime)").font(.caption).foregroundStyle(.secondary)
             }
-            if let collected = snapshot?.collected_at {
-                Text("快照：\(collected)").font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -139,11 +184,17 @@ struct StatusDashboardPage: View {
             if let perCore = snapshot?.cpu?.per_core, !perCore.isEmpty {
                 coreBars(perCore)
             }
-            if let cores = snapshot?.cpu?.logical_cpu {
-                Text("\(cores) 个逻辑核心").font(.caption).foregroundStyle(.secondary)
+            if let summary = cpuLoadSummary {
+                Text(summary).font(.caption).foregroundStyle(.secondary)
             }
-            CpuCoreEvidenceContent(cpu: snapshot?.cpu)
         }
+    }
+
+    private var cpuLoadSummary: String? {
+        guard let usage = snapshot?.cpu?.usage, usage.isFinite else { return nil }
+        let state = usage >= 70 ? "高负载" : usage >= 30 ? "中等负载" : "低负载"
+        guard let watts = snapshot?.batteryEvidence.power.systemPowerWatts else { return state }
+        return "\(state) · 整机 \(watts.formatted(.number.precision(.fractionLength(0...1)))) W"
     }
 
     private func coreBars(_ values: [Double]) -> some View {
@@ -163,17 +214,16 @@ struct StatusDashboardPage: View {
         StatusCard(title: "内存", info: info) {
             Text(DashboardFormat.percent(snapshot?.memory?.used_percent))
                 .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
-            StatusUtilizationTrack(percent: snapshot?.memory?.used_percent, tint: DashboardTheme.amber)
-            if let used = snapshot?.memory?.used {
-                Text("已用 \(DashboardFormat.bytes(used))").font(.caption).foregroundStyle(.secondary)
+            CardTrendChart(values: trends.memory, tint: DashboardTheme.amber, range: 0...100)
+            if let memory = snapshot?.memory {
+                let swap = MemorySwapSummary(memory: memory).text
+                if let used = memory.used {
+                    Text("已用 \(DashboardFormat.bytes(used)) · \(swap)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                } else {
+                    Text(swap).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
-            MemoryBreakdownF046(memory: snapshot?.memory)
-            Text(MemoryCompressionSummary(memory: snapshot?.memory).text)
-                .font(.caption).foregroundStyle(.secondary)
-            Text(MemorySwapSummary(memory: snapshot?.memory).text)
-                .font(.caption).foregroundStyle(.secondary)
-            Text(MemoryPressureSummary(memory: snapshot?.memory).text)
-                .font(.caption).foregroundStyle(MemoryPressureSummary(memory: snapshot?.memory).color)
         }
     }
 
@@ -181,47 +231,85 @@ struct StatusDashboardPage: View {
         StatusCard(title: "可用空间", info: info) {
             if let disks = snapshot?.disks, !disks.isEmpty {
                 ForEach(Array(disks.enumerated()), id: \.offset) { _, disk in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            if let available = disk.available {
-                                Text(DashboardFormat.bytes(available)).font(.title2.monospacedDigit())
-                            } else {
-                                Text("可用未取得").font(.title2).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(disk.mount).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let available = disk.available {
+                            Text(DashboardFormat.bytes(available))
+                                .font(.system(size: 25, weight: .semibold, design: .rounded).monospacedDigit())
+                        } else {
+                            Text("可用未取得").font(.title2).foregroundStyle(.secondary)
                         }
+                        StatusUtilizationTrack(percent: disk.used_percent, tint: DashboardTheme.blue)
                         Text("已用 \(DashboardFormat.bytes(disk.used)) · \(DashboardFormat.percent(disk.used_percent))")
                             .font(.caption).foregroundStyle(.secondary)
-                        if disk.mount == "/" {
-                            StatusUtilizationTrack(percent: disk.used_percent, tint: DashboardTheme.blue)
-                                .padding(.top, 3)
-                        }
-                        if let free = disk.free {
-                            Text("空闲 \(DashboardFormat.bytes(free))").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let purgeable = disk.purgeable {
-                            Text("可清除 \(DashboardFormat.bytes(purgeable))（已计入可用空间）")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
                     }
                 }
             } else {
                 Text("未采集卷数据").font(.callout).foregroundStyle(.secondary)
             }
-            // The aggregate rate row stands on its own evidence segment; it must
-            // render even when no volume row was collected.
-            DiskIORatesRow(diskIO: snapshot?.diskIO)
         }
     }
 
     private func batteryCard(info: StatusCardInfo) -> some View {
         StatusCard(title: "电池", info: info) {
-            if let evidence = snapshot?.batteryEvidence {
-                BatteryEvidenceContent(evidence: evidence)
+            if let evidence = snapshot?.batteryEvidence, evidence.listState == .retained,
+               let row = evidence.batteries?.first {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(Self.batteryPercentText(row.percent))
+                        .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
+                    if let adapter = evidence.power.adapterPowerWatts {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.fill").font(.caption).accessibilityHidden(true)
+                            Text("\(adapter.formatted(.number.precision(.fractionLength(0...1))))W")
+                                .font(.caption.monospacedDigit())
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                CardTrendChart(values: trends.battery, tint: DashboardTheme.mint)
+                let footer = batteryFooter(row: row, power: evidence.power)
+                if !footer.isEmpty {
+                    Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             } else {
-                Text("未取得电池读数").font(.callout).foregroundStyle(.secondary)
+                CardTrendChart(values: trends.battery, tint: DashboardTheme.mint)
+                Text(batteryStateNote(snapshot?.batteryEvidence))
+                    .font(.callout).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private static func batteryPercentText(_ percent: Double?) -> String {
+        guard let percent, percent.isFinite else { return "电量未读取" }
+        return "\(Int(percent.rounded()))%"
+    }
+
+    private func batteryFooter(row: BatteryRow, power: BatteryPowerFlow) -> String {
+        var parts: [String] = []
+        if let watts = power.systemPowerWatts {
+            let value = watts.formatted(.number.precision(.fractionLength(0...1)))
+            parts.append(row.externalConnected == true ? "电源供电 \(value) W" : "整机功耗 \(value) W")
+        }
+        if let status = row.status {
+            parts.append(Self.batteryStatusTitle(status))
+        }
+        return parts.joined(separator: "，")
+    }
+
+    private static func batteryStatusTitle(_ status: String) -> String {
+        switch status.lowercased() {
+        case "charged": return "电池已充满"
+        case "charging": return "充电中"
+        case "discharging": return "电池供电"
+        case "ac", "ac attached": return "外接电源"
+        default: return status
+        }
+    }
+
+    private func batteryStateNote(_ evidence: BatteryEvidence?) -> String {
+        switch evidence?.listState {
+        case .empty: return "未发现已记录的电池"
+        case .unavailable, .allDropped: return "电池读数不可用"
+        default: return "未取得电池读数"
         }
     }
 
@@ -233,16 +321,12 @@ struct StatusDashboardPage: View {
                     .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
+                CardTrendChart(values: trends.rx, secondary: trends.tx, tint: DashboardTheme.blue, secondaryTint: DashboardTheme.mint)
                 Text("↑ \(rates.uploadText)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                ForEach(Array(rows.prefix(3).enumerated()), id: \.offset) { _, row in
-                    let label = NetworkInterfaceDisplay.localizedType(forBSDName: row.name, preview: preview) ?? row.name
-                    Text(label == row.name ? row.name : "\(row.name) · \(label)")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
             } else {
                 Text("未采集实时速率与接入方式").font(.callout).foregroundStyle(.secondary)
             }
@@ -533,48 +617,32 @@ struct DiskIORates: Equatable {
     }
 }
 
-private struct DiskIORatesRow: View {
-    let diskIO: Snapshot.DiskIO?
-
-    private var rates: DiskIORates { .init(diskIO: diskIO) }
-
-    var body: some View {
-        if rates.hasReading {
-            Text("读取 \(rates.readText) · 写入 \(rates.writeText)")
-                .font(.caption).foregroundStyle(.secondary)
-        } else {
-            Text("读写速率：未取得有效读数").font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}
-
 /// F045 · GPU 证据卡。只渲染快照已有的名称、核心数、负载与在役内存；频率、
 /// 封装功耗与温度无已验证的非提权来源，不出数，也不把分配量当成显存总量。
 private struct GPUEvidenceCard: View {
     let gpus: [Snapshot.GPU]?
     let info: StatusCardInfo
+    var trend: [Double] = []
 
     private var row: Snapshot.GPU? { gpus?.first }
     private var hasReading: Bool {
         row?.name != nil || row?.usagePercent != nil || row?.memoryUsed != nil || row?.coreCount != nil
     }
 
+    private static func loadStateTitle(_ usage: Double) -> String {
+        usage >= 70 ? "高负载" : usage >= 30 ? "中等负载" : "低负载"
+    }
+
     var body: some View {
         StatusCard(title: "GPU", info: info) {
             if let row, hasReading {
-                if let name = row.name {
-                    Text(name).font(.callout)
-                }
                 if let usage = row.usagePercent {
                     Text(DashboardFormat.percent(usage))
-                        .font(.title2.monospacedDigit())
-                }
-                if let cores = row.coreCount {
-                    Text("\(cores) 个核心").font(.caption).foregroundStyle(.secondary)
-                }
-                if let memory = row.memoryUsed {
-                    Text("在役内存 \(memory.formatted(.number.precision(.fractionLength(0...1)))) MiB")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: 28, weight: .semibold, design: .rounded).monospacedDigit())
+                    CardTrendChart(values: trend, tint: DashboardTheme.amber, range: 0...100)
+                    Text(Self.loadStateTitle(usage)).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("未采集 GPU 使用率").font(.callout).foregroundStyle(.secondary)
                 }
             } else {
                 Text("未采集 GPU 负载与频率").font(.callout).foregroundStyle(.secondary)

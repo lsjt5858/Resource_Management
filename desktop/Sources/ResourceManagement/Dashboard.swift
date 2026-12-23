@@ -697,7 +697,8 @@ struct Dashboard: View {
             onRefresh: refresh,
             onStop: stop,
             previewHealthExpanded: previewHealthExpanded,
-            onDiagnostics: { navigate(.diagnostics) }, interruption: statusInterruption, readError: statusIssue
+            onDiagnostics: { navigate(.diagnostics) }, interruption: statusInterruption, readError: statusIssue,
+            autoRefresh: !preview
         )
     }
 

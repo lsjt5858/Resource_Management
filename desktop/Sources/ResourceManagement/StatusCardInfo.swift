@@ -236,6 +236,8 @@ enum StatusCardInfoBuilder {
         rows.append(.init(label: "空闲", value: root.free.map(DashboardFormat.bytes) ?? "未采集"))
         rows.append(.init(label: "可清除", value: root.purgeable.map(DashboardFormat.bytes) ?? "未采集"))
         rows.append(.init(label: "SMART", value: root.smartStatus ?? "未采集"))
+        let rates = DiskIORates(diskIO: snapshot?.diskIO)
+        rows.append(.init(label: "读写速率", value: rates.hasReading ? "读取 \(rates.readText) · 写入 \(rates.writeText)" : "未取得有效读数"))
         return StatusCardInfo(badge: DashboardFormat.bytes(root.total), title: "磁盘详情", rows: rows)
     }
 

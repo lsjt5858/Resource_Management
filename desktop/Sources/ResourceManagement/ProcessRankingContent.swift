@@ -6,6 +6,9 @@ struct ProcessRankingContent: View {
     let ranking: ProcessRanking?
     var preview = false
     var compactTable = false
+    /// Injectable App filter for offscreen tests. Production resolves
+    /// `NSRunningApplication` bundle identity; preview fixtures use app samples.
+    var appProcessFilter: ((Int) -> Bool)? = nil
     @State private var compactSearchOpen = false
     @State private var order: ColumnOrder = .collector
     @State private var ascending = true
@@ -14,16 +17,27 @@ struct ProcessRankingContent: View {
     @StateObject private var iconStore = ProcessAppIconStore()
     @FocusState private var searchFocused: Bool
 
+    private func isIncluded(pid: Int) -> Bool {
+        if let appProcessFilter { return appProcessFilter(pid) }
+        if preview { return true }
+        return iconStore.isApplication(pid: pid)
+    }
+
     var body: some View {
         let rows = ranking?.rows
-        let matches = ranking?.displayedIndices(matching: query) ?? []
+        let included = Set((rows ?? []).indices.filter { isIncluded(pid: rows![$0].pid) })
+        let matches = (ranking?.displayedIndices(matching: query) ?? []).filter { included.contains($0) }
         let shown = compactTable ? Self.sorted(matches, in: rows, by: order, ascending: ascending) : matches
         let activeIndex = selection?.visibleIndex(in: ranking, among: shown)
+        let includedCount = included.count
+        let noApplications = rows?.isEmpty == false && includedCount == 0
         Group {
             if compactTable {
-                compactContent(rows: rows, shown: shown, activeIndex: activeIndex)
+                compactContent(rows: rows, includedCount: includedCount, noApplications: noApplications,
+                               shown: shown, activeIndex: activeIndex)
             } else {
-                legacyContent(rows: rows, shown: shown, activeIndex: activeIndex)
+                legacyContent(rows: rows, includedCount: includedCount, noApplications: noApplications,
+                              shown: shown, activeIndex: activeIndex)
             }
         }
         .onChange(of: activeIndex) { _, index in
@@ -31,16 +45,19 @@ struct ProcessRankingContent: View {
         }
     }
 
-    private func legacyContent(rows: [ProcessRanking.Row]?, shown: [Int], activeIndex: Int?) -> some View {
+    private func legacyContent(rows: [ProcessRanking.Row]?, includedCount: Int, noApplications: Bool,
+                               shown: [Int], activeIndex: Int?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 5) {
                 sampleDetails
-                searchField(enabled: rows?.isEmpty == false)
+                searchField(enabled: includedCount > 0)
             }
 
             if let ranking, let rows {
                 if rows.isEmpty {
                     notice("进程榜为空")
+                } else if noApplications {
+                    notice("未发现带应用图标的进程")
                 } else if shown.isEmpty {
                     notice("没有匹配的进程")
                     Button("清空搜索", action: clearSearch)
@@ -128,12 +145,13 @@ struct ProcessRankingContent: View {
         .accessibilityValue(order == column ? (ascending ? "升序" : "降序") : "未排序")
     }
 
-    private func compactContent(rows: [ProcessRanking.Row]?, shown: [Int], activeIndex: Int?) -> some View {
+    private func compactContent(rows: [ProcessRanking.Row]?, includedCount: Int, noApplications: Bool,
+                                shown: [Int], activeIndex: Int?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 ProcessRankingColumns(compact: true) {
                     HStack(spacing: 4) {
-                        sortHeader(rows.map { "名称（\($0.count)）" } ?? "名称", .name)
+                        sortHeader(rows.map { _ in "名称（\(includedCount)）" } ?? "名称", .name)
                         if order != .collector {
                             Button {
                                 order = .collector
@@ -156,15 +174,15 @@ struct ProcessRankingContent: View {
                     Image(systemName: compactSearchOpen ? "xmark.circle" : "magnifyingglass").frame(width: 16)
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .disabled(rows?.isEmpty != false)
+                .disabled(includedCount == 0)
                 .accessibilityLabel(compactSearchOpen ? "关闭进程搜索" : "搜索进程")
             }
             .font(.system(size: 11, weight: .semibold))
             .padding(.leading, 22).padding(.trailing, 16).frame(height: 24)
-            .focusedSceneValue(\.dashboardFind, preview || rows?.isEmpty != false ? nil : focusSearch)
+            .focusedSceneValue(\.dashboardFind, preview || includedCount == 0 ? nil : focusSearch)
             Divider().opacity(0.3)
             if compactSearchOpen {
-                searchField(enabled: rows?.isEmpty == false).padding(8)
+                searchField(enabled: includedCount > 0).padding(8)
                     .onAppear { if compactSearchOpen { searchFocused = true } }
             }
             if let ranking, let rows, !shown.isEmpty {
@@ -189,7 +207,7 @@ struct ProcessRankingContent: View {
                     }
                 }
             } else {
-                notice(rows == nil ? "未取得进程榜" : rows?.isEmpty == true ? "进程榜为空" : "没有匹配的进程")
+                notice(rows == nil ? "未取得进程榜" : rows?.isEmpty == true ? "进程榜为空" : noApplications ? "未发现带应用图标的进程" : "没有匹配的进程")
                     .padding(12)
             }
             sampleDetails.padding(.horizontal, 16).padding(.vertical, 6)
