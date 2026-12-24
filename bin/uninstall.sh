@@ -96,6 +96,7 @@ trap cleanup_temp_files EXIT INT TERM
 source "$SCRIPT_DIR/../lib/ui/menu_paginated.sh"
 source "$SCRIPT_DIR/../lib/ui/app_selector.sh"
 source "$SCRIPT_DIR/../lib/uninstall/steam.sh"
+source "$SCRIPT_DIR/../lib/uninstall/list_cache.sh"
 source "$SCRIPT_DIR/../lib/uninstall/batch.sh"
 
 # State
@@ -107,7 +108,7 @@ files_cleaned=0
 total_size_cleaned=0
 
 readonly MOLE_UNINSTALL_META_CACHE_DIR="$HOME/.cache/mole"
-readonly MOLE_UNINSTALL_META_CACHE_FILE="$MOLE_UNINSTALL_META_CACHE_DIR/uninstall_app_metadata_v6"
+readonly MOLE_UNINSTALL_META_CACHE_FILE="$MOLE_UNINSTALL_META_CACHE_DIR/uninstall_app_metadata_v7"
 readonly MOLE_UNINSTALL_META_CACHE_LOCK="${MOLE_UNINSTALL_META_CACHE_FILE}.lock"
 readonly MOLE_UNINSTALL_META_REFRESH_TTL=604800 # 7 days
 readonly MOLE_UNINSTALL_EPOCH_FLOOR=978307200
@@ -309,9 +310,9 @@ uninstall_resolve_display_name() {
     if mole_is_playcover_app "$app_path"; then
         # Flat iOS bundle named after its bundle id; the plist holds the name.
         local playcover_name=""
-        playcover_name=$(plutil -extract CFBundleDisplayName raw "$app_path/Info.plist" 2> /dev/null || echo "")
+        playcover_name=$(plutil -extract CFBundleDisplayName raw "$app_path/Info.plist" 2> /dev/null) || playcover_name=""
         if [[ -z "$playcover_name" || "$playcover_name" == "(null)" ]]; then
-            playcover_name=$(plutil -extract CFBundleName raw "$app_path/Info.plist" 2> /dev/null || echo "")
+            playcover_name=$(plutil -extract CFBundleName raw "$app_path/Info.plist" 2> /dev/null) || playcover_name=""
         fi
         [[ -n "$playcover_name" && "$playcover_name" != "(null)" ]] && display_name="$playcover_name"
     elif [[ -f "$app_path/Contents/Info.plist" ]]; then
@@ -327,9 +328,10 @@ uninstall_resolve_display_name() {
         fi
 
         local bundle_display_name
-        bundle_display_name=$(plutil -extract CFBundleDisplayName raw "$app_path/Contents/Info.plist" 2> /dev/null || echo "")
+        # plutil prints missing-key errors to stdout; failed output is not a name.
+        bundle_display_name=$(plutil -extract CFBundleDisplayName raw "$app_path/Contents/Info.plist" 2> /dev/null) || bundle_display_name=""
         local bundle_name
-        bundle_name=$(plutil -extract CFBundleName raw "$app_path/Contents/Info.plist" 2> /dev/null || echo "")
+        bundle_name=$(plutil -extract CFBundleName raw "$app_path/Contents/Info.plist" 2> /dev/null) || bundle_name=""
 
         # A path, or a hidden bundle's own file name (.Aegis-backup-1.app),
         # is never a display name; the bundle's plist names it instead. With
@@ -1047,6 +1049,36 @@ _scan_record_inventory_app() {
 # Each row in discovered_file is encoded as <app_path>|<app_name>|<app_mtime>.
 # Writes: discovered_file and scan_inventory_file
 _scan_discover_apps() {
+    # A complete list probe already captured every candidate under its deadline.
+    # Use that snapshot rather than a second streaming discovery which could
+    # silently discard a producer's failure. Destructive callers never use it.
+    if [[ "${_MOLE_UNINSTALL_LIST_SCAN:-0}" == 1 && -s "${_MOLE_UNINSTALL_LIST_KEY_FILE:-}" ]]; then
+        local kind app_path app_mtime stamps parent name composed glob staging
+        uninstall_load_item_replacement_globs
+        while IFS='|' read -r kind app_path app_mtime stamps; do
+            [[ "$kind" == app ]] || continue
+            uninstall_should_skip_app_path "$app_path" && continue
+            staging=false
+            parent="${app_path%/*}"
+            while [[ "$parent" != / && -n "$parent" ]]; do
+                name="${parent##*/}"
+                if [[ "$name" == \(* || "$name" == （* ]]; then
+                    composed=$(printf '%s' "$name" | /usr/bin/iconv -f UTF-8-MAC -t UTF-8) || composed="$name"
+                    while IFS= read -r glob; do
+                        # shellcheck disable=SC2053 # Match the Foundation extglob template intentionally.
+                        [[ -n "$glob" && "$composed" == $glob ]] && staging=true
+                    done <<< "$_MOLE_ITEM_REPLACEMENT_GLOBS"
+                fi
+                parent="${parent%/*}"
+            done
+            [[ "$staging" == false ]] || continue
+            name="${app_path##*/}"
+            name="${name%.[aA][pP][pP]}"
+            _scan_record_inventory_app "$app_path" "$app_mtime"
+            printf '%s|%s|%s\n' "$app_path" "$name" "$app_mtime" >> "$discovered_file"
+        done < "$_MOLE_UNINSTALL_LIST_KEY_FILE"
+        return 0
+    fi
     local -a app_dirs=()
     local app_dir
     while IFS= read -r app_dir; do
@@ -1062,7 +1094,7 @@ _scan_discover_apps() {
             [[ -d "$extra_root" ]] || continue
             already_extra=false
             for base_dir in "${app_dirs[@]}"; do
-                if [[ "$base_dir" == "$extra_root" || ( -d "$base_dir" && "$extra_root" -ef "$base_dir" ) ]]; then
+                if [[ "$base_dir" == "$extra_root" || (-d "$base_dir" && "$extra_root" -ef "$base_dir") ]]; then
                     already_extra=true
                     break
                 fi
@@ -1129,6 +1161,22 @@ _scan_discover_apps() {
 # Writes: cached_rows_file, uncached_rows_file, scan_raw_file (via the
 #         nested use_cached_scan_metadata helper), app_data_tuples
 _scan_partition_cache() {
+    if [[ "${_MOLE_UNINSTALL_LIST_SCAN:-0}" == 1 && -s "${_MOLE_UNINSTALL_LIST_REUSE_FILE:-}" ]]; then
+        awk -F'|' '
+            FILENAME == ARGV[1] {
+                keep[$2] = 1
+                next
+            }
+            keep[$1] { next }
+            { print }
+        ' "$_MOLE_UNINSTALL_LIST_REUSE_FILE" "$discovered_file" > "$discovered_file.filtered"
+        mv -f "$discovered_file.filtered" "$discovered_file"
+        # Restore each original mtime, preserving finalize's size-cache contract.
+        awk -F'|' '
+            FILENAME == ARGV[1] { if ($1 == "app") mtimes[$2] = $3; next }
+            { print $2 "|" $3 "|" $4 "|" mtimes[$2] "|" $7 }
+        ' "$_MOLE_UNINSTALL_LIST_KEY_FILE" "$_MOLE_UNINSTALL_LIST_REUSE_FILE" > "$scan_raw_file"
+    fi
     use_cached_scan_metadata() {
         local cached_app_path="$1"
         local cached_app_mtime="$2"
@@ -1730,6 +1778,22 @@ scan_applications() {
     ensure_user_file "$MOLE_UNINSTALL_META_CACHE_FILE"
     local cache_source="$MOLE_UNINSTALL_META_CACHE_FILE"
     local cache_source_is_temp=false
+    if [[ "${_MOLE_UNINSTALL_LIST_SCAN:-0}" == 1 && -s "${_MOLE_UNINSTALL_LIST_KEY_FILE:-}" ]]; then
+        # Only unchanged complete rows may carry size/name metadata into a list
+        # rebuild. Changed plists invalidate even when outer app mtime is equal.
+        cache_source=$(create_temp_file)
+        cache_source_is_temp=true
+        # Retain existing measured size/usage only; resolve names and eligibility
+        # afresh when no complete row proves the bundle metadata is unchanged.
+        awk -F'|' '{ print $1 "|" $2 "|" $3 "|" $4 "|" $5 "|||" }' \
+            "$MOLE_UNINSTALL_META_CACHE_FILE" > "$cache_source"
+        if [[ -s "${_MOLE_UNINSTALL_LIST_REUSE_FILE:-}" ]]; then
+            awk -F'|' -v now="$(get_epoch_seconds)" -v language="$MOLE_UNINSTALL_LANGUAGE_SIGNATURE" '
+                FILENAME == ARGV[1] { if ($1 == "app") mtimes[$2] = $3; next }
+                { print $2 "|" mtimes[$2] "|" $7 "|" $1 "|" now "|" $4 "|" $3 "|" language }
+            ' "$_MOLE_UNINSTALL_LIST_KEY_FILE" "$_MOLE_UNINSTALL_LIST_REUSE_FILE" > "$cache_source"
+        fi
+    fi
     if [[ ! -r "$cache_source" ]]; then
         cache_source=$(create_temp_file)
         : > "$cache_source"
@@ -2236,10 +2300,9 @@ uninstall_list_json_escape() {
 # the exact name `mo uninstall` accepts, and human-readable size. Reuses the
 # existing scanner so the output stays in lockstep with what the destructive
 # path sees.
-uninstall_list_apps() {
+uninstall_list_apps_uncached() {
     # F183 · only the list path reads the injected per-user discovery roots.
     uninstall_list_collect_extra_roots
-    _MOLE_UNINSTALL_LIST_SCAN=1
     local apps_file=""
     if ! apps_file=$(scan_applications); then
         uninstall_abort "could not complete the application scan"
@@ -2253,6 +2316,9 @@ uninstall_list_apps() {
         rm -f "$apps_file" "${apps_file}.inventory" # SAFE: exact scan output and inventory sidecar
         uninstall_abort "no applications available for uninstallation"
         return 1
+    fi
+    if [[ -n "${_MOLE_UNINSTALL_LIST_ROWS_FILE:-}" ]]; then
+        printf '%s\n' "${apps_data[@]+"${apps_data[@]}"}" > "$_MOLE_UNINSTALL_LIST_ROWS_FILE"
     fi
     rm -f "$apps_file" "${apps_file}.inventory" # SAFE: exact scan output and inventory sidecar
 
@@ -2282,13 +2348,13 @@ uninstall_list_apps() {
             rm -rf -- "$brew_inventory_dir" # SAFE: private read-only Homebrew inventory directory created above
             return "$brew_prep_rc"
         fi
+        if [[ $brew_prep_rc -ne 0 || $_MOLE_BREW_BATCH_LIST_RC -ne 0 || $_MOLE_BREW_BATCH_ROOM_RC -ne 0 ]]; then
+            _MOLE_UNINSTALL_LIST_CACHE_COMPLETE=0
+        fi
     fi
 
     # Auto-switch to JSON when stdout is piped, matching `mo status`.
-    local format="text"
-    if [[ ! -t 1 ]]; then
-        format="json"
-    fi
+    local format="${1:-json}"
 
     if [[ "$format" == "json" ]]; then
         printf '['
@@ -2296,9 +2362,11 @@ uninstall_list_apps() {
         local app_data
         for app_data in "${apps_data[@]+"${apps_data[@]}"}"; do
             IFS='|' read -r _ app_path app_name bundle_id size _ _ <<< "$app_data"
-            local cask=""
+            local cask="" cask_rc=0
             if is_homebrew_available; then
-                cask=$(get_brew_cask_name "$app_path" 2> /dev/null || true)
+                cask=$(get_brew_cask_name "$app_path" 2> /dev/null) || cask_rc=$?
+                # 1 means a completed probe found no cask; higher codes are unknown.
+                [[ $cask_rc -le 1 ]] || _MOLE_UNINSTALL_LIST_CACHE_COMPLETE=0
             fi
             local uninstall_name="${cask:-$app_name}"
             local source_label="App"
@@ -2342,9 +2410,10 @@ uninstall_list_apps() {
     local app_data
     for app_data in "${apps_data[@]+"${apps_data[@]}"}"; do
         IFS='|' read -r _ app_path app_name bundle_id size _ _ <<< "$app_data"
-        local cask=""
+        local cask="" cask_rc=0
         if is_homebrew_available; then
-            cask=$(get_brew_cask_name "$app_path" 2> /dev/null || true)
+            cask=$(get_brew_cask_name "$app_path" 2> /dev/null) || cask_rc=$?
+            [[ $cask_rc -le 1 ]] || _MOLE_UNINSTALL_LIST_CACHE_COMPLETE=0
         fi
         local uninstall_name="${cask:-$app_name}"
         local size_display

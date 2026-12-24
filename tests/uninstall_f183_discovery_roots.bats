@@ -69,7 +69,7 @@ EOF
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
 uninstall_list_collect_extra_roots
-printf 'EXTRA=%s\n' "${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[*]}"
+printf 'EXTRA=%s\n' "${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[*]:-}"
 [[ -z "${_MOLE_UNINSTALL_LIST_EXTRA_ROOTS[*]:-}" ]] || exit 1
 dirs=$(uninstall_print_app_search_dirs)
 printf '%s\n' "$dirs"

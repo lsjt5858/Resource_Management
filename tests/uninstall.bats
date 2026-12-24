@@ -3977,6 +3977,7 @@ INNER
     cat > "$HOME/list-case.sh" << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 trap - EXIT INT TERM
 is_homebrew_available() { return 1; }
 scan_applications() { : > "$HOME/apps.list"; printf '%s\n' "$HOME/apps.list"; }
@@ -4180,4 +4181,3 @@ EOF
     [[ "$output" == *"CALL:5:/bin/echo -u $HOME/launchservices-unregister-home/Upper.APP"* ]] || return 1
     [ "$(printf '%s\n' "$output" | grep -c '^CALL:')" -eq 1 ]
 }
-

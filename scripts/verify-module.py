@@ -37,6 +37,10 @@ SWIFT = {
         "DesktopPresentationTests.AppsDashboardPageF184Tests/retainedOldListAfterFailureStaysLoaded()",
         "DesktopPresentationTests.AppsDashboardPageF184Tests/countOnlyShownWithCredibleList()",
         "DesktopPresentationTests.AppsDashboardPageF019Tests/previewSizeFilterMarksFiltersActive()",
+        "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/applicationsChannelInjectsExistingPerUserRoots()",
+        "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/missingRootsAreNotInjected()",
+        "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/onlyApplicationsRequestCarriesDiscoveryRoots()",
+        "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/applicationListCachePersistsWhileWorkerHomesStayPrivate()",
     ),
     "disk-presentation": (
         "DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",

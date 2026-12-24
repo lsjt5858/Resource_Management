@@ -330,6 +330,7 @@ EOF
     run /bin/bash <<'EOF'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 log_operation_session_start() { :; }
 hide_cursor() { :; }
 show_cursor() { :; }
@@ -720,15 +721,32 @@ EOF
 @test "uninstall metadata cache version invalidates stale snapshots" {
 	src="$HOME/uninstall_source.sh"
 	sourceable_uninstall_sh "$src"
+	create_test_app_bundle "$HOME/Applications/.Solo.app" "com.example.Solo" "Solo"
 
 	run env HOME="$HOME" PROJECT_ROOT="$PROJECT_ROOT" SRC_PATH="$src" \
 		/bin/bash --noprofile --norc <<'EOF'
 set -euo pipefail
 source "$SRC_PATH"
-[[ "$MOLE_UNINSTALL_META_CACHE_FILE" == */uninstall_app_metadata_v6 ]]
+uninstall_print_app_search_dirs() { printf '%s\n' "$HOME/Applications"; }
+pkg_receipt_nonstandard_app_paths() { :; }
+start_uninstall_metadata_refresh() { :; }
+mkdir -p "$MOLE_UNINSTALL_META_CACHE_DIR"
+app="$HOME/Applications/.Solo.app"
+legacy="$MOLE_UNINSTALL_META_CACHE_DIR/uninstall_app_metadata_v6"
+printf '%s|%s|4|%s|%s|com.example.Solo|Wrong cached name|%s\n' \
+    "$app" "$(get_file_mtime "$app")" "$(get_epoch_seconds)" \
+    "$(get_epoch_seconds)" "$MOLE_UNINSTALL_LANGUAGE_SIGNATURE" > "$legacy"
+apps_file=$(scan_applications)
+actual=$(cat "$apps_file")
+[[ "$actual" == *"|$app|Solo|com.example.Solo|"* ]] || { printf '%s\n' "$actual"; exit 1; }
+[[ "$actual" != *"Wrong cached name"* ]] || exit 1
+[[ $(cat "$legacy") == *"Wrong cached name"* ]] || exit 1
+[[ "$MOLE_UNINSTALL_META_CACHE_FILE" == */uninstall_app_metadata_v7 ]] || exit 1
+printf 'metadata-cache-v7\n'
 EOF
 
-	[ "$status" -eq 0 ]
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *metadata-cache-v7* ]] || return 1
 }
 
 @test "scan_applications falls back to bounded du when the quick mdls size probe misses" {
@@ -941,7 +959,38 @@ EOF
 	[[ "$output" == *"|$live_app|Aegis|com.example.Aegis|"* ]] || return 1
 	[[ "$output" != *"|$backup_one|"* ]] || return 1
 	[[ "$output" != *"|$backup_two|"* ]] || return 1
-	[[ "$output" == *"|$lone_hidden|Solo|com.example.Solo|"* ]]
+	[[ "$output" == *"|$lone_hidden|Solo|com.example.Solo|"* ]] || { echo "$output"; return 1; }
+}
+
+@test "display names discard failed plist output for normal and flat bundles" {
+	create_test_app_bundle "$HOME/.Solo.app" "com.example.Solo" "Solo"
+	mkdir -p "$HOME/Flat.app"
+	cp "$HOME/.Solo.app/Contents/Info.plist" "$HOME/Flat.app/Info.plist"
+	run /bin/bash <<'EOF'
+set -euo pipefail
+source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_run_with_user_locale() { :; }
+mole_is_playcover_app() { [[ "$1" == "$HOME/Flat.app" ]]; }
+plutil() {
+    if [[ "$2" == CFBundleDisplayName || ( "$2" == CFBundleName && "$names" == missing ) ]]; then
+        printf 'metadata probe failed\n'
+        return 1
+    fi
+    /usr/bin/plutil "$@"
+}
+for names in available missing; do
+    expected=Solo
+    [[ "$names" != missing ]] || expected=.Solo
+    actual=$(uninstall_resolve_display_name "$HOME/.Solo.app" .Solo)
+    [[ "$actual" == "$expected" ]] || { printf 'normal: %s\n' "$actual"; exit 1; }
+    [[ "$names" != missing ]] || expected=com.example.Solo
+    actual=$(uninstall_resolve_display_name "$HOME/Flat.app" com.example.Solo)
+    [[ "$actual" == "$expected" ]] || { printf 'flat: %s\n' "$actual"; exit 1; }
+done
+printf 'failed-plist-output-discarded\n'
+EOF
+	[ "$status" -eq 0 ] || { echo "$output"; return 1; }
+	[[ "$output" == *failed-plist-output-discarded* ]] || return 1
 }
 
 @test "scan_applications keeps distinct installs sharing a bundle id (Xcode vs Xcode-beta)" {

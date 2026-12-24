@@ -74,13 +74,40 @@ import Testing
         #expect(appsEnv.contains("MOLE_UNINSTALL_USER_APPS_DIR=\(home.path)/Applications"))
         #expect(appsEnv.contains("MOLE_UNINSTALL_USER_INPUT_METHODS_DIR=\(home.path)/Library/Input Methods"))
         #expect(appsEnv.contains("MOLE_UNINSTALL_PLAYCOVER_APPS_DIR=\(home.path)/\(Self.playcoverComponent)"))
+        #expect(appsEnv.contains("_MOLE_UNINSTALL_LIST_CACHE_DIR=\(home.path)/Library/Caches/ResourceManagement/cli-uninstall-list-v1"))
         for env in [statusEnv, directoryEnv] {
             #expect(!env.contains { $0.hasPrefix("MOLE_UNINSTALL_USER_APPS_DIR=") })
             #expect(!env.contains { $0.hasPrefix("MOLE_UNINSTALL_USER_INPUT_METHODS_DIR=") })
             #expect(!env.contains { $0.hasPrefix("MOLE_UNINSTALL_PLAYCOVER_APPS_DIR=") })
+            #expect(!env.contains { $0.hasPrefix("_MOLE_UNINSTALL_LIST_CACHE_DIR=") })
             #expect(env.contains("MO_NO_OPLOG=1"))
             #expect(env.contains("MOLE_TEST_NO_AUTH=1"))
         }
+    }
+
+    @Test func applicationListCachePersistsWhileWorkerHomesStayPrivate() async throws {
+        let home = try Self.fixtureHome(withRoots: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let environment = ReadOnlyCLI.childEnvironment(for: .applications, home: home)
+        let script = """
+        case "$HOME" in */resource-management-*/home) ;; *) exit 90 ;; esac
+        test "$HOME" != "$1" || exit 91
+        mkdir -p "$_MOLE_UNINSTALL_LIST_CACHE_DIR" || exit 92
+        printf '%s\\n' "$HOME" >> "$_MOLE_UNINSTALL_LIST_CACHE_DIR/workers"
+        cat "$_MOLE_UNINSTALL_LIST_CACHE_DIR/workers"
+        """
+        let first = try await BoundedReadCommand.run(
+            URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "cache-test", home.path],
+            timeout: 2, environment: environment
+        )
+        let second = try await BoundedReadCommand.run(
+            URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "cache-test", home.path],
+            timeout: 2, environment: environment
+        )
+        #expect(first.status == 0 && second.status == 0)
+        let workers = String(decoding: second.stdout, as: UTF8.self).split(separator: "\n")
+        #expect(workers.count == 2 && Set(workers).count == 2)
+        #expect(second.stdout.starts(with: first.stdout))
     }
 }
 #endif

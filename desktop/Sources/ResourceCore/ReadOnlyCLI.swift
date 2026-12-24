@@ -692,6 +692,13 @@ public struct ReadOnlyCLI: Sendable {
         var environment = baseEnvironment
         if case .applications = request {
             environment += applicationDiscoveryEnvironment(home: home)
+            // Only completed display lists persist across the worker's private
+            // HOME. Configuration, metadata refresh and uninstall state remain
+            // isolated; the Bash list path validates this dedicated directory.
+            let cache = home.appendingPathComponent(
+                "Library/Caches/ResourceManagement/cli-uninstall-list-v1", isDirectory: true
+            )
+            environment.append("_MOLE_UNINSTALL_LIST_CACHE_DIR=\(cache.path)")
         }
         return environment
     }

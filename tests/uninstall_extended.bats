@@ -1185,13 +1185,13 @@ result=$(cat "$apps_file")
     printf 'stale v5 display name leaked:\n%s\n' "$result" >&2
     exit 1
 }
-[[ "$MOLE_UNINSTALL_META_CACHE_FILE" == */uninstall_app_metadata_v6 ]] || {
-    printf 'expected v6 cache path, got: %s\n' "$MOLE_UNINSTALL_META_CACHE_FILE" >&2
+[[ "$MOLE_UNINSTALL_META_CACHE_FILE" == */uninstall_app_metadata_v7 ]] || {
+    printf 'expected v7 cache path, got: %s\n' "$MOLE_UNINSTALL_META_CACHE_FILE" >&2
     exit 1
 }
-cached_v6=$(cat "$MOLE_UNINSTALL_META_CACHE_FILE")
-[[ "$cached_v6" == *"|LocalizedUpgradeName|"* ]] || {
-    printf 'v6 cache missing refreshed name:\n%s\n' "$cached_v6" >&2
+cached_metadata=$(cat "$MOLE_UNINSTALL_META_CACHE_FILE")
+[[ "$cached_metadata" == *"|LocalizedUpgradeName|"* ]] || {
+    printf 'v7 cache missing refreshed name:\n%s\n' "$cached_metadata" >&2
     exit 1
 }
 EOF
@@ -2413,6 +2413,7 @@ CACHE
         APPS_CACHE_FILE="$apps_cache" /bin/bash --noprofile --norc << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 
 log_operation_session_start() { :; }
 show_uninstall_help() { :; }
@@ -2464,6 +2465,7 @@ CACHE
     cat > "$driver" << 'DRIVER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 log_operation_session_start() { :; }
 show_uninstall_help() { :; }
 hide_cursor() { :; }
@@ -2520,6 +2522,7 @@ CACHE
         APPS_CACHE_FILE="$apps_cache" /bin/bash --noprofile --norc << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 
 log_operation_session_start() { :; }
 show_uninstall_help() { :; }
@@ -2562,6 +2565,7 @@ INNER
         APPS_CACHE_FILE="$apps_cache" /bin/bash --noprofile --norc << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 
 log_operation_session_start() { :; }
 show_uninstall_help() { :; }
@@ -2597,6 +2601,7 @@ CACHE
         APPS_CACHE_FILE="$apps_cache" /bin/bash --noprofile --norc << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 
 log_operation_session_start() { :; }
 show_uninstall_help() { :; }
@@ -2631,6 +2636,7 @@ _list_brew_snapshot_runner() {
         BREW_LIST_RC="$1" /bin/bash --noprofile --norc << 'INNER'
 set -euo pipefail
 source "$PROJECT_ROOT/bin/uninstall.sh"
+uninstall_list_cache_fingerprint() { return 1; }
 
 log_operation_session_start() { :; }
 scan_applications() {
