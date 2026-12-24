@@ -140,6 +140,10 @@ struct Dashboard: View {
     @State private var appsDroppedRows: Int = 0
     @State private var appsPartialRows: Int = 0
     @State private var appsFailed: Bool = false
+    @State private var appMetadata: [String: AppLocalMetadata] = [:]
+    @State private var softwareCacheSavedAt: Date?
+    @State private var softwareRefreshing = false
+    @State private var softwarePreloadTask: Task<Void, Never>?
     @State private var directory: URL?
     @State private var diskRoot: URL?
     /// 显式点按后的机器概览口径；无 picked 目录，不复用目录容量与增长对比。
@@ -214,6 +218,12 @@ struct Dashboard: View {
             _apps = State(initialValue: previewApps)
             _appsFailed = State(initialValue: softwareScenario == .failure)
             _diskPresentation = State(initialValue: DiskReportPresentation(report: previewDisk))
+        } else if let cached = SoftwareInventoryCache.load() {
+            _apps = State(initialValue: cached.apps())
+            _appsDroppedRows = State(initialValue: cached.droppedRows)
+            _appsPartialRows = State(initialValue: cached.partialRows)
+            _appMetadata = State(initialValue: cached.metadata())
+            _softwareCacheSavedAt = State(initialValue: cached.savedAt)
         }
     }
 
@@ -278,6 +288,8 @@ struct Dashboard: View {
         }
         .task {
             guard !preview, navigation.panel == nil else { return }
+            startSoftwarePreloadIfNeeded()
+            if visible == .apps, apps == nil, !busy, !appsFailed, !appsCancelled { refresh() }
             if snapshot == nil, visible == .status { refresh() }
         }
         .onReceive(exclusionPreferences.$rules, perform: exclusionsChanged)
@@ -630,7 +642,9 @@ struct Dashboard: View {
             previewUpdateIgnored: previewUpdateIgnored,
             knownUpdates: $knownAppUpdates,
             cancelled: appsCancelled,
-            onStop: stop
+            onStop: stop,
+            appMetadata: appMetadata,
+            backgroundRefreshing: softwareRefreshing
         )
     }
 
@@ -786,6 +800,11 @@ struct Dashboard: View {
         case .status: statusInterruption = .cancelled
         default: break
         }
+        if readingPage == .apps || visible == .apps {
+            softwarePreloadTask?.cancel()
+            softwarePreloadTask = nil
+            softwareRefreshing = false
+        }
         readingPage = nil
         if diskReadInProgress {
             diskCancelled = true
@@ -895,11 +914,7 @@ struct Dashboard: View {
                 case .apps:
                     let result = try await cli.applications()
                     if generation == ticket {
-                        apps = result.apps
-                        appsDroppedRows = result.droppedRows
-                        appsPartialRows = result.partialRows
-                        appsFailed = false
-                        if !appSources.contains(source) { source = "全部来源" }
+                        applySoftwareInventory(result)
                     }
                 default: break
                 }
@@ -917,6 +932,70 @@ struct Dashboard: View {
                     }
                     if page == .apps { appsFailed = true }
                 }
+            }
+        }
+    }
+
+    private func applySoftwareInventory(_ result: AppInventory) {
+        let realApps = result.apps.filter { app in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: app.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        let effective = realApps.isEmpty && !result.apps.isEmpty ? result.apps : realApps
+        apps = effective
+        appsDroppedRows = result.droppedRows
+        appsPartialRows = result.partialRows
+        appsFailed = false
+        if !appSources.contains(source) { source = "全部来源" }
+        persistSoftwareCache(apps: effective, metadata: appMetadata,
+                              droppedRows: result.droppedRows, partialRows: result.partialRows)
+        loadMetadataForSoftwareInventory(effective, droppedRows: result.droppedRows, partialRows: result.partialRows)
+    }
+
+    private func loadMetadataForSoftwareInventory(_ list: [InstalledApp], droppedRows: Int, partialRows: Int) {
+        let paths = list.map(\.id)
+        Task { @MainActor in
+            let loaded = await Task.detached(priority: .utility) {
+                AppLocalMetadata.loadAll(list)
+            }.value
+            guard apps?.map(\.id) == paths else { return }
+            appMetadata = loaded
+            persistSoftwareCache(apps: list, metadata: loaded,
+                                 droppedRows: droppedRows, partialRows: partialRows)
+        }
+    }
+
+    private func persistSoftwareCache(apps: [InstalledApp], metadata: [String: AppLocalMetadata],
+                                      droppedRows: Int, partialRows: Int) {
+        guard !preview else { return }
+        _ = SoftwareInventoryCache.save(apps: apps, metadata: metadata,
+                                        droppedRows: droppedRows, partialRows: partialRows)
+    }
+
+    private func startSoftwarePreloadIfNeeded() {
+        guard !preview, softwarePreloadTask == nil, !softwareRefreshing else { return }
+        // 近期成功缓存已足够秒开，避免每次启动都触发一轮完整 CLI 扫描。
+        if apps != nil, let savedAt = softwareCacheSavedAt,
+           Date().timeIntervalSince(savedAt) < 300 { return }
+        softwarePreloadTask = Task { @MainActor in
+            defer { softwarePreloadTask = nil }
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            guard !Task.isCancelled else { return }
+            if visible == .apps, apps == nil, (busy || readingPage != nil) { return }
+            softwareRefreshing = true
+            defer { softwareRefreshing = false }
+            do {
+#if DEBUG
+                let cli = try readOnlyCLIOverride ?? ReadOnlyCLI.locate()
+#else
+                let cli = try ReadOnlyCLI.locate()
+#endif
+                let result = try await cli.applications()
+                guard !Task.isCancelled else { return }
+                applySoftwareInventory(result)
+            } catch is CancellationError {
+            } catch {
+                if apps == nil { appsFailed = true }
             }
         }
     }

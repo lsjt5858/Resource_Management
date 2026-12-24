@@ -387,6 +387,25 @@ final class BatchUninstallController: ObservableObject {
     ]
 
     private func safeDataURL(_ relative: String) -> URL? {
+        if relative.hasPrefix(AppRemnantAudit.tempCachePrefix) || relative.hasPrefix(AppRemnantAudit.tempDirectoryPrefix) {
+            let isCache = relative.hasPrefix(AppRemnantAudit.tempCachePrefix)
+            let prefix = isCache ? AppRemnantAudit.tempCachePrefix : AppRemnantAudit.tempDirectoryPrefix
+            let name = String(relative.dropFirst(prefix.count))
+            guard !name.isEmpty, !name.contains("/"), name != ".", name != "..", !name.contains(".."),
+                  !name.utf8.contains(0) else { return nil }
+            let root = isCache
+                ? AppRemnantAudit.darwinUserCacheDirectory()
+                : URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            guard let root else { return nil }
+            let standardizedRoot = root.standardizedFileURL
+            if let values = try? standardizedRoot.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true { return nil }
+            let url = standardizedRoot.appendingPathComponent(name).standardizedFileURL
+            guard url.deletingLastPathComponent().path == standardizedRoot.path else { return nil }
+            if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true { return nil }
+            return url
+        }
         guard let prefix = Self.allowedDataPrefixes.first(where: { relative.hasPrefix($0) }),
               relative.count > prefix.count else { return nil }
         let home = backend.homeDirectory.standardizedFileURL

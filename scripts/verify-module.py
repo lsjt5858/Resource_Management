@@ -29,6 +29,8 @@ SWIFT = {
     "app-local-metadata": (
         "ResourceCoreTests.appLocalMetadataReadsVersionAndDatesFromFixtureBundle()",
         "ResourceCoreTests.appLocalMetadataRelativeAndDateLabels()",
+        "ResourceCoreTests.softwareInventoryCacheRoundTripsAppsAndMetadata()",
+        "ResourceCoreTests.softwareInventoryCacheRejectsMissingOrCorruptFile()",
     ),
     "software-inventory": (
         "DesktopPresentationTests.AppsDashboardPageF184Tests/uninstallStatusRendersMarsOffscreenOnlyWhileWaitingForAList()",
@@ -176,6 +178,8 @@ SWIFT = {
         "worktreeLiveViewStartsEmptyAndDoesNotAutoScan",
     ]]),
     "uninstall-review": tuple("ResourceCoreTests." + name + "()" for name in [
+        "AppRemnantExpansionTests/bundleIdentityCollectsMainAndHelperIdentifiersAndNames",
+        "AppRemnantExpansionTests/scanUsesBundleNamesHelperIDsDiagnosticReportsAndMeasuresSizes",
         "remnantAuditMatchesExactBundleIDAndNameWithoutSimilarNames",
         "remnantAuditSkipsLinksAndHonorsEntryLimitAndZeroBudget",
         "remnantAuditHandlesMissingRootsInvalidNamesAndNameOnlyMatches",

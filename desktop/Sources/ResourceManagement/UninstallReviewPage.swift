@@ -451,7 +451,7 @@ struct UninstallReviewPage: View {
                 badge(finding.confidence == .bundleIDExact ? "自动匹配" : "需确认",
                       warning: finding.confidence == .nameOnly)
             }
-            Text("~/" + finding.path)
+            Text(finding.displayPath)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -1005,7 +1005,7 @@ struct UninstallReviewPage: View {
                 }
             }
             let worker = Task.detached(priority: .utility) {
-                AppRemnantAudit.local(name: name, bundleID: bundleID)
+                AppRemnantAudit.local(app: app)
             }
             let result = await withTaskCancellationHandler {
                 await worker.value

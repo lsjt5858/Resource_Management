@@ -46,7 +46,8 @@ struct AppsDashboardPage: View {
 
     /// 单行展开的卸载抽屉与底部操作栏。点击应用行展开，点击右侧复选框或取消选择收起。
     @State private var selectedAppID: InstalledApp.ID?
-    @State private var localMetadata: [String: AppLocalMetadata] = [:]
+    let appMetadata: [String: AppLocalMetadata]
+    let backgroundRefreshing: Bool
     @StateObject private var uninstallController: BatchUninstallController
     @State private var scanningAppID: InstalledApp.ID?
     @State private var confirmingUninstall = false
@@ -79,8 +80,12 @@ struct AppsDashboardPage: View {
         previewUpdateIgnored: Bool = false,
         knownUpdates: Binding<AppListEvidence.Updates> = .constant(.init()),
         cancelled: Bool = false,
-        onStop: @escaping () -> Void = {}
+        onStop: @escaping () -> Void = {},
+        appMetadata: [String: AppLocalMetadata] = [:],
+        backgroundRefreshing: Bool = false
     ) {
+        self.appMetadata = appMetadata
+        self.backgroundRefreshing = backgroundRefreshing
         self.cancelled = cancelled
         self.onStop = onStop
         self.active = active
@@ -198,7 +203,7 @@ struct AppsDashboardPage: View {
                 lastUsedAt: now.addingTimeInterval(-lastUsedOffsets[i])
             )
         }
-        return localMetadata[app.path] ?? .unavailable
+        return appMetadata[app.path] ?? .unavailable
     }
 
     private var activeFilterCount: Int {
@@ -253,17 +258,6 @@ struct AppsDashboardPage: View {
             guard !preview else { return }
             uninstallController.updateApps(apps ?? [])
         }
-        .task(id: apps?.map(\.id) ?? []) {
-            guard !preview, let apps, !apps.isEmpty else {
-                localMetadata = [:]
-                return
-            }
-            let loaded = await Task.detached(priority: .utility) {
-                AppLocalMetadata.loadAll(apps)
-            }.value
-            guard !Task.isCancelled else { return }
-            localMetadata = loaded
-        }
         .confirmationDialog(
             selectedApp.map { "卸载「\($0.name)」？" } ?? "卸载所选应用？",
             isPresented: $confirmingUninstall,
@@ -306,7 +300,7 @@ struct AppsDashboardPage: View {
             .padding(3)
             .background(DashboardTheme.surface, in: Capsule())
             if active == .apps {
-                if busy {
+                if busy || backgroundRefreshing {
                     Button(action: onStop) { Image(systemName: "stop.circle").frame(width: 26, height: 29) }
                         .buttonStyle(.plain).accessibilityLabel("取消读取应用清单")
                 } else {
@@ -374,7 +368,7 @@ struct AppsDashboardPage: View {
             }
             switch listState {
             case .notLoaded:
-                idleBody
+                if backgroundRefreshing { loadingBody } else { idleBody }
             case .loading:
                 loadingBody
             case .cancelled:
@@ -496,7 +490,7 @@ struct AppsDashboardPage: View {
                 Text(evidenceFilter == .running ? "仅显示本次取样已确认运行的 App。" : "仅显示本次会话中手动查到更新的 App；不自动联网。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if busy {
+            if busy || backgroundRefreshing {
                 ProgressView("正在刷新，下方仍显示上次清单…").controlSize(.small)
             } else if loadFailed || cancelled {
                 Label(loadFailed ? "刷新失败，下方为上次成功的清单。" : "已取消刷新，下方为上次成功的清单。",
@@ -662,11 +656,16 @@ struct AppsDashboardPage: View {
                                         Text("需确认").font(.caption2).foregroundStyle(.orange)
                                     }
                                 }
-                                Text("~/" + finding.path)
+                                Text(finding.displayPath)
                                     .font(.caption2.monospaced()).foregroundStyle(.secondary)
                                     .lineLimit(1).truncationMode(.middle)
                             }
                             Spacer(minLength: 8)
+                            if let bytes = finding.measuredBytes {
+                                Text(DashboardFormat.bytes(bytes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            } else {
+                                Text("—").font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         .contentShape(Rectangle())
                     }
@@ -752,8 +751,11 @@ struct AppsDashboardPage: View {
         scanningAppID = row.id
         uninstallNotice = nil
         Task { @MainActor in
-            let report = await uninstallController.scanRemnants(for: row.id)
-            if selectedAppID == row.id, report != nil {
+            let report = await Task.detached(priority: .utility) {
+                AppRemnantAudit.local(app: row)
+            }.value
+            uninstallController.loadCandidates(report, for: row.id)
+            if selectedAppID == row.id {
                 // 默认勾选全部候选；名称匹配项仍带“需确认”，用户可逐项取消。
                 selectAllFindings(for: row.id)
             }

@@ -91,19 +91,36 @@ public enum AppRemnantAudit {
         public let path: String
         public let confidence: Confidence
         public let isDirectory: Bool
+        /// 只读估算大小；目录遍历超过预算、条目上限或读取失败时为 nil。
+        public let measuredBytes: UInt64?
 
         public init(
             id: String,
             category: String,
             path: String,
             confidence: Confidence,
-            isDirectory: Bool
+            isDirectory: Bool,
+            measuredBytes: UInt64? = nil
         ) {
             self.id = id
             self.category = category
             self.path = path
             self.confidence = confidence
             self.isDirectory = isDirectory
+            self.measuredBytes = measuredBytes
+        }
+
+        /// 展示路径；临时缓存使用虚拟前缀，展示时还原为用户临时缓存目录。
+        public var displayPath: String {
+            if path.hasPrefix(AppRemnantAudit.tempCachePrefix) {
+                let base = AppRemnantAudit.darwinUserCacheDirectory()?.path ?? NSTemporaryDirectory()
+                return base + "/" + path.dropFirst(AppRemnantAudit.tempCachePrefix.count)
+            }
+            if path.hasPrefix(AppRemnantAudit.tempDirectoryPrefix) {
+                return NSTemporaryDirectory() + path.dropFirst(AppRemnantAudit.tempDirectoryPrefix.count)
+            }
+            if path.hasPrefix("/") { return path }
+            return "~/" + path
         }
 
         /// 归属线索说明；固定文案，不包含额外私人信息。
@@ -164,6 +181,13 @@ public enum AppRemnantAudit {
     private static let maxFindings = 64
     private static let maxIncompleteNotes = 32
 
+    public static let tempCachePrefix = "@DarwinUserCache/"
+    public static let tempDirectoryPrefix = "@DarwinUserTemp/"
+
+    public static func darwinUserCacheDirectory() -> URL? {
+        URL(fileURLWithPath: NSTemporaryDirectory()).deletingLastPathComponent().appendingPathComponent("C", isDirectory: true)
+    }
+
     /// 生产入口：只读检查当前用户 home 下的固定目录。
     public static func local(
         name: String,
@@ -178,6 +202,20 @@ public enum AppRemnantAudit {
         )
     }
 
+    /// 生产入口：带应用包完整身份（主/helper Bundle ID、CFBundleName/可执行名）。
+    public static func local(app: InstalledApp, deadlineSeconds: Double = 3) -> Report {
+        let subject = UninstallAuditSubject(app)
+        let identity = AppBundleIdentity.read(appPath: app.path, fallbackName: app.name, fallbackBundleID: subject.bundleID)
+        return scan(
+            root: FileManager.default.homeDirectoryForCurrentUser,
+            appName: app.name,
+            bundleID: subject.bundleID,
+            identity: identity,
+            deadlineSeconds: deadlineSeconds,
+            includeTemporary: true
+        )
+    }
+
     /// 测试注入入口：root 由调用方提供，不访问真实 HOME。
     static func scan(
         root: URL,
@@ -186,12 +224,28 @@ public enum AppRemnantAudit {
         deadlineSeconds: Double = 3,
         entryLimit: Int = 2000
     ) -> Report {
+        scan(root: root, appName: appName, bundleID: bundleID, identity: nil,
+             deadlineSeconds: deadlineSeconds, entryLimit: entryLimit, includeTemporary: false)
+    }
+
+    static func scan(
+        root: URL,
+        appName: String,
+        bundleID: String?,
+        identity: AppBundleIdentity?,
+        deadlineSeconds: Double = 3,
+        entryLimit: Int = 2000,
+        includeTemporary: Bool = false
+    ) -> Report {
         let validBundle = UninstallAuditSubject.validIdentifier(bundleID)
         let validName = UninstallAuditSubject.validEntryBaseName(appName)
         let displayName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
         let rootPath = root.standardizedFileURL.path
+        let bundleIDSet = Set(([validBundle].compactMap { $0 } + (identity?.bundleIDs ?? [])))
+        let nameSet = Set(([validName].compactMap { $0 } + (identity?.names ?? [])))
+        let diagnosticNames = Array(Set((identity?.diagnosticNames ?? []) + [validName].compactMap { $0 }))
 
-        guard validBundle != nil || validName != nil else {
+        guard !bundleIDSet.isEmpty || !nameSet.isEmpty else {
             return Report(
                 appName: displayName,
                 bundleID: validBundle,
@@ -262,10 +316,15 @@ public enum AppRemnantAudit {
 
                     let relativePath = category.relativePath + "/" + name
                     let confidence: Confidence
-                    if let validBundle, name == validBundle + category.suffix {
-                        confidence = .bundleIDExact
-                    } else if category.allowsNameMatch, let validName, name == validName + category.suffix {
-                        confidence = .nameOnly
+                    let baseName = category.suffix.isEmpty ? name : String(name.dropLast(category.suffix.count))
+                    if category.suffix.isEmpty || name.hasSuffix(category.suffix) {
+                        if bundleIDSet.contains(baseName) {
+                            confidence = .bundleIDExact
+                        } else if category.allowsNameMatch, nameSet.contains(baseName) {
+                            confidence = .nameOnly
+                        } else {
+                            continue
+                        }
                     } else {
                         continue
                     }
@@ -290,6 +349,9 @@ public enum AppRemnantAudit {
                         stopped = true
                         break
                     }
+                    let measured = measureBytes(path: root.appendingPathComponent(relativePath),
+                                                isDirectory: type == S_IFDIR,
+                                                statSize: status.st_size, deadline: deadline)
                     findings.append((
                         order: order,
                         finding: Finding(
@@ -297,9 +359,95 @@ public enum AppRemnantAudit {
                             category: category.label,
                             path: relativePath,
                             confidence: confidence,
-                            isDirectory: type == S_IFDIR
+                            isDirectory: type == S_IFDIR,
+                            measuredBytes: measured
                         )
                     ))
+                }
+            }
+        }
+
+        // 诊断报告：Library/Logs/DiagnosticReports 下按应用/helper 名称前缀匹配。
+        if !stopped, ProcessInfo.processInfo.systemUptime < deadline, !diagnosticNames.isEmpty,
+           case .opened(let fd) = UninstallPath.openDirectory(root: rootPath, components: ["Library", "Logs", "DiagnosticReports"]) {
+            defer { close(fd) }
+            checkedCategories.append("诊断报告")
+            let directory = root.appendingPathComponent("Library/Logs/DiagnosticReports")
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
+                for name in names.sorted() {
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                        stopped = true
+                        break
+                    }
+                    guard matchesDiagnosticPrefix(name, names: diagnosticNames) else { continue }
+                    let url = directory.appendingPathComponent(name)
+                    var status = stat()
+                    let result = name.withCString { fstatat(fd, $0, &status, AT_SYMLINK_NOFOLLOW) }
+                    guard result == 0 else { continue }
+                    let type = status.st_mode & S_IFMT
+                    guard type == S_IFDIR || type == S_IFREG else {
+                        if type == S_IFLNK { appendNote("跳过符号链接：Library/Logs/DiagnosticReports/\(name)") }
+                        continue
+                    }
+                    guard findings.count < maxFindings else {
+                        appendNote("候选数量超过上限（\(maxFindings)），部分候选未列出")
+                        stopped = true
+                        break
+                    }
+                    let relativePath = "Library/Logs/DiagnosticReports/" + name
+                    findings.append((order: categories.count + 1, finding: Finding(
+                        id: relativePath,
+                        category: "系统崩溃报告",
+                        path: relativePath,
+                        confidence: .nameOnly,
+                        isDirectory: type == S_IFDIR,
+                        measuredBytes: measureBytes(path: url, isDirectory: type == S_IFDIR,
+                                                    statSize: status.st_size, deadline: deadline)
+                    )))
+                }
+            }
+        }
+
+        // 用户级临时缓存（/private/var/folders/.../C）与临时目录（.../T）：
+        // 只匹配已收集的精确 Bundle ID 或其子标识（helper/accessory）。
+        if includeTemporary, !stopped, ProcessInfo.processInfo.systemUptime < deadline, !bundleIDSet.isEmpty {
+            let roots: [(String, URL, String)] = [
+                (tempCacheDirectoryPrefix, darwinUserCacheDirectory() ?? URL(fileURLWithPath: "/nonexistent"), "临时缓存"),
+                (tempDirectoryPrefix, URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), "临时文件")
+            ]
+            for (prefix, rootURL, label) in roots {
+                guard ProcessInfo.processInfo.systemUptime < deadline,
+                      let entries = try? FileManager.default.contentsOfDirectory(atPath: rootURL.path) else { continue }
+                checkedCategories.append(label)
+                for name in entries.sorted() {
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        appendNote("超过时间预算（\(Int(budget)) 秒），已停止检查")
+                        stopped = true
+                        break
+                    }
+                    guard matchesBundleFamily(name, bundleIDs: bundleIDSet) else { continue }
+                    guard findings.count < maxFindings else {
+                        appendNote("候选数量超过上限（\(maxFindings)），部分候选未列出")
+                        stopped = true
+                        break
+                    }
+                    let url = rootURL.appendingPathComponent(name)
+                    let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard values?.isSymbolicLink != true, values?.isDirectory != nil else {
+                        appendNote("跳过符号链接或非常规文件：\(prefix)\(name)")
+                        continue
+                    }
+                    let isDirectory = values?.isDirectory == true
+                    findings.append((order: categories.count + 2, finding: Finding(
+                        id: prefix + name,
+                        category: label,
+                        path: prefix + name,
+                        confidence: .bundleIDExact,
+                        isDirectory: isDirectory,
+                        measuredBytes: measureBytes(path: url, isDirectory: isDirectory,
+                                                    statSize: 0, deadline: deadline)
+                    )))
                 }
             }
         }
@@ -316,6 +464,45 @@ public enum AppRemnantAudit {
             checkedCategories: checkedCategories,
             incomplete: incomplete
         )
+    }
+
+    static let tempCacheDirectoryPrefix = tempCachePrefix
+
+    private static func matchesBundleFamily(_ entryName: String, bundleIDs: Set<String>) -> Bool {
+        for id in bundleIDs {
+            if entryName == id || entryName.hasPrefix(id + ".") { return true }
+        }
+        return false
+    }
+
+    private static func matchesDiagnosticPrefix(_ fileName: String, names: [String]) -> Bool {
+        for name in names {
+            guard fileName.hasPrefix(name) else { continue }
+            if fileName.count == name.count { return true }
+            let next = fileName[fileName.index(fileName.startIndex, offsetBy: name.count)]
+            if next == " " || next == "(" || next == "-" || next == "_" || next == "." { return true }
+        }
+        return false
+    }
+
+    private static func measureBytes(path: URL, isDirectory: Bool, statSize: Int64, deadline: Double) -> UInt64? {
+        if !isDirectory { return UInt64(max(0, statSize)) }
+        let localDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + 0.35)
+        var total: UInt64 = 0
+        var visited = 0
+        guard let enumerator = FileManager.default.enumerator(
+            at: path, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey],
+            options: [], errorHandler: { _, _ in true }
+        ) else { return nil }
+        while let item = enumerator.nextObject() as? URL {
+            visited += 1
+            if visited > 2500 || ProcessInfo.processInfo.systemUptime >= localDeadline { return nil }
+            guard let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink != true, values.isRegularFile == true,
+                  let size = values.fileSize, size > 0 else { continue }
+            total &+= UInt64(size)
+        }
+        return total
     }
 }
 
