@@ -45,11 +45,17 @@ import ResourceCore
         guard readIssue == nil, !restoring else { return false }
         return FanBurst.selectable(tier, fans: fans, activeTier: verifiedTier, busy: busy)
     }
+    /// 用户显式点按档位时不再因非权限预检静默失效；实际写入与回读由 root broker
+    /// 再核验，失败会回到界面显示明确原因。
+    func canStartBoost(_ tier: FanBurst.Tier) -> Bool {
+        guard readIssue == nil, !busy, !restoring, !fans.isEmpty, verifiedTier != tier else { return false }
+        return true
+    }
     private var needsRestoreCheck = false
     func start(_ request: FanBurst.Request) {
         guard let engine, !busy, !restoring else { return }
         switch request {
-        case .boost(let tier): guard canBoost(tier) else { return }; busy = true
+        case .boost(let tier): guard canStartBoost(tier) else { return }; busy = true
         case .restore: guard restoringAvailable else { return }; restoring = true; busy = true
         }
         message = channel == nil
@@ -159,7 +165,7 @@ struct PhysicalFanPanel: View {
                                    enabled: session.restoringAvailable) { session.start(.restore) }
                         ForEach(FanBurst.Tier.allCases) { tier in
                             modeButton(tier.title, id: "fan.mode.\(tier.rawValue)", selected: session.verifiedTier == tier,
-                                       enabled: session.canBoost(tier)) {
+                                       enabled: session.canStartBoost(tier)) {
                                 session.start(.boost(tier))
                             }
                         }
@@ -173,8 +179,9 @@ struct PhysicalFanPanel: View {
                     } else if let msg = session.message {
                         Text(msg).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else if session.systemManaged {
-                        Text("系统接管中，暂不能进入手动档；风扇由 macOS 调节。")
+                        Text("当前由 macOS 系统管理；仍可选择降温或强冷手动接管，首次需输入一次管理员密码。")
                             .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if session.automatic {
                         Text(session.canBoost(.cooling) ? "由系统自动调节；首次切换需输入一次管理员密码。" : "由系统自动调节；降温档须有可读转速，且不会降速。")
                             .font(.caption2).foregroundStyle(.secondary)

@@ -76,7 +76,10 @@ enum FanBurst {
         }
         func canApply(to fans: [PhysicalFan]) -> Bool {
             !fans.isEmpty && fans.allSatisfy { fan in
-                guard fan.controlMode == .auto, let rpm = targetRPM(for: fan) else { return false }
+                // macOS 也把自动调节的风扇标成 System Mode（原始模式 3）；它仍可被
+                // 手动档接管，不再作为阻止条件。真正写入前由 root broker 再核验。
+                guard fan.controlMode == .auto || fan.controlMode == .system,
+                      let rpm = targetRPM(for: fan) else { return false }
                 guard self == .cooling else { return true }
                 guard let measured = fan.measuredRPM, fan.target >= 0 else { return false }
                 return rpm > max(measured, fan.target)
@@ -108,9 +111,7 @@ enum FanBurst {
 
     static func preflight(_ request: Request, fans: [PhysicalFan]) throws {
         guard case .boost(let tier) = request else { return }
-        guard tier.canApply(to: fans) else {
-            throw fans.contains { $0.controlMode == .system } ? Failure.systemMode : Failure.preflight
-        }
+        guard tier.canApply(to: fans) else { throw Failure.preflight }
     }
 
     static var authorizationAllowed: Bool {

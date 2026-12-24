@@ -117,6 +117,7 @@ struct Dashboard: View {
 
     @State private var navigation: DashboardNavigation
     @State private var menuOpen: Bool
+    @State private var menuFeedback: MenuActionFeedback?
     @StateObject private var mainMenuActions = MainMenuQuickActionController()
     @StateObject private var appControlPreferences = AppControlPreferencesController.shared
     @Environment(\.locale) private var interfaceLocale
@@ -257,6 +258,24 @@ struct Dashboard: View {
         .focusedSceneValue(\.dashboardNavigate, preview || hasModal ? nil : navigateFromKeyboard)
         .focusedSceneValue(\.dashboardRefresh, canUseKeyboardRefresh ? refreshFromKeyboard : nil)
         .sheet(isPresented: $showingExclusions, content: exclusionsPage)
+        .overlay(alignment: .top) {
+            if let feedback = menuFeedback {
+                MenuActionToast(feedback: feedback, onRoute: { route in
+                    withAnimation(.easeOut(duration: 0.15)) { menuFeedback = nil }
+                    navigate(route)
+                }, onDismiss: {
+                    withAnimation(.easeOut(duration: 0.15)) { menuFeedback = nil }
+                })
+                .padding(.top, 58)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: menuFeedback?.id)
+        .task(id: menuFeedback?.id) {
+            guard menuFeedback != nil else { return }
+            do { try await Task.sleep(for: .seconds(3.4)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) { menuFeedback = nil }
+        }
         .task {
             guard !preview, navigation.panel == nil else { return }
             if snapshot == nil, visible == .status { refresh() }
@@ -319,15 +338,12 @@ struct Dashboard: View {
                 }, onQuickAction: { action in
                     closeMenu()
                     guard !preview else { return }
-                    if action == .fanCooling { navigate(.status); return }
                     let outcome = mainMenuActions.perform(action)
-                    switch outcome {
-                    case .completed:
-                        issue = nil
-                    case .blocked(let reason), .failed(let reason):
-                        issue = reason
+                    if case .completed = outcome { issue = nil }
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        menuFeedback = MenuActionFeedback(action: action, outcome: outcome)
                     }
-                }, onDismiss: closeMenu)
+                }, onDismiss: closeMenu, preview: preview)
                     .fixedSize()
                     .offset(x: -4, y: 50)
             }
@@ -390,9 +406,10 @@ struct Dashboard: View {
 
     /// Local build marker; does not imply that confirmed maintenance actions are read-only.
     private var localBadge: some View {
-        HStack(spacing: 6) {
+        let version = DesktopVersion.display()
+        return HStack(spacing: 6) {
             Circle().fill(DashboardTheme.mint).frame(width: 6, height: 6)
-            Text("本地版").font(.system(size: 11, weight: .medium))
+            Text("本地版 · \(version)").font(.system(size: 11, weight: .medium)).monospacedDigit()
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
@@ -400,7 +417,7 @@ struct Dashboard: View {
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(DashboardTheme.mint.opacity(0.24)).allowsHitTesting(false) }
         .foregroundStyle(.white.opacity(0.77))
         .accessibilityIdentifier("build.readonly")
-        .accessibilityLabel("本地版：无激活或购买入口")
+        .accessibilityLabel("本地版 \(version)：无激活或购买入口")
     }
 
     // MARK: - Content routing
@@ -543,26 +560,6 @@ struct Dashboard: View {
                 .disabled(preview || busy || inventoryBusy || exclusionPreferences.rules == nil)
             } extras: {
                 VStack(spacing: 10) {
-                    HStack(spacing: 16) {
-                        if cleanMode == .mac {
-                            Button("扫描项目…") { selectingAIFolder = false; showingPicker = true }
-                                .disabled(preview || busy || inventoryBusy)
-                            Button("废纸篓与快照检查…") { showLocalCleanupReview = true }
-                                .disabled(inventoryBusy)
-                                .accessibilityIdentifier("clean.localCleanupReview")
-                        } else {
-                            Button("选择目录并盘点…") { selectingAIFolder = true; showingPicker = true }
-                                .disabled(preview || busy || inventoryBusy)
-                            Button("AI 数据审查…") { showAIReview = true }
-                                .disabled(inventoryBusy)
-                                .accessibilityIdentifier("clean.ai.review")
-                        }
-                        Button("排除规则…", action: openExclusions).disabled(preview)
-                        if let _ = inventory.items {
-                            Button("查看上次结果") { inventory.showingResult = true }
-                        }
-                        if preview { SampleBadge() }
-                    }.buttonStyle(.link).font(.caption)
                     if !preview, exclusionPreferences.rules == nil {
                         Button("排除规则不可用，重试读取") { _ = exclusionPreferences.reloadRules() }
                             .buttonStyle(.link)
@@ -970,7 +967,7 @@ struct Dashboard: View {
         showLocalCleanupReview = false
         showUninstallReview = false
         if page == .ai {
-            guard (preview || appControlPreferences.showsAIEntry), !inventoryBusy else { return }
+            guard !inventoryBusy else { return }
             if navigation.panel != nil { closePanel() }
             if visible != .clean { navigate(.clean) }
             if showProjectReview && busy { stop() }

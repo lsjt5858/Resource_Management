@@ -49,4 +49,54 @@ import Testing
         #expect(entries.first { $0.id == "appUpdate" }?.route == .updates)
         #expect(entries.allSatisfy { $0.route != nil || $0.quickAction != nil })
     }
+
+    @Test func mainMenuStatusResolverReflectsActiveStatesAndUnavailableHardware() {
+        let idle = MainMenuStatusInputs()
+        #expect(MainMenuStatusResolver.badge(for: .keepAwake, inputs: idle) == nil)
+        #expect(MainMenuStatusResolver.badge(for: .cleanScreen, inputs: idle) == nil)
+        #expect(MainMenuStatusResolver.badge(for: .externalDisplay, inputs: idle) == .muted("未检测到"))
+        #expect(MainMenuStatusResolver.badge(for: .fanCooling, inputs: idle) == nil)
+        #expect(MainMenuStatusResolver.badge(for: .hideDesktop, inputs: idle) == nil)
+
+        var active = MainMenuStatusInputs()
+        active.keepAwakeActive = true
+        active.cleanScreenActive = true
+        active.externalDisplayCount = 1
+        active.externalDisplayOff = true
+        active.fanTier = .cooling
+        active.desktopHidden = true
+        #expect(MainMenuStatusResolver.badge(for: .keepAwake, inputs: active) == .active("已开启"))
+        #expect(MainMenuStatusResolver.badge(for: .cleanScreen, inputs: active) == .active("清洁中"))
+        #expect(MainMenuStatusResolver.badge(for: .externalDisplay, inputs: active) == .active("已关闭"))
+        #expect(MainMenuStatusResolver.badge(for: .fanCooling, inputs: active) == .active("降温中"))
+        #expect(MainMenuStatusResolver.badge(for: .hideDesktop, inputs: active) == .active("已隐藏"))
+
+        active.fanTier = .strong
+        #expect(MainMenuStatusResolver.badge(for: .fanCooling, inputs: active) == .active("强冷中"))
+        active.fanTier = nil
+        #expect(MainMenuStatusResolver.badge(for: .fanCooling, inputs: active) == nil)
+
+        active.externalDisplayOff = false
+        #expect(MainMenuStatusResolver.badge(for: .externalDisplay, inputs: active) == nil)
+    }
+
+    @Test func menuActionFeedbackExplainsOutcomesWithoutHardwareHelperRoute() {
+        let success = MenuActionFeedback(action: .keepAwake, outcome: .completed("已开启保持常亮（屏幕与任务）。"))
+        #expect(success.style == .success)
+        #expect(success.text.contains("保持常亮"))
+        #expect(success.route == nil && success.routeTitle == nil)
+
+        let fanBlocked = MenuActionFeedback(action: .fanCooling, outcome: .blocked("未读取到风扇档位。"))
+        #expect(fanBlocked.style == .warning)
+        #expect(fanBlocked.route == nil && fanBlocked.routeTitle == nil)
+
+        let fanFailed = MenuActionFeedback(action: .fanCooling, outcome: .failed("无法控制风扇。"))
+        #expect(fanFailed.style == .failure)
+        #expect(fanFailed.route == nil)
+
+        let displayBlocked = MenuActionFeedback(action: .externalDisplay, outcome: .blocked("未发现外接显示器。"))
+        #expect(displayBlocked.route == nil)
+        let desktopFailed = MenuActionFeedback(action: .hideDesktop, outcome: .failed("无法隐藏桌面。"))
+        #expect(desktopFailed.route == nil && desktopFailed.style == .failure)
+    }
 }

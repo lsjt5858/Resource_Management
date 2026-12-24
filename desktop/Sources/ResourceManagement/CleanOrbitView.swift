@@ -25,7 +25,7 @@ struct CleanOrbitView<Actions: View, Extras: View>: View {
             let layout = PlanetLandingLayout(canvas: size)
             ZStack {
                 orbitingBody(.clean, selected: mode == .mac, size: size, diameter: layout.diameter)
-                if showsAIEntry { orbitingBody(.ai, selected: mode == .ai, size: size, diameter: layout.diameter) }
+                if showsAIEntry || mode == .ai { orbitingBody(.ai, selected: mode == .ai, size: size, diameter: layout.diameter) }
                 InterfaceText(mode.note)
                     .font(.system(size: 17, design: .serif))
                     .multilineTextAlignment(.center)

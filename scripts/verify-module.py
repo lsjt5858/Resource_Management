@@ -234,10 +234,15 @@ SWIFT = {
         "appControlPreferencesPersistLanguageAIEntryAndFastUninstall",
         "appControlPreferencesLaunchAtLoginAndDockIconUseBackends",
     ]),
+    "desktop-version": (
+        "ResourceCoreTests.desktopVersionUsesBundleStringAndFallsBackWhenMissing()",
+    ),
     "main-menu-quick-actions": tuple("DesktopPresentationTests.MainMenuQuickActionTests/" + name + "()" for name in [
         "mainMenuQuickActionsDispatchEachActionAndRecordOutcome",
         "mainMenuQuickActionsPreserveBlockedAndFailedOutcomes",
         "mainMenuEntriesExposeAllQuickActionsAndUpdateRoute",
+        "mainMenuStatusResolverReflectsActiveStatesAndUnavailableHardware",
+        "menuActionFeedbackExplainsOutcomesWithoutHardwareHelperRoute",
     ]),
     "operation-queue-center": tuple("DesktopPresentationTests.OperationQueueCenterTests/" + name + "()" for name in [
         "queueRunsOperationsSeriallyInFIFOAndReportsActiveWait",
@@ -277,7 +282,7 @@ SWIFT = {
     "physical-fan": tuple("DesktopPresentationTests.PhysicalFanTests/" + name + "()" for name in [
         "measuredZeroAndMissingAreDifferentAndNeverAnimate",
         "tierTargetsUseEachFanRangeAndVerifyBeforeHighlighting",
-        "systemModeIsDistinctAndBlocksBoostPreflight",
+        "systemModeIsDistinctAndAllowsManualTakeover",
         "persistentSessionSwitchesTierAndRestoresOnlyWhenRequested",
         "activeCoolingStillOffersStrongAndAutoWithoutReenteringAuthorization",
         "controlReceiptDistinguishesAuthorizationWriteAndReadback",

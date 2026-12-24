@@ -96,16 +96,12 @@ struct MainMenuQuickActionDependencies {
             return .blocked(lastReason ?? "无法关闭外接显示器。")
         },
         startFanCooling: {
-            let controller = FanControlController.shared
-            controller.refresh()
-            switch controller.setMode(.cooling) {
-            case .applied(let mode):
-                return .completed("已切换风扇档位：\(mode.title)。")
-            case .unchanged:
-                return .completed("风扇已处于降温档。")
-            case .rejected(let availability):
-                return .blocked(availability.message)
+            let session = PhysicalFanSession.shared
+            guard session.canStartBoost(.cooling) else {
+                return .blocked(session.readIssue ?? "请从主菜单展开「风扇降温」，选择「降温」或「强冷」。")
             }
+            session.start(.boost(.cooling))
+            return .completed(session.message ?? "已提交风扇降温档。")
         },
         toggleDesktopVisibility: {
             let controller = DesktopVisibilityController.shared

@@ -176,14 +176,19 @@ import Testing
         #expect(!FanBurst.Tier.cooling.canApply(to: high))
     }
 
-    @Test func systemModeIsDistinctAndBlocksBoostPreflight() throws {
+    @Test func systemModeIsDistinctAndAllowsManualTakeover() throws {
         let idle = Data(#"[{"id":0,"rpm":0,"min_rpm":1499,"max_rpm":4296,"target_rpm":0,"mode":"auto","tach_readable":false},{"id":1,"rpm":0,"min_rpm":1499,"max_rpm":4744,"target_rpm":0,"mode":"auto","tach_readable":false}]"#.utf8)
         let system = try PhysicalFan.decode(idle).map { $0.withRawMode(3) }
         #expect(system.map(\.controlMode) == [.system, .system])
-        #expect(!FanBurst.Tier.strong.canApply(to: system))
+        // System Mode can be taken over; strong needs only valid limits, cooling still
+        // requires a readable current RPM so it never slows an already-faster fan.
+        #expect(FanBurst.Tier.strong.canApply(to: system))
         #expect(!FanBurst.Tier.cooling.canApply(to: system))
-        #expect(throws: FanBurst.Failure.systemMode) { try FanBurst.preflight(.boost(.strong), fans: system) }
+        try FanBurst.preflight(.boost(.strong), fans: system)
+        #expect(throws: FanBurst.Failure.preflight) { try FanBurst.preflight(.boost(.cooling), fans: system) }
         try FanBurst.preflight(.restore, fans: system)
+        let systemReadable = try PhysicalFan.decode(Data(#"[{"id":0,"rpm":1500,"min_rpm":1499,"max_rpm":4296,"target_rpm":1500,"mode":"auto","tach_readable":true}]"#.utf8)).map { $0.withRawMode(3) }
+        #expect(FanBurst.Tier.cooling.canApply(to: systemReadable))
         let auto = try PhysicalFan.decode(idle).map { $0.withRawMode(0) }
         #expect(auto.map(\.controlMode) == [.auto, .auto])
         #expect(FanBurst.Tier.strong.canApply(to: auto))
