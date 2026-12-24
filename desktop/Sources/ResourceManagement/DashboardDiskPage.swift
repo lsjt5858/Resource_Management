@@ -198,14 +198,6 @@ struct DashboardDiskPage: View {
                 .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
                 .disabled(preview)
                 .help(onOpenOverview == nil ? "选择一个目录进行只读分析" : "读取整盘概览；不会自动删除或修改文件")
-        } extras: {
-            HStack(spacing: 15) {
-                if onOpenOverview != nil {
-                    Button("选择目录…", action: onChooseDirectory).buttonStyle(.link).disabled(preview)
-                        .help("只读分析指定目录")
-                }
-                if preview { SampleBadge() }
-            }.font(.caption)
         }
     }
 

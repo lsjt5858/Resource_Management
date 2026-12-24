@@ -54,12 +54,6 @@ struct OptimizeCommandPage: View {
                             .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview))
                             .accessibilityIdentifier("optimize.maintenanceAudit")
                     }
-                } extras: {
-                    if run == nil {
-                        Button("检查失效命令…", action: start)
-                            .buttonStyle(.link).font(.caption).disabled(preview)
-                            .accessibilityIdentifier("optimize.commandAudit")
-                    }
                 }
             }
         }.task(id: run) {

@@ -44,9 +44,18 @@ struct AppsDashboardPage: View {
     @State private var updateEvidence: Set<AppListEvidence.Identity> = []
     @Binding private var knownUpdates: AppListEvidence.Updates
 
-    /// 表格选中身份集合。仅用于行高亮，不触发卸载或任何写操作；身份键 = 清单直出
-    /// 的绝对路径，刷新 / 筛选 / 排序后仍能对上同一行。
-    @State private var selectedAppIDs: Set<InstalledApp.ID> = []
+    /// 单行展开的卸载抽屉与底部操作栏。点击应用行展开，点击右侧复选框或取消选择收起。
+    @State private var selectedAppID: InstalledApp.ID?
+    @State private var localMetadata: [String: AppLocalMetadata] = [:]
+    @StateObject private var uninstallController: BatchUninstallController
+    @State private var scanningAppID: InstalledApp.ID?
+    @State private var confirmingUninstall = false
+    @State private var executingUninstall = false
+    @State private var uninstallNotice: String?
+    @State private var removedAppIDs: Set<String> = []
+    @State private var timeSort: AppTimeSort?
+
+    private enum AppTimeSort: Equatable { case lastUsed, installedAt }
 
     private var tabs: [DesktopPage] { DesktopPage.softwareTabs }
 
@@ -94,6 +103,22 @@ struct AppsDashboardPage: View {
         // 仅预览模式采纳注入值；正常运行忽略该参数，回到默认“全部容量”。
         let initialFilter: AppSizeFilter = (preview ? previewSizeFilter : nil) ?? .all
         _sizeFilter = State(initialValue: initialFilter)
+        let controller = BatchUninstallController(
+            apps: apps ?? [],
+            backend: preview ? PreviewBatchUninstallBackend() : ProcessBatchUninstallBackend()
+        )
+        if preview {
+            controller.configureForPreview()
+            let firstID = (apps ?? []).first?.id
+            for app in apps ?? [] where app.id != firstID {
+                controller.setSelected(false, for: app.id)
+            }
+            if let firstID { controller.setSelected(true, for: firstID) }
+            _selectedAppID = State(initialValue: firstID)
+        } else {
+            _selectedAppID = State(initialValue: nil)
+        }
+        _uninstallController = StateObject(wrappedValue: controller)
     }
 
     /// 清单呈现状态：未加载 / 读取中 / 读取失败（无旧清单）/ 已加载（含失败后保留的旧清单）。
@@ -116,14 +141,64 @@ struct AppsDashboardPage: View {
     }
 
     private var filteredApps: [InstalledApp] {
-        AppInventoryFilter.apply(
+        var list = AppInventoryFilter.apply(
             apps ?? [],
             query: search,
             source: source,
             size: sizeFilter,
-            ordering: ordering,
+            ordering: timeSort == nil ? ordering : .name,
             descending: reverse
-        ).filter { AppListEvidence.matches($0, filter: evidenceFilter, running: runningEvidence, updates: updateEvidence) }
+        ).filter {
+            !removedAppIDs.contains($0.id)
+                && AppListEvidence.matches($0, filter: evidenceFilter, running: runningEvidence, updates: updateEvidence)
+        }
+        if let timeSort {
+            list.sort { lhs, rhs in
+                let l = metadataSortDate(for: lhs, sort: timeSort)
+                let r = metadataSortDate(for: rhs, sort: timeSort)
+                switch (l, r) {
+                case let (a?, b?) where a != b: return reverse ? a > b : a < b
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default:
+                    let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                    return cmp == .orderedSame ? lhs.path < rhs.path : (reverse ? cmp == .orderedDescending : cmp == .orderedAscending)
+                }
+            }
+        }
+        return list
+    }
+
+    private func metadataSortDate(for app: InstalledApp, sort: AppTimeSort) -> Date? {
+        let meta = metadata(for: app)
+        return sort == .lastUsed ? meta.lastUsedAt : meta.installedAt
+    }
+
+    private var selectedApp: InstalledApp? {
+        guard let selectedAppID else { return nil }
+        return filteredApps.first { $0.id == selectedAppID } ?? (apps ?? []).first { $0.id == selectedAppID }
+    }
+
+    private func isRunning(_ app: InstalledApp) -> Bool {
+        guard !preview, FileManager.default.fileExists(atPath: app.path),
+              let bundleID = app.bundle_id.text, !bundleID.isEmpty else { return false }
+        return !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    }
+
+    private func metadata(for app: InstalledApp) -> AppLocalMetadata {
+        if preview {
+            let index = (apps ?? []).firstIndex(where: { $0.id == app.id }) ?? 0
+            let now = Date()
+            let lastUsedOffsets: [Double] = [2 * 3_600, 5 * 3_600, 3 * 86_400, 42 * 86_400]
+            let installedOffsets: [Double] = [60, 120, 300, 420]
+            let i = min(index, 3)
+            return AppLocalMetadata(
+                version: "1.0.\(3 - i)",
+                installedAt: now.addingTimeInterval(-installedOffsets[i] * 86_400),
+                lastUsedAt: now.addingTimeInterval(-lastUsedOffsets[i])
+            )
+        }
+        return localMetadata[app.path] ?? .unavailable
     }
 
     private var activeFilterCount: Int {
@@ -171,9 +246,33 @@ struct AppsDashboardPage: View {
         .padding(.top, 8)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onChange(of: apps?.map(\.id)) { _, ids in
-            guard let ids, !ids.isEmpty || droppedRows == 0 else { return }
-            selectedAppIDs.formIntersection(ids)
+        .onChange(of: apps?.map(\.id) ?? []) { _, ids in
+            if let selectedAppID, !ids.contains(selectedAppID) {
+                self.selectedAppID = nil
+            }
+            guard !preview else { return }
+            uninstallController.updateApps(apps ?? [])
+        }
+        .task(id: apps?.map(\.id) ?? []) {
+            guard !preview, let apps, !apps.isEmpty else {
+                localMetadata = [:]
+                return
+            }
+            let loaded = await Task.detached(priority: .utility) {
+                AppLocalMetadata.loadAll(apps)
+            }.value
+            guard !Task.isCancelled else { return }
+            localMetadata = loaded
+        }
+        .confirmationDialog(
+            selectedApp.map { "卸载「\($0.name)」？" } ?? "卸载所选应用？",
+            isPresented: $confirmingUninstall,
+            titleVisibility: .visible
+        ) {
+            Button("移到废纸篓", role: .destructive) { performUninstall() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将把应用包和已勾选的关联数据移到废纸篓；正在运行的应用、系统位置或受保护目标会被阻止。")
         }
         .onChange(of: active) { _, page in
             if page == .apps { updateFilterEvidence() }
@@ -220,8 +319,8 @@ struct AppsDashboardPage: View {
                 if listState == .loaded { inventoryFilters }
                 sortButton(.name)
                 sortButton(.size)
-                unsupportedSort("最近使用")
-                unsupportedSort("安装日期")
+                timeSortButton(.lastUsed, title: "最近使用")
+                timeSortButton(.installedAt, title: "安装日期")
                 searchControl
                     .focusedSceneValue(\.dashboardFind, preview ? nil : focusSearch)
             } else { Spacer(minLength: 0) }
@@ -229,45 +328,49 @@ struct AppsDashboardPage: View {
     }
 
     private func sortButton(_ order: AppOrdering) -> some View {
-        Button {
+        let active = timeSort == nil && ordering == order
+        return Button {
+            timeSort = nil
             if ordering == order { reverse.toggle() }
             else { ordering = order }
         } label: {
             HStack(spacing: 4) {
                 Text(order.rawValue)
-                if ordering == order { Image(systemName: reverse ? "arrow.down" : "arrow.up").font(.system(size: 9)) }
+                if active { Image(systemName: reverse ? "arrow.down" : "arrow.up").font(.system(size: 9)) }
             }
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(ordering == order ? Color.white : Color.white.opacity(0.65))
+            .foregroundStyle(active ? Color.white : Color.white.opacity(0.65))
             .frame(height: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(ordering == order ? .isSelected : [])
-        .accessibilityValue(ordering == order ? (reverse ? "降序" : "升序") : "未选中")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue(active ? (reverse ? "降序" : "升序") : "未选中")
     }
 
-    private func unsupportedSort(_ title: String) -> some View {
-        Text(title).font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.44))
-            .help("\(title)未采集，暂不支持排序")
-            .accessibilityLabel("\(title)：未采集，不能排序")
+    private func timeSortButton(_ sort: AppTimeSort, title: String) -> some View {
+        let active = timeSort == sort
+        return Button {
+            if active { reverse.toggle() } else { timeSort = sort; reverse = false }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                if active { Image(systemName: reverse ? "arrow.down" : "arrow.up").font(.system(size: 9)) }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(active ? Color.white : Color.white.opacity(0.65))
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityValue(active ? (reverse ? "降序" : "升序") : "未选中")
     }
 
     private var appsBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if showsInstalledCount, let count = apps?.count {
-                    Text(hasActiveFilters ? "已安装 App  \(count) 个 · 显示 \(visibleAppCount) 项" : "已安装 App  \(count) 个")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                if preview { SampleBadge() }
-                Spacer()
-                Button("卸载只读审查…") { onOpenUninstallReview() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .disabled(busy)
-                    .accessibilityIdentifier("apps.uninstallReview")
+            if preview {
+                HStack { Spacer(); SampleBadge() }
             }
             switch listState {
             case .notLoaded:
@@ -280,6 +383,9 @@ struct AppsDashboardPage: View {
                 failureBody
             case .loaded:
                 loadedBody
+                if let selected = selectedApp {
+                    uninstallBar(selected)
+                }
             }
         }
     }
@@ -398,17 +504,11 @@ struct AppsDashboardPage: View {
                     .font(.caption)
                     .foregroundStyle(loadFailed ? Color.orange : Color.secondary)
             }
-            if !selectedAppIDs.isEmpty {
-                HStack {
-                    let visibleSelected = filteredApps.filter { selectedAppIDs.contains($0.id) }.count
-                    Text("已勾选 \(selectedAppIDs.count) 项 · 当前可见 \(visibleSelected) 项 · 不会卸载")
-                    Button("取消全部勾选") { selectedAppIDs.removeAll() }
-                }
-                .font(.caption)
+            if let uninstallNotice {
+                Label(uninstallNotice, systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("apps.uninstallNotice")
             }
-            Text("仅列出 CLI 识别的应用，不含完整 CLI 工具清单")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             if droppedRows > 0 {
                 Text("有 \(droppedRows) 条条目未能解析，已跳过；这不是空清单。")
                     .font(.caption)
@@ -443,7 +543,7 @@ struct AppsDashboardPage: View {
                 )
             case .rows:
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 6) {
                         ForEach(filteredApps) { row in appRow(row) }
                     }
                 }
@@ -453,44 +553,244 @@ struct AppsDashboardPage: View {
     }
 
     private func appRow(_ row: InstalledApp) -> some View {
-        let selected = selectedAppIDs.contains(row.id)
-        return Button {
-            if selected { selectedAppIDs.remove(row.id) }
-            else { selectedAppIDs.insert(row.id) }
-        } label: {
-            HStack(spacing: 14) {
-                Group {
-                    if preview {
-                        Image(systemName: "app")
-                            .font(.system(size: 19, weight: .medium))
-                            .foregroundStyle(DashboardTheme.amber)
-                            .frame(width: 34, height: 34)
-                            .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    } else {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: row.path))
-                            .resizable().scaledToFit().frame(width: 36, height: 36)
+        let expanded = selectedAppID == row.id
+        let meta = metadata(for: row)
+        let active = isRunning(row)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { toggleSelection(row) } label: {
+                HStack(spacing: 12) {
+                    Group {
+                        if preview {
+                            Image(systemName: "app")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(DashboardTheme.amber)
+                                .frame(width: 34, height: 34)
+                                .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                        } else {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: row.path))
+                                .resizable().scaledToFit().frame(width: 36, height: 36)
+                        }
                     }
-                }
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(row.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    Text([row.size.text ?? "大小未知", row.source.text].compactMap { $0 }.joined(separator: "  ·  "))
-                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 12)
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 16)).foregroundStyle(selected ? DashboardTheme.amber : .white.opacity(0.56))
                     .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(meta.version.map { "版本 \($0)" } ?? "版本未采集")
+                            Text("·")
+                            Text(row.size.text ?? "大小未知")
+                            if active {
+                                Text("·")
+                                Text("活跃中").foregroundStyle(DashboardTheme.mint)
+                            } else if let last = AppLocalMetadata.relativeLabel(meta.lastUsedAt) {
+                                Text("·")
+                                Text("\(last)打开过")
+                            }
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 12)
+                    Image(systemName: expanded ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 16)).foregroundStyle(expanded ? DashboardTheme.amber : .white.opacity(0.56))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 62)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 59)
-            .background(DashboardTheme.color(0xc78476).opacity(selected ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(RoundedRectangle(cornerRadius: 11))
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(expanded ? .isSelected : [])
+            .accessibilityHint(expanded ? "收起卸载清单" : "展开卸载清单")
+            .help(row.path)
+            if expanded {
+                uninstallDrawer(row: row, meta: meta, active: active)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(selected ? "取消勾选；不会卸载" : "勾选应用；不会卸载")
-        .help(row.path)
+        .background(DashboardTheme.color(0xc78476).opacity(expanded ? 0.11 : 0.045), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            if expanded {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(DashboardTheme.line.opacity(0.7)).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func uninstallDrawer(row: InstalledApp, meta: AppLocalMetadata, active: Bool) -> some View {
+        let findings = uninstallController.findingsByApp[row.id] ?? []
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("待移除").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                if let last = AppLocalMetadata.relativeLabel(meta.lastUsedAt) {
+                    Text("· \(last)有活动").font(.caption2).foregroundStyle(.secondary)
+                }
+                if active {
+                    Text("· 活跃中").font(.caption2).foregroundStyle(DashboardTheme.mint)
+                }
+                Spacer()
+                if scanningAppID == row.id { ProgressView().controlSize(.small) }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "checkmark.square.fill").font(.system(size: 14)).foregroundStyle(DashboardTheme.amber)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name).font(.caption.weight(.semibold))
+                    Text(row.path).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+                Spacer(minLength: 8)
+                Text(row.size.text ?? "大小未知").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if findings.isEmpty {
+                Text(scanningAppID == row.id ? "正在检查关联数据…"
+                        : (preview ? "预览样例：不读取本机用户目录。" : "未发现可精确匹配的残留数据；仍可卸载应用包。"))
+                    .font(.caption2).foregroundStyle(.secondary).padding(.leading, 22)
+            } else {
+                ForEach(findings) { finding in
+                    let checked = uninstallController.isTargetSelected(finding.path, for: row.id)
+                    Button {
+                        uninstallController.toggleTarget(finding.path, for: row.id)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 14))
+                                .foregroundStyle(checked ? DashboardTheme.amber : .white.opacity(0.5))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(finding.category).font(.caption.weight(.medium))
+                                    if finding.confidence == .nameOnly {
+                                        Text("需确认").font(.caption2).foregroundStyle(.orange)
+                                    }
+                                }
+                                Text("~/" + finding.path)
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(preview || executingUninstall)
+                    .accessibilityIdentifier("apps.leftover.\(finding.id)")
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 11)
+        .padding(.top, 6)
+        .overlay(alignment: .top) {
+            Divider().opacity(0.3).padding(.horizontal, 14)
+        }
+    }
+
+    private func uninstallBar(_ row: InstalledApp) -> some View {
+        let meta = metadata(for: row)
+        return HStack(spacing: 10) {
+            if preview {
+                Image(systemName: "app").foregroundStyle(DashboardTheme.amber)
+            } else {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: row.path)).resizable().scaledToFit().frame(width: 24, height: 24)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text("版本 \(meta.version ?? "未采集") · \(row.size.text ?? "大小未知")")
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Button("取消选择") { cancelSelection() }
+                .buttonStyle(.link).font(.caption).disabled(executingUninstall)
+                .accessibilityIdentifier("apps.uninstall.cancel")
+            Spacer(minLength: 8)
+            Button(executingUninstall ? "正在卸载…" : "卸载 1 项") {
+                confirmingUninstall = true
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(preview || executingUninstall ? Color.secondary : Color.black)
+            .padding(.horizontal, 24)
+            .frame(height: 32)
+            .background(Color.white.opacity(preview || executingUninstall ? 0.35 : 0.94), in: Capsule())
+            .disabled(preview || executingUninstall)
+            .accessibilityIdentifier("apps.uninstall.execute")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(DashboardTheme.surface, in: RoundedRectangle(cornerRadius: 13))
+        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(DashboardTheme.line).allowsHitTesting(false) }
+        .accessibilityIdentifier("apps.uninstallBar")
+    }
+
+    private func toggleSelection(_ row: InstalledApp) {
+        if selectedAppID == row.id {
+            cancelSelection()
+            return
+        }
+        selectedAppID = row.id
+        uninstallNotice = nil
+        for appID in uninstallController.selectedAppIDs where appID != row.id {
+            uninstallController.setSelected(false, for: appID)
+        }
+        uninstallController.setSelected(true, for: row.id)
+        uninstallController.setMode(.removeAppAndSelectedData, for: row.id)
+        uninstallController.setConfirmed(true, for: row.id)
+        if uninstallController.findingsByApp[row.id] == nil {
+            startRemnantScan(row)
+        } else {
+            selectAllFindings(for: row.id)
+        }
+    }
+
+    private func selectAllFindings(for appID: String) {
+        guard let findings = uninstallController.findingsByApp[appID] else { return }
+        for finding in findings where !uninstallController.isTargetSelected(finding.path, for: appID) {
+            uninstallController.toggleTarget(finding.path, for: appID)
+        }
+    }
+
+    private func startRemnantScan(_ row: InstalledApp, force: Bool = true) {
+        guard !preview, force, scanningAppID == nil else { return }
+        scanningAppID = row.id
+        uninstallNotice = nil
+        Task { @MainActor in
+            let report = await uninstallController.scanRemnants(for: row.id)
+            if selectedAppID == row.id, report != nil {
+                // 默认勾选全部候选；名称匹配项仍带“需确认”，用户可逐项取消。
+                selectAllFindings(for: row.id)
+            }
+            if scanningAppID == row.id { scanningAppID = nil }
+        }
+    }
+
+    private func cancelSelection() {
+        if let selectedAppID { uninstallController.setSelected(false, for: selectedAppID) }
+        selectedAppID = nil
+        uninstallNotice = nil
+    }
+
+    private func performUninstall() {
+        guard !preview, let row = selectedApp, !executingUninstall else { return }
+        executingUninstall = true
+        uninstallNotice = nil
+        Task { @MainActor in
+            let results = await uninstallController.executeQueued()
+            executingUninstall = false
+            if let result = results[row.id] {
+                switch result.outcome {
+                case .removedAppAndData:
+                    removedAppIDs.insert(row.id)
+                    selectedAppID = nil
+                    uninstallNotice = "已移到废纸篓：\(row.name)"
+                case .clearedData:
+                    uninstallNotice = "已清理所选数据，应用包保留。"
+                case .blocked(let reason):
+                    uninstallNotice = "已阻止：\(reason)"
+                case .failed(let reason):
+                    uninstallNotice = "失败：\(reason)"
+                }
+            } else {
+                uninstallNotice = uninstallController.lastMessage ?? "未执行卸载：请确认已选择应用与数据目标。"
+            }
+        }
     }
 
     internal enum EmptyKind { case rows, noMatch, genuinelyEmpty, allRowsDropped }

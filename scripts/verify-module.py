@@ -26,6 +26,10 @@ SWIFT = {
     ),
     "optimize-command": ("ResourceCoreTests.appCommandAuditRejectsBrokenHelpersValidAppsAndUnrelatedLinks()",),
     "planet-motion": ("DesktopPresentationTests.planetTexturesRotateContinuouslyAtDisplayRefresh()",),
+    "app-local-metadata": (
+        "ResourceCoreTests.appLocalMetadataReadsVersionAndDatesFromFixtureBundle()",
+        "ResourceCoreTests.appLocalMetadataRelativeAndDateLabels()",
+    ),
     "software-inventory": (
         "DesktopPresentationTests.AppsDashboardPageF184Tests/uninstallStatusRendersMarsOffscreenOnlyWhileWaitingForAList()",
         "DesktopPresentationTests.AppsDashboardPageF184Tests/retainedOldListAfterFailureStaysLoaded()",

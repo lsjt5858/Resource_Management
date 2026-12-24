@@ -313,7 +313,8 @@ enum PreviewSample {
     [
       { "name": "预览样例 · 编辑器", "bundle_id": "dev.example.preview.editor", "source": "应用", "uninstall_name": "", "path": "/Applications/PreviewEditor.app", "size": "812 MB" },
       { "name": "预览样例 · 终端", "bundle_id": "dev.example.preview.terminal", "source": "应用", "uninstall_name": "", "path": "/Applications/PreviewTerminal.app", "size": "96 MB" },
-      { "name": "预览样例 · 笔记", "bundle_id": "dev.example.preview.notes", "source": "应用", "uninstall_name": "", "path": "/Applications/PreviewNotes.app", "size": "320 MB" }
+      { "name": "预览样例 · 笔记", "bundle_id": "dev.example.preview.notes", "source": "应用", "uninstall_name": "", "path": "/Applications/PreviewNotes.app", "size": "320 MB" },
+      { "name": "预览样例 · 设计工具", "bundle_id": "dev.example.preview.design", "source": "应用", "uninstall_name": "", "path": "/Applications/PreviewDesign.app", "size": "2.55 GB" }
     ]
     """
 
