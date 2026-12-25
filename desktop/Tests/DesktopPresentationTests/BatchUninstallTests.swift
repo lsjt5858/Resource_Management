@@ -253,6 +253,104 @@ import Testing
         #expect(trashed().isEmpty)
     }
 
+    @Test func batchUninstallDirectTrashFallbackHandlesRootOwnedAppAndTccContainer() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let userTrash = fixture.home.appendingPathComponent(".Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: userTrash, withIntermediateDirectories: true)
+        let app = try makeApp(in: fixture, name: "Protected", bundleID: "com.example.protected")
+        let container = fixture.home.appendingPathComponent("Library/Containers/com.example.protected", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        let report = makeReport(findings: [
+            AppRemnantAudit.Finding(
+                id: "Library/Containers/com.example.protected",
+                category: "容器", path: "Library/Containers/com.example.protected",
+                confidence: .bundleIDExact, isDirectory: true
+            )
+        ])
+        var trashed: [String] = []
+        let backend = ProcessBatchUninstallBackend(
+            home: fixture.home,
+            allowedAppRoots: [fixture.appsRoot],
+            isRunning: { _ in false },
+            trashItem: { url in
+                if url.path.contains("/Library/Containers/") {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                let destination = fixture.trash.appendingPathComponent("\(trashed.count)-\(url.lastPathComponent)")
+                try FileManager.default.moveItem(at: url, to: destination)
+                trashed.append(url.lastPathComponent)
+            },
+            finderTrash: { _ in "finder should not be needed" }
+        )
+        let controller = BatchUninstallController(
+            apps: [app], backend: backend, scanner: { _, _ in report }
+        )
+        controller.setSelected(true, for: app.id)
+        controller.setMode(.removeAppAndSelectedData, for: app.id)
+        controller.loadCandidates(report, for: app.id)
+        controller.toggleTarget("Library/Containers/com.example.protected", for: app.id)
+        controller.setConfirmed(true, for: app.id)
+
+        let result = controller.execute()
+        #expect(result[app.id]?.outcome == .removedAppAndData)
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect(FileManager.default.fileExists(atPath: userTrash.appendingPathComponent("com.example.protected").path))
+        #expect(trashed.contains("Protected.app"))
+    }
+
+    @Test func batchUninstallFinderFallbackAndFailureReason() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let outsideTrash = fixture.root.appendingPathComponent("outside-trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideTrash, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: fixture.home.appendingPathComponent(".Trash", isDirectory: true),
+            withDestinationURL: outsideTrash
+        )
+        let app = try makeApp(in: fixture, name: "FinderFallback", bundleID: "com.example.finder")
+        let report = makeReport(findings: [])
+        let backend = ProcessBatchUninstallBackend(
+            home: fixture.home,
+            allowedAppRoots: [fixture.appsRoot],
+            isRunning: { _ in false },
+            trashItem: { _ in throw CocoaError(.fileWriteNoPermission) },
+            finderTrash: { url in
+                try? FileManager.default.moveItem(at: url, to: fixture.trash.appendingPathComponent(url.lastPathComponent))
+                return nil
+            }
+        )
+        let controller = BatchUninstallController(
+            apps: [app], backend: backend, scanner: { _, _ in report }
+        )
+        controller.setSelected(true, for: app.id)
+        controller.setConfirmed(true, for: app.id)
+        let result = controller.execute()
+        #expect(result[app.id]?.outcome == .removedAppAndData)
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect(FileManager.default.fileExists(atPath: fixture.trash.appendingPathComponent("FinderFallback.app").path))
+
+        let second = try makeApp(in: fixture, name: "FinderBlocked", bundleID: "com.example.blocked")
+        let blockedBackend = ProcessBatchUninstallBackend(
+            home: fixture.home,
+            allowedAppRoots: [fixture.appsRoot],
+            isRunning: { _ in false },
+            trashItem: { _ in throw CocoaError(.fileWriteNoPermission) },
+            finderTrash: { _ in "macOS 阻止了自动化控制 Finder；请允许控制 Finder。" }
+        )
+        let emptyReport = makeReport(findings: [])
+        let blocked = BatchUninstallController(
+            apps: [second], backend: blockedBackend, scanner: { _, _ in emptyReport }
+        )
+        blocked.setSelected(true, for: second.id)
+        blocked.setConfirmed(true, for: second.id)
+        let blockedResult = blocked.execute()
+        #expect(blockedResult[second.id]?.outcome.title.contains("未能移到废纸篓") == true)
+        #expect(blockedResult[second.id]?.detail?.contains("Finder 回退失败") == true)
+        #expect(blockedResult[second.id]?.detail?.contains("Finder") == true)
+        #expect(FileManager.default.fileExists(atPath: second.path))
+    }
+
     @Test func batchUninstallPreviewRendersOffscreenWithoutScanningOrTrashing() async throws {
         let app = NSApplication.shared
         if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }

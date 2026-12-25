@@ -787,7 +787,8 @@ struct AppsDashboardPage: View {
                 case .blocked(let reason):
                     uninstallNotice = "已阻止：\(reason)"
                 case .failed(let reason):
-                    uninstallNotice = "失败：\(reason)"
+                    let detail = result.detail.map { "（\($0)）" } ?? ""
+                    uninstallNotice = "失败：\(reason)\(detail)"
                 }
             } else {
                 uninstallNotice = uninstallController.lastMessage ?? "未执行卸载：请确认已选择应用与数据目标。"

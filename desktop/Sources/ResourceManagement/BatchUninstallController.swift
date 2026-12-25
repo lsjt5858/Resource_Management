@@ -38,14 +38,23 @@ protocol BatchUninstallBackend: AnyObject {
     func trashItem(at url: URL) throws
 }
 
+/// 移入废纸篓失败时给用户看的具体原因；由控制器放进结果的 detail 显示。
+struct BatchUninstallTrashError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 @MainActor
 final class ProcessBatchUninstallBackend: BatchUninstallBackend {
     typealias TrashHandler = (URL) throws -> Void
+    /// nil 表示 Finder 已移走目标；非 nil 是失败原因说明。
+    typealias FinderTrashHandler = (URL) -> String?
 
     let homeDirectory: URL
     let allowedAppRoots: [URL]
     private let runningCheck: (String?) -> Bool
     private let trashHandler: TrashHandler
+    private let finderTrash: FinderTrashHandler
 
     init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -54,7 +63,8 @@ final class ProcessBatchUninstallBackend: BatchUninstallBackend {
             guard let bundleID, !bundleID.isEmpty else { return false }
             return !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
         },
-        trashItem: @escaping TrashHandler = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+        trashItem: @escaping TrashHandler = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+        finderTrash: @escaping FinderTrashHandler = ProcessBatchUninstallBackend.defaultFinderTrash
     ) {
         let standardizedHome = home.standardizedFileURL
         self.homeDirectory = standardizedHome
@@ -64,6 +74,7 @@ final class ProcessBatchUninstallBackend: BatchUninstallBackend {
         ]).map { $0.standardizedFileURL }
         self.runningCheck = isRunning
         self.trashHandler = trashItem
+        self.finderTrash = finderTrash
     }
 
     func isAppRunning(bundleID: String?) -> Bool {
@@ -71,7 +82,162 @@ final class ProcessBatchUninstallBackend: BatchUninstallBackend {
     }
 
     func trashItem(at url: URL) throws {
-        try trashHandler(url)
+        do {
+            try trashHandler(url)
+            return
+        } catch {
+            // 普通 FileManager/NSWorkspace 路径对 root 所有的 pkg 应用和 TCC
+            // 容器可能因 App Management 拒绝；按 CLI 的安全顺序回退。
+            if tryDirectTrashMove(url) { return }
+            guard isFinderFallbackEligible(url) else {
+                throw BatchUninstallTrashError(
+                    message: error.localizedDescription.isEmpty ? "无法移到废纸篓。" : error.localizedDescription
+                )
+            }
+            if let finderProblem = finderTrash(url) {
+                throw BatchUninstallTrashError(
+                    message: "普通删除失败（\(error.localizedDescription)）；Finder 回退失败：\(finderProblem)"
+                )
+            }
+            guard !FileManager.default.fileExists(atPath: url.path) else {
+                throw BatchUninstallTrashError(message: "Finder 返回成功但目标仍在原位置。")
+            }
+        }
+    }
+
+    private func isFinderFallbackEligible(_ url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        guard standardized.path.hasPrefix("/"),
+              let values = try? standardized.resourceValues(forKeys: [.isSymbolicLinkKey]),
+              values.isSymbolicLink != true else { return false }
+        let parent = standardized.deletingLastPathComponent()
+            .resolvingSymlinksInPath().standardizedFileURL
+        if standardized.path.lowercased().hasSuffix(".app") {
+            for root in allowedAppRoots {
+                let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+                if parent.path == resolvedRoot.path {
+                    return FileManager.default.fileExists(atPath: standardized.path)
+                }
+            }
+        }
+        // Finder 也无法读取受 TCC 保护的容器内容；只在精确的一级容器目录
+        // 路径上回退，与 CLI 的容器 Trash 边界一致。
+        let protectedRoots = [
+            "Library/Containers",
+            "Library/Group Containers",
+            "Library/Application Scripts"
+        ]
+        for relative in protectedRoots {
+            let root = homeDirectory.appendingPathComponent(relative, isDirectory: true)
+                .resolvingSymlinksInPath().standardizedFileURL
+            if parent.path == root.path {
+                return FileManager.default.fileExists(atPath: standardized.path)
+            }
+        }
+        return false
+    }
+
+    /// 优先尝试同卷直接移入用户废纸篓：root 所有的应用包只需要父目录写权限，
+    /// 容器目录也无需经过 NSWorkspace/TCC 包装。跨卷、符号链接或目标目录不安全
+    /// 时返回 false，交给 Finder 回退处理。
+    private func tryDirectTrashMove(_ url: URL) -> Bool {
+        let source = url.standardizedFileURL
+        guard source.path.hasPrefix("/"),
+              let sourceValues = try? source.resourceValues(forKeys: [.isSymbolicLinkKey]),
+              sourceValues.isSymbolicLink != true else { return false }
+        let sourceParent = source.deletingLastPathComponent()
+            .resolvingSymlinksInPath().standardizedFileURL
+        let underHome = sourceParent.path == homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+            || sourceParent.path.hasPrefix(homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path + "/")
+        let underAllowedAppRoot = source.path.lowercased().hasSuffix(".app") && allowedAppRoots.contains {
+            let root = $0.resolvingSymlinksInPath().standardizedFileURL
+            return sourceParent.path == root.path
+        }
+        guard underHome || underAllowedAppRoot,
+              FileManager.default.fileExists(atPath: source.path) else { return false }
+
+        let trashDirectory = homeDirectory.appendingPathComponent(".Trash", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: trashDirectory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              let trashValues = try? trashDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]),
+              trashValues.isSymbolicLink != true else { return false }
+        let resolvedTrash = trashDirectory.resolvingSymlinksInPath().standardizedFileURL
+
+        var sourceStat = stat()
+        var trashStat = stat()
+        guard lstat(source.path, &sourceStat) == 0, stat(resolvedTrash.path, &trashStat) == 0,
+              sourceStat.st_dev == trashStat.st_dev else { return false }
+
+        let baseName = source.lastPathComponent
+        guard !baseName.isEmpty, baseName != ".", baseName != ".." else { return false }
+        var destination = trashDirectory.appendingPathComponent(baseName)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let suffix = getpid()
+            var attempt = 0
+            repeat {
+                attempt += 1
+                let name = attempt == 1
+                    ? "\(baseName).\(stamp).\(suffix)"
+                    : "\(baseName).\(stamp).\(suffix).\(attempt)"
+                destination = trashDirectory.appendingPathComponent(name)
+            } while FileManager.default.fileExists(atPath: destination.path) && attempt < 100
+            guard !FileManager.default.fileExists(atPath: destination.path) else { return false }
+        }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+            return !FileManager.default.fileExists(atPath: source.path)
+                && FileManager.default.fileExists(atPath: destination.path)
+        } catch {
+            return false
+        }
+    }
+
+    /// Finder 删除应用包：作为用户权限运行，通过 argv 传路径，不拼接 shell。
+    nonisolated static func defaultFinderTrash(_ url: URL) -> String? {
+        let environment = ProcessInfo.processInfo.environment
+        if environment["MOLE_TEST_NO_AUTH"] == "1" || environment["MOLE_TEST_MODE"] == "1" {
+            return "测试模式禁止调用 Finder 删除。"
+        }
+        let script = """
+        with timeout of 120 seconds
+            tell application "Finder"
+                delete (POSIX file (item 1 of argv) as alias)
+            end tell
+        end timeout
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-", url.path]
+        let inputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardInput = inputPipe
+        process.standardOutput = Pipe()
+        process.standardError = errorPipe
+        do {
+            try process.run()
+        } catch {
+            return "无法启动 Finder 自动化：\(error.localizedDescription)"
+        }
+        inputPipe.fileHandleForWriting.write(Data(script.utf8))
+        try? inputPipe.fileHandleForWriting.close()
+        process.waitUntilExit()
+        let stderr = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0 else {
+            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.contains("-1743") || detail.localizedCaseInsensitiveContains("not authorized") {
+                return "macOS 阻止了自动化控制 Finder；请在 系统设置 > 隐私与安全性 > 自动化 中允许本应用控制 Finder 后重试。"
+            }
+            if detail.contains("-128") || detail.localizedCaseInsensitiveContains("User canceled") {
+                return "已取消 Finder 删除（管理员授权被取消或超时）。"
+            }
+            return detail.isEmpty ? "Finder 删除失败（退出码 \(process.terminationStatus)）。" : detail
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            return "Finder 返回成功但应用包仍在原位置。"
+        }
+        return nil
     }
 }
 
@@ -335,11 +501,13 @@ final class BatchUninstallController: ObservableObject {
             try backend.trashItem(at: appURL)
             return BatchUninstallItemResult(id: app.id, name: app.name, outcome: .removedAppAndData, detail: nil)
         } catch {
+            let message = dataURLs.isEmpty ? "应用包未能移到废纸篓。" : "应用包未能移到废纸篓，所选数据已清理。"
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             return BatchUninstallItemResult(
                 id: app.id,
                 name: app.name,
-                outcome: .failed(dataURLs.isEmpty ? "应用包未能移到废纸篓，请检查权限。" : "应用包未能移到废纸篓，所选数据已清理。"),
-                detail: nil
+                outcome: .failed(message),
+                detail: detail.isEmpty ? nil : detail
             )
         }
     }

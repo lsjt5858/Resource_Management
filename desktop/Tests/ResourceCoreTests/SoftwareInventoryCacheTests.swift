@@ -16,9 +16,18 @@ import Testing
     let metadata = [
         "/Applications/Alpha.app": AppLocalMetadata(version: "2.1", installedAt: installed, lastUsedAt: lastUsed)
     ]
-    #expect(SoftwareInventoryCache.save(apps: apps, metadata: metadata, droppedRows: 1, partialRows: 2, to: url))
+    let evidence = CachedSoftwareInventory.Evidence(
+        searchPathMtimes: ["/Applications": 1_700_000_000],
+        appFingerprints: ["/Applications/Alpha.app": .init(bundleMtime: 1_700_000_001,
+                                                           metadataMtime: 1_700_000_002, version: "2.1")],
+        sourceVersion: NativeAppInventory.sourceVersion,
+        preferredLanguages: ["zh-Hans-CN"]
+    )
+    #expect(SoftwareInventoryCache.save(apps: apps, metadata: metadata, droppedRows: 1, partialRows: 2,
+                                        evidence: evidence, to: url))
     let loaded = try #require(SoftwareInventoryCache.load(from: url))
     #expect(loaded.droppedRows == 1 && loaded.partialRows == 2)
+    #expect(loaded.evidence == evidence)
     #expect(loaded.apps().map(\.name) == ["Alpha", "Beta"])
     #expect(loaded.apps()[0].bundle_id == .value("example.alpha"))
     #expect(loaded.apps()[1].bundle_id == .unknown)

@@ -29,16 +29,49 @@ public struct CachedSoftwareInventory: Codable, Sendable, Equatable {
         }
     }
 
+    public struct AppFingerprint: Codable, Sendable, Equatable {
+        public let bundleMtime: Double?
+        public let metadataMtime: Double?
+        public let version: String?
+
+        public init(bundleMtime: Double?, metadataMtime: Double?, version: String?) {
+            self.bundleMtime = bundleMtime
+            self.metadataMtime = metadataMtime
+            self.version = version
+        }
+    }
+
+    /// 官方 Mole 风格的缓存有效性证据：搜索目录 mtime 与每个 App 包的
+    /// bundle / Info.plist mtime 和版本指纹。启动时只做轻量 stat 校验，
+    /// 未变化直接复用完整清单，不触发全量扫描。
+    public struct Evidence: Codable, Sendable, Equatable {
+        public let searchPathMtimes: [String: Double]
+        public let appFingerprints: [String: AppFingerprint]
+        public let sourceVersion: Int
+        public let preferredLanguages: [String]
+
+        public init(searchPathMtimes: [String: Double], appFingerprints: [String: AppFingerprint],
+                    sourceVersion: Int, preferredLanguages: [String]) {
+            self.searchPathMtimes = searchPathMtimes
+            self.appFingerprints = appFingerprints
+            self.sourceVersion = sourceVersion
+            self.preferredLanguages = preferredLanguages
+        }
+    }
+
     public let savedAt: Date
     public let rows: [Row]
     public let droppedRows: Int
     public let partialRows: Int
+    public let evidence: Evidence?
 
-    public init(savedAt: Date, rows: [Row], droppedRows: Int, partialRows: Int) {
+    public init(savedAt: Date, rows: [Row], droppedRows: Int, partialRows: Int,
+                evidence: Evidence? = nil) {
         self.savedAt = savedAt
         self.rows = rows
         self.droppedRows = droppedRows
         self.partialRows = partialRows
+        self.evidence = evidence
     }
 
     public func apps() -> [InstalledApp] {
@@ -84,6 +117,7 @@ public enum SoftwareInventoryCache {
     @discardableResult
     public static func save(apps: [InstalledApp], metadata: [String: AppLocalMetadata],
                             droppedRows: Int, partialRows: Int,
+                            evidence: CachedSoftwareInventory.Evidence? = nil,
                             to url: URL? = defaultURL()) -> Bool {
         guard let url, !apps.isEmpty else { return false }
         let rows = apps.map { app -> CachedSoftwareInventory.Row in
@@ -101,7 +135,8 @@ public enum SoftwareInventoryCache {
             )
         }
         let cached = CachedSoftwareInventory(savedAt: Date(), rows: rows,
-                                             droppedRows: droppedRows, partialRows: partialRows)
+                                             droppedRows: droppedRows, partialRows: partialRows,
+                                             evidence: evidence)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(cached) else { return false }

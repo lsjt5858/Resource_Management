@@ -141,7 +141,7 @@ struct Dashboard: View {
     @State private var appsPartialRows: Int = 0
     @State private var appsFailed: Bool = false
     @State private var appMetadata: [String: AppLocalMetadata] = [:]
-    @State private var softwareCacheSavedAt: Date?
+    @State private var softwareCacheEvidence: CachedSoftwareInventory.Evidence?
     @State private var softwareRefreshing = false
     @State private var softwarePreloadTask: Task<Void, Never>?
     @State private var softwareEnrichmentTask: Task<Void, Never>?
@@ -228,7 +228,7 @@ struct Dashboard: View {
             _appsDroppedRows = State(initialValue: usable ? cached.droppedRows : 0)
             _appsPartialRows = State(initialValue: usable ? cached.partialRows : 0)
             _appMetadata = State(initialValue: visible.isEmpty ? [:] : cached.metadata().filter { allowed.contains($0.key) })
-            _softwareCacheSavedAt = State(initialValue: usable ? cached.savedAt : nil)
+            _softwareCacheEvidence = State(initialValue: cached.evidence)
         }
     }
 
@@ -893,20 +893,16 @@ struct Dashboard: View {
                     guard generation == ticket else { return }
                     diskSystemUsed = systemUsed
                 }
-#if DEBUG
-                let cli = try readOnlyCLIOverride ?? ReadOnlyCLI.locate()
-#else
-                let cli = try ReadOnlyCLI.locate()
-#endif
                 switch page {
                 case .status:
-                    let result = try await cli.status()
+                    let result = try await locateReadOnlyCLI().status()
                     guard generation == ticket else { return }
                     snapshot = result
                     networkSamples.append(.from(result.networkDetail))
                     if networkSamples.count > NetworkTrendSeries.limit { networkSamples.removeFirst() }
                     await statusNotifications?.consume(result)
                 case .disk:
+                    let cli = try locateReadOnlyCLI()
                     if let url {
                         let selectedPath = try ReadOnlyCLI.selectedDirectoryPath(url)
                         let result = try await cli.analyze(url)
@@ -922,10 +918,11 @@ struct Dashboard: View {
                         }
                     }
                 case .apps:
-                    let result = try await cli.applications()
-                    if generation == ticket {
-                        applySoftwareInventory(result)
-                    }
+                    let scan = await Task.detached(priority: .utility) {
+                        NativeAppInventory.scan(previous: SoftwareInventoryCache.load())
+                    }.value
+                    try Task.checkCancellation()
+                    if generation == ticket { applyNativeSoftwareScan(scan) }
                 default: break
                 }
             } catch is CancellationError {}
@@ -946,55 +943,55 @@ struct Dashboard: View {
         }
     }
 
-    private func applySoftwareInventory(_ result: AppInventory) {
-        let directories = AppInventoryVisibility.filterOnDisk(result.apps)
-        // Keep the old missing-path fallback, but never re-admit alias files or
-        // nested helpers that exist yet are not installable main app bundles.
-        let allMissing = !result.apps.isEmpty && result.apps.allSatisfy {
-            !FileManager.default.fileExists(atPath: $0.path)
-        }
-        let effective = directories.isEmpty && allMissing ? result.apps : directories
-        apps = effective
-        appsDroppedRows = result.droppedRows
-        appsPartialRows = result.partialRows
+    private func locateReadOnlyCLI() throws -> ReadOnlyCLI {
+#if DEBUG
+        try readOnlyCLIOverride ?? ReadOnlyCLI.locate()
+#else
+        try ReadOnlyCLI.locate()
+#endif
+    }
+
+    private func applyNativeSoftwareScan(_ scan: NativeAppInventory.ScanResult) {
+        let filtered = AppInventoryVisibility.filterOnDisk(scan.apps)
+        let allowed = Set(filtered.map(\.path))
+        apps = filtered
+        appsDroppedRows = 0
+        appsPartialRows = 0
         appsFailed = false
+        appMetadata = scan.metadata.filter { allowed.contains($0.key) }
+        softwareCacheEvidence = scan.evidence
         if !appSources.contains(source) { source = "全部来源" }
-        persistSoftwareCache(apps: effective, metadata: appMetadata,
-                              droppedRows: result.droppedRows, partialRows: result.partialRows)
-        startSoftwareEnrichment(effective, droppedRows: result.droppedRows,
-                                partialRows: result.partialRows, reloadMetadata: true)
+        persistSoftwareCache(apps: filtered, metadata: appMetadata,
+                             droppedRows: 0, partialRows: 0, evidence: scan.evidence)
+        startSoftwareEnrichment(filtered, droppedRows: 0, partialRows: 0)
     }
 
     private func startCachedSoftwareEnrichmentIfNeeded() {
         guard softwareEnrichmentTask == nil, softwareSizeTask == nil,
               let current = apps, !current.isEmpty else { return }
-        startSoftwareEnrichment(current, droppedRows: appsDroppedRows,
-                                partialRows: appsPartialRows, reloadMetadata: false)
+        startSoftwareEnrichment(current, droppedRows: appsDroppedRows, partialRows: appsPartialRows)
     }
 
-    /// 后台完成精确 helper 过滤与本地元数据读取；不阻塞旧清单首屏。
-    private func startSoftwareEnrichment(_ list: [InstalledApp], droppedRows: Int, partialRows: Int,
-                                         reloadMetadata: Bool) {
+    /// 后台完成精确 helper 过滤，随后补齐未知容量；不阻塞旧清单首屏。
+    private func startSoftwareEnrichment(_ list: [InstalledApp], droppedRows: Int, partialRows: Int) {
         softwareEnrichmentTask?.cancel()
         softwareSizeTask?.cancel()
         softwareSizeTask = nil
         let expectedIDs = list.map(\.id)
         softwareEnrichmentTask = Task { @MainActor in
             defer { if !Task.isCancelled { softwareEnrichmentTask = nil } }
-            let enriched = await Task.detached(priority: .utility) {
-                let filtered = AppInventoryVisibility.filterExactHelpers(list)
-                let metadata: [String: AppLocalMetadata]? = reloadMetadata ? AppLocalMetadata.loadAll(filtered) : nil
-                return (filtered, metadata)
+            let filtered = await Task.detached(priority: .utility) {
+                AppInventoryVisibility.filterExactHelpers(list)
             }.value
             guard !Task.isCancelled, apps?.map(\.id) == expectedIDs else { return }
-            let filtered = enriched.0
             let allowed = Set(filtered.map(\.path))
-            let metadata = enriched.1 ?? appMetadata.filter { allowed.contains($0.key) }
+            let metadata = appMetadata.filter { allowed.contains($0.key) }
             apps = filtered
             appMetadata = metadata
             if !appSources.contains(source) { source = "全部来源" }
             persistSoftwareCache(apps: filtered, metadata: metadata,
-                                 droppedRows: droppedRows, partialRows: partialRows)
+                                 droppedRows: droppedRows, partialRows: partialRows,
+                                 evidence: softwareCacheEvidence)
             startSoftwareSizeBackfill(for: filtered, droppedRows: droppedRows, partialRows: partialRows)
         }
     }
@@ -1017,42 +1014,44 @@ struct Dashboard: View {
             guard updated != current else { return }
             apps = updated
             persistSoftwareCache(apps: updated, metadata: appMetadata,
-                                 droppedRows: droppedRows, partialRows: partialRows)
+                                 droppedRows: droppedRows, partialRows: partialRows,
+                                 evidence: softwareCacheEvidence)
         }
     }
 
     private func persistSoftwareCache(apps: [InstalledApp], metadata: [String: AppLocalMetadata],
-                                      droppedRows: Int, partialRows: Int) {
+                                      droppedRows: Int, partialRows: Int,
+                                      evidence: CachedSoftwareInventory.Evidence? = nil) {
         guard !preview else { return }
         _ = SoftwareInventoryCache.save(apps: apps, metadata: metadata,
-                                        droppedRows: droppedRows, partialRows: partialRows)
+                                        droppedRows: droppedRows, partialRows: partialRows,
+                                        evidence: evidence ?? softwareCacheEvidence)
     }
 
     private func startSoftwarePreloadIfNeeded() {
         guard !preview, softwarePreloadTask == nil, !softwareRefreshing else { return }
-        // 近期成功缓存已足够秒开，避免每次启动都触发一轮完整 CLI 扫描。
-        if apps != nil, let savedAt = softwareCacheSavedAt,
-           Date().timeIntervalSince(savedAt) < 300 { return }
+        let cachedApps = apps
+        let cachedMetadata = appMetadata
+        let cachedEvidence = softwareCacheEvidence
         softwarePreloadTask = Task { @MainActor in
-            defer { softwarePreloadTask = nil }
-            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            defer { if !Task.isCancelled { softwarePreloadTask = nil } }
+            if let cachedApps, !cachedApps.isEmpty {
+                let valid = await Task.detached(priority: .utility) {
+                    NativeAppInventory.isCacheValid(evidence: cachedEvidence, apps: cachedApps)
+                }.value
+                if valid || Task.isCancelled { return }
+                // 缓存过期时先让旧清单完成首帧渲染，再在后台原地更新。
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
             guard !Task.isCancelled else { return }
             if visible == .apps, apps == nil, (busy || readingPage != nil) { return }
             softwareRefreshing = true
             defer { softwareRefreshing = false }
-            do {
-#if DEBUG
-                let cli = try readOnlyCLIOverride ?? ReadOnlyCLI.locate()
-#else
-                let cli = try ReadOnlyCLI.locate()
-#endif
-                let result = try await cli.applications()
-                guard !Task.isCancelled else { return }
-                applySoftwareInventory(result)
-            } catch is CancellationError {
-            } catch {
-                if apps == nil { appsFailed = true }
-            }
+            let scan = await Task.detached(priority: .utility) {
+                NativeAppInventory.scan(previous: SoftwareInventoryCache.load())
+            }.value
+            guard !Task.isCancelled else { return }
+            applyNativeSoftwareScan(scan)
         }
     }
 

@@ -47,6 +47,9 @@ SWIFT = {
         "ResourceCoreTests.AppSizeBackfillTests/formattedSizeMatchesCLIUnits()",
         "ResourceCoreTests.AppSizeBackfillTests/unknownSizeDetectionKeepsKnownAndSteamManagedRows()",
         "ResourceCoreTests.AppSizeBackfillTests/measuresOnlyUnknownMainBundlesAndSkipsLinksAndContainers()",
+        "ResourceCoreTests.NativeAppInventoryTests/scanDiscoversMainAppsAndLocalizedNamesWithoutNestedOrAliasEntries()",
+        "ResourceCoreTests.NativeAppInventoryTests/cacheValidationDetectsLanguageMetadataVersionAndRootChanges()",
+        "ResourceCoreTests.NativeAppInventoryTests/lprojCandidatesFollowLocaleSpellingOrder()",
     ),
     "disk-presentation": (
         "DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",
@@ -378,6 +381,8 @@ SWIFT = {
         "batchUninstallClearDataOnlyKeepsAppAndTrashesSelectedTargets",
         "batchUninstallRemovesAppAndDataAndBlocksRunningOrUnconfirmed",
         "batchUninstallBlocksSystemPathsSharedTargetsAndUnsafeTargets",
+        "batchUninstallDirectTrashFallbackHandlesRootOwnedAppAndTccContainer",
+        "batchUninstallFinderFallbackAndFailureReason",
         "batchUninstallPreviewRendersOffscreenWithoutScanningOrTrashing",
     ]),
     "optimize-audit": tuple("ResourceCoreTests." + name + "()" for name in [
