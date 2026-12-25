@@ -4,11 +4,16 @@ import Foundation
 /// 扩展到应用自己声明的精确 Bundle ID、CFBundleName、可执行文件名与 helper 名称。
 public struct AppBundleIdentity: Equatable, Sendable {
     public let bundleIDs: [String]
+    /// 仅从应用包内嵌的 helper `.app` 读取到的精确 Bundle ID；用于区分
+    /// 主应用与伴随/辅助条目，不按厂商前缀猜测。
+    public let helperBundleIDs: [String]
     public let names: [String]
     public let diagnosticNames: [String]
 
-    public init(bundleIDs: [String], names: [String], diagnosticNames: [String]) {
+    public init(bundleIDs: [String], names: [String], diagnosticNames: [String],
+                helperBundleIDs: [String] = []) {
         self.bundleIDs = bundleIDs
+        self.helperBundleIDs = helperBundleIDs
         self.names = names
         self.diagnosticNames = diagnosticNames
     }
@@ -16,9 +21,11 @@ public struct AppBundleIdentity: Equatable, Sendable {
     public static func read(appPath: String, fallbackName: String, fallbackBundleID: String?) -> AppBundleIdentity {
         let appURL = URL(fileURLWithPath: appPath)
         var bundleIDs: [String] = []
+        var helperBundleIDs: [String] = []
         var names: [String] = []
         var diagnosticNames: [String] = []
         var seenIDs: Set<String> = []
+        var seenHelperIDs: Set<String> = []
         var seenNames: Set<String> = []
         var seenDiagnostics: Set<String> = []
 
@@ -26,6 +33,12 @@ public struct AppBundleIdentity: Equatable, Sendable {
             guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                   UninstallAuditSubject.validIdentifier(id) != nil, seenIDs.insert(id).inserted else { return }
             bundleIDs.append(id)
+        }
+        func addHelperID(_ raw: String?) {
+            guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  UninstallAuditSubject.validIdentifier(id) != nil,
+                  seenHelperIDs.insert(id).inserted else { return }
+            helperBundleIDs.append(id)
         }
         func addName(_ raw: String?) {
             guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -69,6 +82,7 @@ public struct AppBundleIdentity: Equatable, Sendable {
                     inspectedBundles += 1
                     readInfo(child.appendingPathComponent("Contents/Info.plist")) { info in
                         addID(info["CFBundleIdentifier"] as? String)
+                        addHelperID(info["CFBundleIdentifier"] as? String)
                         for key in ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"] {
                             addName(info[key] as? String)
                             addDiagnosticPrefix(info[key] as? String)
@@ -94,7 +108,8 @@ public struct AppBundleIdentity: Equatable, Sendable {
                 addDiagnosticPrefix(info[key] as? String)
             }
         }
-        return AppBundleIdentity(bundleIDs: bundleIDs, names: names, diagnosticNames: diagnosticNames)
+        return AppBundleIdentity(bundleIDs: bundleIDs, names: names, diagnosticNames: diagnosticNames,
+                                 helperBundleIDs: helperBundleIDs)
     }
 
     private static func readInfo(_ url: URL, _ consume: ([String: Any]) -> Void) {

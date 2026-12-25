@@ -21,6 +21,7 @@ import Testing
         let identity = AppBundleIdentity.read(appPath: app.path, fallbackName: "豆包工作", fallbackBundleID: "com.work.pc.doubao")
         #expect(identity.bundleIDs.contains("com.work.pc.doubao"))
         #expect(identity.bundleIDs.contains("com.work.pc.doubao.browser"))
+        #expect(identity.helperBundleIDs == ["com.work.pc.doubao.browser"])
         #expect(identity.names.contains("DoubaoWork"))
         #expect(identity.names.contains("豆包工作"))
         #expect(identity.names.contains("DoubaoWork Browser"))

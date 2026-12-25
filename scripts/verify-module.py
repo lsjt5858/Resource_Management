@@ -41,6 +41,12 @@ SWIFT = {
         "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/missingRootsAreNotInjected()",
         "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/onlyApplicationsRequestCarriesDiscoveryRoots()",
         "ResourceCoreTests.UninstallDiscoveryRootsF183Tests/applicationListCachePersistsWhileWorkerHomesStayPrivate()",
+        "ResourceCoreTests.AppInventoryVisibilityTests/aliasesAndNestedHelpersAreExcludedFromTrustedApps()",
+        "ResourceCoreTests.AppInventoryVisibilityTests/exactHelperBundleIDIsExcludedWithoutPrefixWildcard()",
+        "ResourceCoreTests.AppInventoryVisibilityTests/liveInventoryVisibilityKeepsOnlyDirectoriesWhenRequested()",
+        "ResourceCoreTests.AppSizeBackfillTests/formattedSizeMatchesCLIUnits()",
+        "ResourceCoreTests.AppSizeBackfillTests/unknownSizeDetectionKeepsKnownAndSteamManagedRows()",
+        "ResourceCoreTests.AppSizeBackfillTests/measuresOnlyUnknownMainBundlesAndSkipsLinksAndContainers()",
     ),
     "disk-presentation": (
         "DesktopPresentationTests.DiskDistributionPageTests/pageRendersOffscreenWithoutActivatingOrHostRead()",

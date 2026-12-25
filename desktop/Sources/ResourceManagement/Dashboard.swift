@@ -144,6 +144,8 @@ struct Dashboard: View {
     @State private var softwareCacheSavedAt: Date?
     @State private var softwareRefreshing = false
     @State private var softwarePreloadTask: Task<Void, Never>?
+    @State private var softwareEnrichmentTask: Task<Void, Never>?
+    @State private var softwareSizeTask: Task<Void, Never>?
     @State private var directory: URL?
     @State private var diskRoot: URL?
     /// 显式点按后的机器概览口径；无 picked 目录，不复用目录容量与增长对比。
@@ -219,11 +221,14 @@ struct Dashboard: View {
             _appsFailed = State(initialValue: softwareScenario == .failure)
             _diskPresentation = State(initialValue: DiskReportPresentation(report: previewDisk))
         } else if let cached = SoftwareInventoryCache.load() {
-            _apps = State(initialValue: cached.apps())
-            _appsDroppedRows = State(initialValue: cached.droppedRows)
-            _appsPartialRows = State(initialValue: cached.partialRows)
-            _appMetadata = State(initialValue: cached.metadata())
-            _softwareCacheSavedAt = State(initialValue: cached.savedAt)
+            let visible = AppInventoryVisibility.filterOnDisk(cached.apps())
+            let allowed = Set(visible.map(\.path))
+            let usable = !visible.isEmpty || cached.rows.isEmpty
+            _apps = State(initialValue: usable ? visible : nil)
+            _appsDroppedRows = State(initialValue: usable ? cached.droppedRows : 0)
+            _appsPartialRows = State(initialValue: usable ? cached.partialRows : 0)
+            _appMetadata = State(initialValue: visible.isEmpty ? [:] : cached.metadata().filter { allowed.contains($0.key) })
+            _softwareCacheSavedAt = State(initialValue: usable ? cached.savedAt : nil)
         }
     }
 
@@ -288,6 +293,7 @@ struct Dashboard: View {
         }
         .task {
             guard !preview, navigation.panel == nil else { return }
+            startCachedSoftwareEnrichmentIfNeeded()
             startSoftwarePreloadIfNeeded()
             if visible == .apps, apps == nil, !busy, !appsFailed, !appsCancelled { refresh() }
             if snapshot == nil, visible == .status { refresh() }
@@ -804,6 +810,10 @@ struct Dashboard: View {
             softwarePreloadTask?.cancel()
             softwarePreloadTask = nil
             softwareRefreshing = false
+            softwareEnrichmentTask?.cancel()
+            softwareEnrichmentTask = nil
+            softwareSizeTask?.cancel()
+            softwareSizeTask = nil
         }
         readingPage = nil
         if diskReadInProgress {
@@ -937,11 +947,13 @@ struct Dashboard: View {
     }
 
     private func applySoftwareInventory(_ result: AppInventory) {
-        let realApps = result.apps.filter { app in
-            var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: app.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        let directories = AppInventoryVisibility.filterOnDisk(result.apps)
+        // Keep the old missing-path fallback, but never re-admit alias files or
+        // nested helpers that exist yet are not installable main app bundles.
+        let allMissing = !result.apps.isEmpty && result.apps.allSatisfy {
+            !FileManager.default.fileExists(atPath: $0.path)
         }
-        let effective = realApps.isEmpty && !result.apps.isEmpty ? result.apps : realApps
+        let effective = directories.isEmpty && allMissing ? result.apps : directories
         apps = effective
         appsDroppedRows = result.droppedRows
         appsPartialRows = result.partialRows
@@ -949,18 +961,62 @@ struct Dashboard: View {
         if !appSources.contains(source) { source = "全部来源" }
         persistSoftwareCache(apps: effective, metadata: appMetadata,
                               droppedRows: result.droppedRows, partialRows: result.partialRows)
-        loadMetadataForSoftwareInventory(effective, droppedRows: result.droppedRows, partialRows: result.partialRows)
+        startSoftwareEnrichment(effective, droppedRows: result.droppedRows,
+                                partialRows: result.partialRows, reloadMetadata: true)
     }
 
-    private func loadMetadataForSoftwareInventory(_ list: [InstalledApp], droppedRows: Int, partialRows: Int) {
-        let paths = list.map(\.id)
-        Task { @MainActor in
-            let loaded = await Task.detached(priority: .utility) {
-                AppLocalMetadata.loadAll(list)
+    private func startCachedSoftwareEnrichmentIfNeeded() {
+        guard softwareEnrichmentTask == nil, softwareSizeTask == nil,
+              let current = apps, !current.isEmpty else { return }
+        startSoftwareEnrichment(current, droppedRows: appsDroppedRows,
+                                partialRows: appsPartialRows, reloadMetadata: false)
+    }
+
+    /// 后台完成精确 helper 过滤与本地元数据读取；不阻塞旧清单首屏。
+    private func startSoftwareEnrichment(_ list: [InstalledApp], droppedRows: Int, partialRows: Int,
+                                         reloadMetadata: Bool) {
+        softwareEnrichmentTask?.cancel()
+        softwareSizeTask?.cancel()
+        softwareSizeTask = nil
+        let expectedIDs = list.map(\.id)
+        softwareEnrichmentTask = Task { @MainActor in
+            defer { if !Task.isCancelled { softwareEnrichmentTask = nil } }
+            let enriched = await Task.detached(priority: .utility) {
+                let filtered = AppInventoryVisibility.filterExactHelpers(list)
+                let metadata: [String: AppLocalMetadata]? = reloadMetadata ? AppLocalMetadata.loadAll(filtered) : nil
+                return (filtered, metadata)
             }.value
-            guard apps?.map(\.id) == paths else { return }
-            appMetadata = loaded
-            persistSoftwareCache(apps: list, metadata: loaded,
+            guard !Task.isCancelled, apps?.map(\.id) == expectedIDs else { return }
+            let filtered = enriched.0
+            let allowed = Set(filtered.map(\.path))
+            let metadata = enriched.1 ?? appMetadata.filter { allowed.contains($0.key) }
+            apps = filtered
+            appMetadata = metadata
+            if !appSources.contains(source) { source = "全部来源" }
+            persistSoftwareCache(apps: filtered, metadata: metadata,
+                                 droppedRows: droppedRows, partialRows: partialRows)
+            startSoftwareSizeBackfill(for: filtered, droppedRows: droppedRows, partialRows: partialRows)
+        }
+    }
+
+    /// 只补齐未知容量；结果回写列表与本地缓存，失败或超时保持未知。
+    private func startSoftwareSizeBackfill(for list: [InstalledApp], droppedRows: Int, partialRows: Int) {
+        softwareSizeTask?.cancel()
+        softwareSizeTask = nil
+        guard !preview, list.contains(where: AppSizeBackfill.needsSize) else { return }
+        let expectedIDs = list.map(\.id)
+        softwareSizeTask = Task { @MainActor in
+            defer { if !Task.isCancelled { softwareSizeTask = nil } }
+            let measured = await AppSizeBackfill.measureUnknownSizes(apps: list)
+            guard !Task.isCancelled, apps?.map(\.id) == expectedIDs,
+                  let current = apps, !measured.isEmpty else { return }
+            let updated = current.map { app in
+                guard AppSizeBackfill.needsSize(app), let size = measured[app.path] else { return app }
+                return app.withSize(size)
+            }
+            guard updated != current else { return }
+            apps = updated
+            persistSoftwareCache(apps: updated, metadata: appMetadata,
                                  droppedRows: droppedRows, partialRows: partialRows)
         }
     }
