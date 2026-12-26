@@ -1,11 +1,14 @@
 import AppKit
 import Combine
 import Foundation
+import os
+import ResourceCore
 
 struct CommandLineUpdateItem: Identifiable, Equatable, Sendable {
     let name: String
     let installedVersions: [String]
     let currentVersion: String
+    var managed: ManagedCLITool? = nil
 
     var id: String { name }
 
@@ -17,12 +20,14 @@ struct CommandLineUpdateItem: Identifiable, Equatable, Sendable {
 enum CommandLineUpdateError: Error, Equatable, Sendable {
     case brewUnavailable
     case commandFailed
+    case migrationNeeded
     case invalidJSON
 
     var message: String {
         switch self {
         case .brewUnavailable: return "未找到 Homebrew，未检测命令行更新。"
         case .commandFailed: return "读取 Homebrew 可更新项失败，请稍后重试。"
+        case .migrationNeeded: return "有已安装的 formula 已改名。请在终端运行 brew outdated 查看 Homebrew 的迁移提示，处理后再检查。"
         case .invalidJSON: return "Homebrew 返回内容无法识别。"
         }
     }
@@ -62,7 +67,7 @@ protocol CommandLineUpdateBackend: AnyObject {
 /// - 使用固定 Homebrew 可执行文件调用 `brew outdated --json=v2 --formula` 检测可更新 formula；
 /// - 按队列执行 `brew upgrade <name>`，正在使用的工具先阻止升级并提示退出；
 /// - 失败项保留以便单独或批量重试，完成后从列表移除；不自动安装 Homebrew、不修改其他渠道。
-/// - AI CLI 更新尚未接入。
+/// - Codex 与 Android 平台工具先核对本机管理器；显式升级后回读安装版本。
 @MainActor
 final class CommandLineUpdateController: ObservableObject {
     static let shared = CommandLineUpdateController()
@@ -71,8 +76,12 @@ final class CommandLineUpdateController: ObservableObject {
     @Published private(set) var outcomes: [String: CommandLineUpdateOutcome] = [:]
     @Published private(set) var selected: Set<String> = []
     @Published private(set) var isLoading = false
+    @Published private(set) var detection: Detection = .idle
+    enum Detection { case idle, checked, failed }
     @Published private(set) var isRunningQueue = false
     @Published private(set) var lastMessage: String?
+    @Published private(set) var knownToolsBusy = false
+    @Published private(set) var toolsNotice: String?
 
     private let backend: CommandLineUpdateBackend
 
@@ -81,18 +90,20 @@ final class CommandLineUpdateController: ObservableObject {
     }
 
     func refresh() async {
-        guard !isLoading, !isRunningQueue else { return }
+        guard !isLoading, !isRunningQueue, !knownToolsBusy else { return }
         isLoading = true
         defer { isLoading = false }
         let result = await backend.detectOutdated()
         switch result {
         case .success(let list):
-            items = list
-            let ids = Set(list.map(\.name))
+            detection = .checked
+            items = list + items.filter { $0.managed != nil && !list.map(\.id).contains($0.id) }
+            let ids = Set(items.map(\.name))
             selected.formIntersection(ids)
             outcomes = outcomes.filter { ids.contains($0.key) }
             lastMessage = list.isEmpty ? "没有检测到可更新的 Homebrew formula。" : nil
         case .failure(let error):
+            detection = .failed
             lastMessage = error.message
         }
     }
@@ -105,6 +116,27 @@ final class CommandLineUpdateController: ObservableObject {
         }
     }
 
+    func checkKnownTools() async {
+        guard !knownToolsBusy, !isLoading, !isRunningQueue else { return }
+        knownToolsBusy = true
+        defer { knownToolsBusy = false }
+        let installations = ManagedCLITool.installed()
+        var updates: [CommandLineUpdateItem] = [], failed: [String] = []
+        for tool in installations {
+            do {
+                let latest = try await tool.latest()
+                if tool.arguments(version: latest) != nil {
+                    updates.append(.init(name: tool.name, installedVersions: [tool.local], currentVersion: latest, managed: tool))
+                }
+            } catch { failed.append(tool.name) }
+            if Task.isCancelled { return }
+        }
+        let managedIDs = Set(updates.map(\.id))
+        items = items.filter { $0.managed == nil && !managedIDs.contains($0.id) } + updates
+        selected.formIntersection(Set(items.map(\.id)))
+        toolsNotice = failed.isEmpty ? nil : "无法检查：" + failed.joined(separator: "、")
+    }
+
     func selectAll() {
         selected = Set(items.map(\.name))
     }
@@ -115,6 +147,13 @@ final class CommandLineUpdateController: ObservableObject {
 
     @discardableResult
     func upgrade(_ item: CommandLineUpdateItem) async -> CommandLineUpdateOutcome {
+        guard !isRunningQueue, !isLoading, !knownToolsBusy else { return .skipped("有任务正在运行。") }
+        isRunningQueue = true
+        defer { isRunningQueue = false }
+        return await performUpgrade(item)
+    }
+
+    private func performUpgrade(_ item: CommandLineUpdateItem) async -> CommandLineUpdateOutcome {
         if backend.isRunning(item) {
             let outcome = CommandLineUpdateOutcome.blocked("请先退出 \(item.name) 再升级。")
             outcomes[item.name] = outcome
@@ -131,7 +170,7 @@ final class CommandLineUpdateController: ObservableObject {
     }
 
     func upgradeSelected() async {
-        guard !isRunningQueue else { return }
+        guard !isRunningQueue, !isLoading, !knownToolsBusy else { return }
         isRunningQueue = true
         defer { isRunningQueue = false }
         let targets = items.filter { selected.contains($0.name) }
@@ -142,7 +181,7 @@ final class CommandLineUpdateController: ObservableObject {
         lastMessage = nil
         var hadFailure = false
         for item in targets {
-            let outcome = await upgrade(item)
+            let outcome = await performUpgrade(item)
             if case .failed = outcome { hadFailure = true }
             if case .blocked = outcome { hadFailure = true }
         }
@@ -150,7 +189,7 @@ final class CommandLineUpdateController: ObservableObject {
     }
 
     func retryFailed() async {
-        guard !isRunningQueue else { return }
+        guard !isRunningQueue, !isLoading, !knownToolsBusy else { return }
         isRunningQueue = true
         defer { isRunningQueue = false }
         let targets = items.filter { item in
@@ -167,7 +206,7 @@ final class CommandLineUpdateController: ObservableObject {
         lastMessage = nil
         var hadFailure = false
         for item in targets {
-            let outcome = await upgrade(item)
+            let outcome = await performUpgrade(item)
             if case .failed = outcome { hadFailure = true }
             if case .blocked = outcome { hadFailure = true }
         }
@@ -179,6 +218,7 @@ final class CommandLineUpdateController: ObservableObject {
     }
 
     func reset() {
+        detection = .idle
         items = []
         outcomes = [:]
         selected = []
@@ -206,18 +246,47 @@ final class HomebrewCommandLineUpdateBackend: CommandLineUpdateBackend {
         guard let result = await runner(brew, ["outdated", "--json=v2", "--formula"]) else {
             return .failure(.commandFailed)
         }
-        guard result.status == 0 else { return .failure(.commandFailed) }
+        guard result.status == 0 else {
+            let detail = result.stderr.lowercased()
+            return .failure(detail.contains("was renamed to") || detail.contains("brew migrate ") ? .migrationNeeded : .commandFailed)
+        }
         return Self.parseOutdated(result.stdout)
     }
 
     func isRunning(_ item: CommandLineUpdateItem) -> Bool {
-        NSWorkspace.shared.runningApplications.contains { app in
+        if let tool = item.managed {
+            let names = tool.kind == .android ? ["adb", "fastboot"] : ["codex"]
+            if names.contains(where: processMayBeRunning) { return true }
+        }
+        return NSWorkspace.shared.runningApplications.contains { app in
             app.executableURL?.lastPathComponent == item.name
                 || app.localizedName == item.name
         }
     }
 
+    private func processMayBeRunning(_ name: String) -> Bool {
+        // Fixed process names only. pgrep exit 1 is the sole "no match" result.
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = ["-x", name]
+        proc.standardOutput = FileHandle.nullDevice; proc.standardError = FileHandle.nullDevice
+        do { try proc.run(); proc.waitUntilExit(); return proc.terminationStatus != 1 } catch { return true }
+    }
+
     func upgrade(_ item: CommandLineUpdateItem) async -> CommandLineUpdateOutcome {
+        if let tool = item.managed {
+            guard ManagedCLITool.installed().contains(tool), let arguments = tool.arguments(version: item.currentVersion) else {
+                return .skipped("安装来源或版本已变化，请重新检查。")
+            }
+            guard let result = await runner(tool.executable, arguments), result.status == 0 else {
+                return .failed("请在对应包管理器中检查权限或重试。")
+            }
+            guard let now = ManagedCLITool.installed().first(where: { $0.kind == tool.kind && $0.prefix == tool.prefix }),
+                  let order = ResourceCore.DotVersion.compare(now.local, item.currentVersion), order != .orderedAscending else {
+                return .failed("命令已退出，但未核实已安装的新版本。")
+            }
+            return .completed
+        }
         guard !item.name.isEmpty, !item.name.hasPrefix("-"), !item.name.contains("\n") else {
             return .failed("formula 名称不合法，未执行升级。")
         }
@@ -244,12 +313,12 @@ final class HomebrewCommandLineUpdateBackend: CommandLineUpdateBackend {
                 let installed_versions: [String]?
                 let current_version: String?
             }
-            let formulae: [Formula]?
+            let formulae: [Formula]
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
             return .failure(.invalidJSON)
         }
-        let items = (payload.formulae ?? []).map { formula in
+        let items = payload.formulae.map { formula in
             CommandLineUpdateItem(
                 name: formula.name,
                 installedVersions: formula.installed_versions ?? [],
@@ -269,18 +338,29 @@ final class HomebrewCommandLineUpdateBackend: CommandLineUpdateBackend {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
+        // Drain both streams independently; a verbose upgrade can fill a pipe before exiting.
+        let outPipe = Pipe(), errPipe = Pipe()
+        process.standardOutput = outPipe; process.standardError = errPipe
+        process.standardInput = FileHandle.nullDevice
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = URL(fileURLWithPath: executable).deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        process.environment = env
         do {
             try process.run()
         } catch {
             return nil
         }
-        process.waitUntilExit()
+        let errData = OSAllocatedUnfairLock(initialState: Data())
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errData.withLock { $0 = data }
+            group.leave()
+        }
         let out = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        process.waitUntilExit(); group.wait()
+        let err = errData.withLock { String(decoding: $0, as: UTF8.self) }
         return BrewCommandResult(status: process.terminationStatus, stdout: out, stderr: err)
     }
 }

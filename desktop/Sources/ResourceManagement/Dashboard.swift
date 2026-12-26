@@ -136,6 +136,7 @@ struct Dashboard: View {
     @State private var diskCancelled = false
     @State private var diskReadInProgress = false
     @State private var apps: [InstalledApp]?
+    @StateObject private var updateChecks = AppStoreUpdateCheckModel()
     @State private var knownAppUpdates = AppListEvidence.Updates()
     @State private var appsDroppedRows: Int = 0
     @State private var appsPartialRows: Int = 0
@@ -647,6 +648,7 @@ struct Dashboard: View {
             previewSizeFilter: previewSizeFilter,
             previewUpdateIgnored: previewUpdateIgnored,
             knownUpdates: $knownAppUpdates,
+            updateChecks: updateChecks,
             cancelled: appsCancelled,
             onStop: stop,
             appMetadata: appMetadata,
@@ -839,7 +841,8 @@ struct Dashboard: View {
     private func refresh() {
         guard !preview else { return }
         stop(); issue = nil
-        let page = visible, url = directory, project = candidateRoot, ticket = generation
+        let page: DesktopPage = visible == .updates ? .apps : visible
+        let url = directory, project = candidateRoot, ticket = generation
         guard page == .status || page == .apps || (page == .disk && (url != nil || diskOverview)) || (page == .clean && project != nil) else { return }
         let scanRules: CandidateExclusions?
         if page == .clean {
@@ -1127,5 +1130,6 @@ struct Dashboard: View {
         guard !preview else { return }
         if (visible == .apps && apps == nil && !appsCancelled && !appsFailed) ||
             (visible == .status && snapshot == nil && statusInterruption == nil) { refresh() }
+        if visible == .updates && apps == nil { startSoftwarePreloadIfNeeded() }
     }
 }

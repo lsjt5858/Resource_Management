@@ -15,6 +15,7 @@ struct CommandLineUpdateView: View {
                 isLoading: false,
                 isRunningQueue: false,
                 lastMessage: nil,
+                detection: .checked,
                 onRefresh: {},
                 onToggleSelection: { _ in },
                 onSelectAll: {},
@@ -44,11 +45,12 @@ private struct CommandLineUpdateLiveContent: View {
             items: controller.items,
             selected: controller.selected,
             outcomes: controller.outcomes,
-            isLoading: controller.isLoading,
+            isLoading: controller.isLoading || controller.knownToolsBusy,
             isRunningQueue: controller.isRunningQueue,
             lastMessage: controller.lastMessage,
+            detection: controller.detection,
             onRefresh: {
-                Task { await controller.refresh() }
+                Task { await controller.checkKnownTools(); await controller.refresh() }
             },
             onToggleSelection: { controller.toggleSelection($0) },
             onSelectAll: { controller.selectAll() },
@@ -74,6 +76,7 @@ private struct CommandLineUpdateContent: View {
     let isLoading: Bool
     let isRunningQueue: Bool
     let lastMessage: String?
+    let detection: CommandLineUpdateController.Detection
     let onRefresh: () -> Void
     let onToggleSelection: (CommandLineUpdateItem) -> Void
     let onSelectAll: () -> Void
@@ -94,13 +97,13 @@ private struct CommandLineUpdateContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("Homebrew 更新").font(.headline)
+                Text("命令行工具").font(.headline)
                 if preview { SampleBadge() }
                 Spacer(minLength: 12)
                 if isLoading || isRunningQueue {
                     ProgressView().controlSize(.small)
                 }
-                Button("检测可更新项", action: onRefresh)
+                Button(detection == .failed ? "重试检测" : "检测可更新项", action: onRefresh)
                     .disabled(preview || isLoading || isRunningQueue)
                     .accessibilityIdentifier("updates.brew.refresh")
                 Button("升级所选", action: onUpgradeSelected)
@@ -111,7 +114,7 @@ private struct CommandLineUpdateContent: View {
                     .disabled(preview || !hasFailed || isLoading || isRunningQueue)
                     .accessibilityIdentifier("updates.brew.retryFailed")
             }
-            Text("检测并升级 Homebrew formula；正在使用的工具会先提示退出；失败项可单独或批量重试。不自动安装 Homebrew，AI CLI 更新尚未接入。")
+            Text("按安装来源更新 Codex、Android 平台工具和 Homebrew formula；失败项可单独或批量重试。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -125,10 +128,17 @@ private struct CommandLineUpdateContent: View {
             }
 
             if items.isEmpty {
-                Text(preview ? "预览样例 · 尚未检测。" : "尚未检测或没有可更新项。点击「检测可更新项」查询 Homebrew formula。")
+                if detection == .idle && !isLoading {
+                    Text("尚未检查命令行工具。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                } else if detection == .checked && lastMessage == nil {
+                    Text("当前没有待升级的工具。").font(.callout).foregroundStyle(.secondary)
+                }
             } else {
+                if detection == .failed {
+                    Text("以下是上次成功检测的清单。").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack(spacing: 8) {
                     Button("全选", action: onSelectAll)
                         .buttonStyle(.link)

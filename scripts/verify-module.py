@@ -11,7 +11,38 @@ ROOT = Path(__file__).resolve().parent.parent
 # SwiftPM currently keeps business modules in two shared, flat test targets.
 # Keep exact discovered identifiers here, not broad substrings or whole targets.
 SWIFT = {
+    "software-update-replica": (
+        "DesktopPresentationTests.SoftwareUpdateReplicaTests/automaticScanChecksReceiptBackedAppsOnlyAndReusesTheWindowCache()",
+        "DesktopPresentationTests.SoftwareUpdateReplicaTests/installedListUsesRealSizeDatesAndStableFilters()",
+        "DesktopPresentationTests.SoftwareUpdateReplicaTests/batchUpdateHandoffsDeduplicateTheStoreAndRejectAReplacedApp()",
+        "DesktopPresentationTests.SoftwareUpdateReplicaTests/toolUpdatesChooseTheOwningManagerAndExactTarget()",
+        "DesktopPresentationTests.SoftwareUpdateReplicaTests/latestVendorBuildsRequireExactIdentityVersionAndTrustedDestination()",
+    ),
+    "software-updates-live": ("DesktopPresentationTests.SoftwareUpdateReplicaTests/realReferenceAppsPopulateUpdateGroupsAndRenderWithoutInstalling()",),
+    "app-store-updates": (
+        "DesktopPresentationTests.installedRowChecksOneBundleAndRestoresWithoutLookingUpAgain()",
+        "DesktopPresentationTests.AppStoreUpdatePageIgnoreFlowTests/selectingAnotherAppRetainsOnlyMatchingVersionEvidence()",
+        "DesktopPresentationTests.AppStoreUpdatePageIgnoreFlowTests/positiveIgnorePersistsAndRemainsSuppressedOnExplicitRecheck()",
+        "DesktopPresentationTests.AppStoreUpdatePageIgnoreFlowTests/malformedResponsesNeverMatchIgnoreRule()",
+        "DesktopPresentationTests.AppStoreUpdatePageIgnoreFlowTests/otherVersionAndBundleAreNotSuppressed()",
+        "DesktopPresentationTests.AppStoreUpdatePageIgnoreFlowTests/restoreThenExplicitRecheckBringsReminderBack()",
+        "DesktopPresentationTests.AppStoreUpdateHiddenListTests/rowRestoreRemovesExactRuleKeepsOthersWithoutAutoRefresh()",
+        "DesktopPresentationTests.AppStoreUpdateHiddenListTests/corruptPayloadRefusesRowRestoreAndKeepsBytes()",
+        "DesktopPresentationTests.AppStoreUpdateHiddenListTests/previewMountsWithoutListAndWritesNoPreferences()",
+    ),
+    "network-speed-live": ("DesktopPresentationTests.systemSpeedPublishesBeforeCompletionAndRendersMeasuredValues()",),
+    "bounded-read-command": (
+        "ResourceCoreTests.readCommandDoesNotInheritUnrelatedDescriptors()",
+        "ResourceCoreTests.readCommandKeepsChildTemporaryFilesSeparateFromCapturedOutput()",
+        "ResourceCoreTests.readCommandStopsItsGroupWhenTheLeaderExits()",
+        "ResourceCoreTests.cancellationStopsLongRunningProcess()",
+    ),
     "network-measurements": (
+        "ResourceCoreTests.NetworkMeasurementsTests/speedProgressDecodesOnlyCompleteMeasuredFields()",
+        "ResourceCoreTests.NetworkMeasurementsTests/cancellingLiveSpeedOutputStopsItsChild()",
+        "DesktopPresentationTests.speedShowsOnlyCurrentRunSamplesThenFreezesTheFinalReport()",
+        "DesktopPresentationTests.speedRetryCannotReplaceLastSuccessWithACancelledRun()",
+        "DesktopPresentationTests.networkAndUpdateScreensRenderAtWindowSize()",
         "ResourceCoreTests.NetworkMeasurementsTests/nettopUsesPairedCountersAndRejectsRestarts()",
         "ResourceCoreTests.NetworkMeasurementsTests/speedParserKeepsMissingMetricsSeparate()",
     ),
@@ -436,6 +467,7 @@ SWIFT = {
     ]),
     "command-line-updates": tuple("DesktopPresentationTests.CommandLineUpdateTests/" + name + "()" for name in [
         "commandLineUpdateRefreshQueueAndRetryFailed",
+        "detectionExplainsRenamedFormulaWithoutReplayingStderr",
         "commandLineUpdateBlocksRunningToolAndHandlesRefreshFailure",
         "homebrewBackendParsesOutdatedJSONAndRunsFixedArguments",
         "commandLineUpdatePreviewRendersOffscreenWithoutRunningBrew",
@@ -609,13 +641,21 @@ def main():
         parser.error("未登记模块：" + ", ".join(unknown) + "；用 --list 查看范围")
     modules = tuple(dict.fromkeys(args.modules))
     env = dict(os.environ, MOLE_TEST_NO_AUTH="1")
+    if "network-speed-live" in modules:
+        env["RESOURCE_LIVE_SPEED"] = "1"
+    if "software-updates-live" in modules:
+        env["RESOURCE_LIVE_UPDATE_REPLICA"] = "1"
     env.setdefault("TERM", "xterm-256color")
     # Scope must be determined by this tool, not ambient test-runner flags.
-    base = ["swift", "test", "--package-path", str(ROOT / "desktop")]
+    package = ROOT / "desktop"
+    local = package / ".build" / "verification"
+    swift_paths = ["--package-path", str(package), "--config-path", str(local / "config"),
+                   "--security-path", str(local / "security"), "--cache-path", str(local / "cache")]
+    base = ["swift", "test", *swift_paths]
     chosen = tuple(dict.fromkeys(case for m in modules if m in SWIFT for case in SWIFT[m]))
     if chosen:
         # Build test targets without running any case, then verify the mapping against discovery.
-        subprocess.run(["swift", "build", "--package-path", str(ROOT / "desktop"), "--build-tests"],
+        subprocess.run(["swift", "build", *swift_paths, "--build-tests"],
                        cwd=ROOT, env=env, check=True)
         discovered = subprocess.check_output(base + ["--skip-build", "--disable-xctest", "list"],
                                              cwd=ROOT, env=env, text=True).splitlines()

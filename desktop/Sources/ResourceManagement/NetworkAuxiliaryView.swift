@@ -1,8 +1,7 @@
 import ResourceCore
 import SwiftUI
 
-/// Network traffic from the already-loaded status snapshot, alongside the
-/// existing placeholders for per-process traffic and speed testing.
+/// Snapshot traffic and a separate, explicitly started system speed measurement.
 struct NetworkAuxiliaryView: View {
     let active: DesktopPage
     let snapshot: Snapshot?
@@ -13,14 +12,11 @@ struct NetworkAuxiliaryView: View {
     var preview = false
     @State private var processRates: [NetworkMeasurements.ProcessRate]?
     @State private var processFailed = false
-    @State private var speed: NetworkMeasurements.Speed?
-    @State private var speedIssue: String?
-    @State private var testingSpeed = false
-    @State private var speedTask: Task<Void, Never>?
+    @StateObject private var session = SpeedTestSession()
 
     private var tabs: [DesktopPage] { DesktopPage.networkTabs }
 
-    private let panelWidth: CGFloat = 420
+    private let panelWidth: CGFloat = 520
 
     var body: some View {
         ScrollView {
@@ -29,13 +25,14 @@ struct NetworkAuxiliaryView: View {
                     tabStrip
                     switch active {
                     case .network: networkBody
-                    case .speed: speedBody
+                    case .speed: SpeedMeasurementPanel(session: session, preview: preview)
                     default: EmptyView()
                     }
                 }
                 .padding(24)
                 .frame(maxWidth: panelWidth)
-                .background(RoundedRectangle(cornerRadius: 16).fill(.quaternary))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.secondary.opacity(0.18)))
             }
             .frame(maxWidth: .infinity)
             .padding(24)
@@ -53,8 +50,8 @@ struct NetworkAuxiliaryView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
-        .onChange(of: active) { _, route in if route != .speed { speedTask?.cancel() } }
-        .onDisappear { speedTask?.cancel() }
+        .onChange(of: active) { _, route in if route != .speed { session.cancel() } }
+        .onDisappear { session.cancel() }
     }
 
     private var tabStrip: some View {
@@ -78,40 +75,37 @@ struct NetworkAuxiliaryView: View {
                 .foregroundStyle(tab == active ? Color.primary : Color.secondary)
             }
             Spacer()
+            Label(active == .speed ? "系统测速" : "网络流量", systemImage: active == .speed ? "gauge.with.dots.needle.67percent" : "waveform.path.ecg")
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
         }
     }
 
     private var networkBody: some View {
         let rates = NetworkAggregateRates(snapshot: snapshot)
         return VStack(alignment: .leading, spacing: 16) {
-            legend
-            Text(snapshot?.collected_at.map { "快照：\($0)" } ?? "最近一次状态快照的汇总速率")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline) {
+                Text("网络流量").font(.title2.bold())
+                Spacer()
+                Button("前往状态页") { if let onOpenStatus { onOpenStatus() } else { navigate(.status) } }
+                    .buttonStyle(.link).accessibilityIdentifier("network.openStatus")
+            }
             if let interruption {
-                let message = interruption == .failed ? "状态刷新失败" : "状态读取已取消"
-                Text(snapshot == nil ? message + "，暂无汇总速率。" : message + "，以下仍是上次快照。")
+                Text((interruption == .failed ? "快照刷新失败" : "快照读取已取消") + (snapshot == nil ? "，暂无汇总速率。" : "，仍显示上次快照。"))
                     .font(.caption).foregroundStyle(.secondary)
-            } else if snapshot == nil {
-                Text("尚无状态快照。网络页不会自行开始测量。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(snapshot?.collected_at.map { "快照：\($0)" } ?? "暂无采集时间；可从状态页读取快照。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Button(snapshot == nil ? "前往状态页读取快照" : "前往状态页刷新快照") {
-                if let onOpenStatus { onOpenStatus() } else { navigate(.status) }
-            }
-            .accessibilityIdentifier("network.openStatus")
             HStack(spacing: 12) {
                 rateCard(name: "下载", rate: rates.downloadText, color: .blue)
                 rateCard(name: "上传", rate: rates.uploadText, color: .green)
             }
             NetworkSnapshotDetails(detail: snapshot?.networkDetail, samples: networkSamples)
+            Button { navigate(.speed) } label: {
+                Label("测量网络速度", systemImage: "speedometer")
+            }.buttonStyle(.bordered).frame(maxWidth: .infinity)
+            Divider()
             processList
-        }
-    }
-
-    private var legend: some View {
-        HStack(spacing: 20) {
-            LabeledDot(color: .blue, text: "下载")
-            LabeledDot(color: .green, text: "上传")
         }
     }
 
@@ -136,8 +130,8 @@ struct NetworkAuxiliaryView: View {
             HStack {
                 Text("进程").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text("下载").font(.caption).foregroundStyle(.secondary)
-                Text("上传").font(.caption).foregroundStyle(.secondary)
+                Text("下载").frame(width: 82, alignment: .trailing).foregroundStyle(.blue)
+                Text("上传").frame(width: 82, alignment: .trailing).foregroundStyle(.green)
             }
             Divider().opacity(0.4)
             if let rows = processRates, !rows.isEmpty {
@@ -158,62 +152,142 @@ struct NetworkAuxiliaryView: View {
         }
     }
 
-    private var speedBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("网络测速", systemImage: "gauge").font(.headline)
-            Text("使用 macOS 系统测速服务，测试会产生网络流量。只在点击后运行，不保存连接详情。")
-                .font(.callout).foregroundStyle(.secondary)
-            if let speed {
-                HStack(spacing: 10) {
-                    rateCard(name: "下载", rate: Self.throughput(speed.down), color: .blue)
-                    rateCard(name: "上传", rate: Self.throughput(speed.up), color: .green)
-                }
-                if let latency = speed.latency { Text("基础延时 \(latency.formatted(.number.precision(.fractionLength(0)))) ms").font(.caption.monospacedDigit()) }
-            }
-            if let speedIssue { Text(speedIssue).font(.caption).foregroundStyle(.orange) }
-            HStack {
-                Button(testingSpeed ? "正在测试…" : "开始测速", action: startSpeed)
-                    .disabled(preview || testingSpeed).accessibilityIdentifier("speed.start")
-                if testingSpeed {
-                    ProgressView().controlSize(.small)
-                    Button("取消") { speedTask?.cancel() }
-                }
-            }
-            Button("返回网络汇总") { navigate(.network) }
-        }
-    }
-
-    private func startSpeed() {
-        guard !preview, !testingSpeed else { return }
-        testingSpeed = true; speedIssue = nil
-        speedTask = Task { @MainActor in
-            defer { testingSpeed = false; speedTask = nil }
-            do {
-                let result = try await NetworkMeasurements.speed()
-                try Task.checkCancellation(); speed = result
-            } catch is CancellationError { speedIssue = "已取消测速。" }
-            catch { speedIssue = "本次测速未取得可用结果。请检查网络后重试。" }
-        }
-    }
-
-    private static func throughput(_ bits: Double?) -> String {
-        bits.map { ($0 / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " Mbps" } ?? "未采集"
-    }
     private static func rate(_ bytes: Double) -> String {
         if bytes >= 1_000_000 { return String(format: "%.1f MB/s", bytes / 1_000_000) }
         return String(format: "%.1f KB/s", bytes / 1000)
     }
 }
 
-private struct LabeledDot: View {
-    let color: Color
-    let text: String
+struct SpeedMeasurementPanel: View {
+    @ObservedObject var session: SpeedTestSession
+    let preview: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(text).font(.callout)
+        let speed = session.displayedSpeed
+        return VStack(spacing: 18) {
+            Image(systemName: "gauge.with.dots.needle.67percent")
+                .font(.system(size: 54, weight: .light)).foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text(session.phase.title).font(.title2.bold())
+            if let start = session.startedAt, session.phase == .running {
+                TimelineView(.periodic(from: start, by: 1)) { context in
+                    Text("已用 \(max(0, Int(context.date.timeIntervalSince(start)))) 秒")
+                        .monospacedDigit()
+                }.font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(session.phase.caption).font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 0) {
+                metric("↓ 下载", speed?.down.map { $0 / 1_000_000 }, "Mbps", .blue)
+                Divider()
+                metric("↑ 上传", speed?.up.map { $0 / 1_000_000 }, "Mbps", .green)
+                Divider()
+                metric("基础延迟", speed?.latency, "ms", .secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 13).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            if session.phase != .running, let last = session.last {
+                Text("最近成功测速 · \(last.date.formatted(date: .abbreviated, time: .standard))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button {
+                if session.phase == .running { session.cancel() }
+                else { session.start() }
+            } label: {
+                Text(session.phase == .running ? "取消测速" : session.phase == .idle ? "开始测速" : "重新测速")
+                    .frame(minWidth: 86)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).disabled(preview)
+            .accessibilityIdentifier(session.phase == .running ? "speed.cancel" : "speed.start")
+            Text("测速使用 macOS 系统服务，会产生网络流量。")
+                .font(.caption).foregroundStyle(.secondary)
         }
+        .multilineTextAlignment(.center).padding(.vertical, 12).frame(maxWidth: .infinity)
+    }
+
+    private func metric(_ title: String, _ value: Double?, _ unit: String, _ color: Color) -> some View {
+        VStack(spacing: 5) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(color)
+            Text(value.map { $0.formatted(.number.precision(.fractionLength(unit == "ms" ? 0 : 1))) } ?? "—")
+                .font(.system(size: 25, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(unit).font(.caption2).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+    }
+
+}
+
+@MainActor
+final class SpeedTestSession: ObservableObject {
+    enum Phase {
+        case idle, running, complete, cancelled, failed
+        var title: String {
+            switch self {
+            case .idle: "测量当前连接"
+            case .running: "正在测速"
+            case .complete: "测速完成"
+            case .cancelled: "已取消测速"
+            case .failed: "本次测速未完成"
+            }
+        }
+        var caption: String {
+            switch self {
+            case .idle: "同时测量下载、上传和基础延迟。"
+            case .complete: "以下为本次连接的实测结果。"
+            case .cancelled: "可以随时重新开始。"
+            case .failed: "请检查网络连接后重试。"
+            case .running: ""
+            }
+        }
+    }
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var last: (date: Date, speed: NetworkMeasurements.Speed)?
+    @Published private(set) var live: NetworkMeasurements.Speed?
+    var displayedSpeed: NetworkMeasurements.Speed? { phase == .running ? live : last?.speed }
+    private(set) var startedAt: Date?
+    private var job: Task<Void, Never>?
+    private var ticket = UUID()
+
+    @discardableResult
+    func start(_ measure: @escaping @MainActor (@escaping NetworkMeasurements.SampleHandler) async throws -> NetworkMeasurements.Speed =
+               { report in try await NetworkMeasurements.speed(onSample: report) }) -> Task<Void, Never>? {
+        guard phase != .running else { return nil }
+        let id = UUID()
+        ticket = id
+        startedAt = Date()
+        live = nil
+        phase = .running
+        let task = Task { @MainActor in
+            do {
+                try Task.checkCancellation()
+                let result = try await measure { [weak self] sample in
+                    await self?.accept(sample, ticket: id)
+                }
+                guard ticket == id else { return }
+                last = (Date(), result)
+                phase = .complete
+            } catch {
+                guard ticket == id else { return }
+                phase = error is CancellationError ? .cancelled : .failed
+            }
+            live = nil
+            job = nil
+        }
+        job = task
+        return task
+    }
+
+    private func accept(_ sample: NetworkMeasurements.Speed, ticket id: UUID) {
+        guard phase == .running, ticket == id else { return }
+        live = sample
+    }
+
+    func cancel() {
+        guard phase == .running else { return }
+        ticket = UUID()
+        job?.cancel()
+        job = nil
+        live = nil
+        phase = .cancelled
     }
 }
 

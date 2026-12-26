@@ -56,28 +56,34 @@ struct NetworkSnapshotDetails: View {
     var body: some View {
         let trend = samples.count > 1 ? NetworkTrendSeries(samples: samples) : NetworkTrendSeries(detail?.history)
         VStack(alignment: .leading, spacing: 10) {
-            Text("快照速率历史").font(.headline)
-            if samples.count > 1 {
-                Text("来自本窗口已读取的状态快照，按读取顺序排列，不是连续监控。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text("快照流量趋势").font(.headline)
             if let maximum = trend.upperBound {
                 Canvas { context, size in
                     draw(trend.download, tint: .blue, context: context, size: size, maximum: maximum)
                     draw(trend.upload, tint: .green, context: context, size: size, maximum: maximum, dashed: true)
                 }
-                .frame(height: 115).padding(8)
+                .frame(height: 92).padding(8)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityHidden(true)
                 Text("按采样顺序 · 下载实线／上传虚线 · 共同上限 \(rate(maximum))")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("快照含 \(trend.download.count) 个采样位置，下载有效 \(trend.download.compactMap { $0 }.count) 个，上传有效 \(trend.upload.compactMap { $0 }.count) 个。无法确认的读数留空。")
-                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(historyNote).font(.callout).foregroundStyle(.secondary)
             }
-            Text("网络接口").font(.headline)
-            switch detail?.interfaceListState {
+            DisclosureGroup("接口与采样详情") {
+                VStack(alignment: .leading, spacing: 6) {
+                    if samples.count > 1 { Text("来自本窗口已读取的快照，不是连续监控。") }
+                    if trend.upperBound != nil {
+                        Text("快照含 \(trend.download.count) 个采样位置，下载有效 \(trend.download.compactMap { $0 }.count) 个，上传有效 \(trend.upload.compactMap { $0 }.count) 个。无法确认的读数留空。")
+                    }
+                    interfaces
+                }.font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var interfaces: some View {
+        switch detail?.interfaceListState {
             case .retained:
                 ForEach(Array((detail?.interfaces ?? []).enumerated()), id: \.offset) { _, row in
                     HStack {
@@ -92,7 +98,6 @@ struct NetworkSnapshotDetails: View {
             case .empty: Text("快照未列出接口，不代表没有网络连接。").font(.caption)
             case .allDropped: Text("接口记录均无法解析。").font(.caption)
             default: Text("没有可用的接口快照。").font(.caption)
-            }
         }
     }
 

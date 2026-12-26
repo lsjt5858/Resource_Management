@@ -43,6 +43,7 @@ struct AppsDashboardPage: View {
     @State private var runningEvidence: Set<AppListEvidence.Identity> = []
     @State private var updateEvidence: Set<AppListEvidence.Identity> = []
     @Binding private var knownUpdates: AppListEvidence.Updates
+    private let updateChecks: AppStoreUpdateCheckModel?
 
     /// 单行展开的卸载抽屉与底部操作栏。点击应用行展开，点击右侧复选框或取消选择收起。
     @State private var selectedAppID: InstalledApp.ID?
@@ -57,8 +58,6 @@ struct AppsDashboardPage: View {
     @State private var timeSort: AppTimeSort?
 
     private enum AppTimeSort: Equatable { case lastUsed, installedAt }
-
-    private var tabs: [DesktopPage] { DesktopPage.softwareTabs }
 
     init(
         active: DesktopPage,
@@ -79,6 +78,7 @@ struct AppsDashboardPage: View {
         previewSizeFilter: AppSizeFilter? = nil,
         previewUpdateIgnored: Bool = false,
         knownUpdates: Binding<AppListEvidence.Updates> = .constant(.init()),
+        updateChecks: AppStoreUpdateCheckModel? = nil,
         cancelled: Bool = false,
         onStop: @escaping () -> Void = {},
         appMetadata: [String: AppLocalMetadata] = [:],
@@ -93,6 +93,7 @@ struct AppsDashboardPage: View {
         self.scenario = scenario
         self.previewUpdateIgnored = preview && previewUpdateIgnored
         self.apps = apps
+        self.updateChecks = updateChecks
         self.droppedRows = droppedRows
         self.partialRows = partialRows
         self.loadFailed = loadFailed
@@ -230,19 +231,17 @@ struct AppsDashboardPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            tabStrip
+            if active != .updates { tabStrip }
             switch active {
             case .apps: appsBody
             case .updates:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored,
-                                           onCheckedUpdate: recordUpdate)
-                        Divider()
-                        CommandLineUpdateView(preview: preview)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                AppStoreUpdatePage(preview: preview, scenario: scenario, previewIgnored: previewUpdateIgnored,
+                                   model: updateChecks, apps: apps, metadata: appMetadata,
+                                   inventoryFailed: loadFailed || (apps?.isEmpty == true && droppedRows > 0),
+                                   inventoryLoading: busy || backgroundRefreshing,
+                                   navigate: navigate,
+                                   refreshInventory: onRefresh,
+                                   onCheckedUpdate: recordUpdate)
             case .startup: StartupInventoryPage(preview: preview, scenario: scenario)
             default: EmptyView()
             }
@@ -280,25 +279,7 @@ struct AppsDashboardPage: View {
 
     private var tabStrip: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 0) {
-                ForEach(tabs, id: \.self) { tab in
-                    Button { navigate(tab) } label: {
-                        Text(Self.shortTitle(tab))
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 13)
-                            .frame(height: 27)
-                            .foregroundStyle(active == tab ? Color.white : Color.white.opacity(0.68))
-                            .background(active == tab ? Color.white.opacity(0.14) : .clear, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(SiblingNavigation(tab: tab, active: active, group: tabs, navigate: navigate))
-                    .accessibilityIdentifier("route.\(tab.rawValue)")
-                    .accessibilityAddTraits(active == tab ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(DashboardTheme.surface, in: Capsule())
+            SoftwareTabs(active: active, navigate: navigate)
             if active == .apps {
                 if busy || backgroundRefreshing {
                     Button(action: onStop) { Image(systemName: "stop.circle").frame(width: 26, height: 29) }

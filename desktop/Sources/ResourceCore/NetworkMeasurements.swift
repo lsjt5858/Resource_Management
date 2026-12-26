@@ -7,12 +7,20 @@ public enum NetworkMeasurements {
         public let name: String
         public let receive, send: Double
     }
-    public struct Speed: Decodable, Sendable {
+    public struct Speed: Decodable, Sendable, Equatable {
         public let down, up, latency: Double?
         enum CodingKeys: String, CodingKey { case down = "dl_throughput", up = "ul_throughput", latency = "base_rtt" }
     }
-    public static func speed() async throws -> Speed {
-        let result = try await BoundedReadCommand.run(URL(fileURLWithPath: "/usr/bin/networkQuality"), arguments: ["-c", "-M", "20"], timeout: 30, cap: 2_000_000)
+    public typealias SampleHandler = @Sendable (Speed) async -> Void
+
+    public static func speed(onSample: @escaping SampleHandler = { _ in }) async throws -> Speed {
+        let parser = SpeedProgressParser()
+        let result = try await BoundedReadCommand.run(
+            URL(fileURLWithPath: "/usr/bin/networkQuality"), arguments: ["-M", "20"],
+            timeout: 30, cap: 2_000_000,
+            terminalReport: .init(fileArgument: { "-c" + $0.path }, receive: { bytes in
+                if let sample = await parser.consume(bytes) { await onSample(sample) }
+            }))
         guard result.status == 0 else { throw CLIError.failed(result.status) }
         let s = try JSONDecoder().decode(Speed.self, from: result.stdout)
         guard [s.down, s.up].contains(where: { ($0 ?? 0) > 0 }), [s.down,s.up,s.latency].compactMap({$0}).allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw CLIError.invalidJSON }

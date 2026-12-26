@@ -87,6 +87,19 @@ private final class MockCommandLineUpdateBackend: CommandLineUpdateBackend {
         #expect(controller.items.isEmpty)
     }
 
+    @Test func detectionExplainsRenamedFormulaWithoutReplayingStderr() async {
+        let backend = HomebrewCommandLineUpdateBackend(brewCandidates: ["/bin/echo"]) { _, args in
+            #expect(args == ["outdated", "--json=v2", "--formula"])
+            return BrewCommandResult(status: 1, stdout: Data(),
+                stderr: "Error: Formula whisper-cpp was renamed to whisper.cpp.\n/private/test-user/secret-path")
+        }
+        let controller = CommandLineUpdateController(backend: backend)
+        await controller.refresh()
+        #expect(controller.lastMessage?.contains("迁移") == true)
+        #expect(controller.lastMessage?.contains("secret-path") == false)
+        #expect(HomebrewCommandLineUpdateBackend.parseOutdated(Data("{}".utf8)) == .failure(.invalidJSON))
+    }
+
     @Test func homebrewBackendParsesOutdatedJSONAndRunsFixedArguments() async {
         let fixture = """
         {"formulae":[{"name":"jq","installed_versions":["1.7"],"current_version":"1.7.1"},{"name":"git","installed_versions":["2.42.0"],"current_version":"2.44.0"}],"casks":[]}

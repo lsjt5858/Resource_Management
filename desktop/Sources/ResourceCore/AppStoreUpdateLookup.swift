@@ -130,7 +130,7 @@ public enum AppStoreLookupReviewer {
 
     /// 保守对照远端最低系统版本与注入的本机系统版本。任一端不可解析或缺字段
     /// 都归未知；只有两端都是合法点分版本时才判满足/不满足。
-    static func requirement(remoteMinimum: String?, currentSystemVersion: String) -> AppStoreOSRequirement {
+    public static func requirement(remoteMinimum: String?, currentSystemVersion: String) -> AppStoreOSRequirement {
         guard let rawMinimum = remoteMinimum?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawMinimum.isEmpty,
               DotVersion.components(rawMinimum) != nil,

@@ -209,6 +209,23 @@ import Testing
         await task.value
     }
 
+    @Test func selectingAnotherAppRetainsOnlyMatchingVersionEvidence() async throws {
+        let first = Self.sampleLocal()
+        let (model, _) = makeModel(defaults: try makeDefaults(), local: first,
+                                   data: Self.fixtureData(remoteVersion: "2.4.0"))
+        await performRefresh(model)
+        let checked = model.outcome
+        let second = LocalMASApp(bundlePath: "/Applications/Other.app", bundleID: Self.otherBundleID,
+                                 marketingVersion: "1.0", masReceiptPresent: false)
+        model.applyRead(.success(second))
+        #expect(model.outcome == .selectedLocally(second))
+        model.applyRead(.success(first))
+        #expect(model.outcome == checked)
+        let upgraded = Self.sampleLocal(version: "3.0")
+        model.applyRead(.success(upgraded))
+        #expect(model.outcome == .selectedLocally(upgraded))
+    }
+
     @Test func positiveIgnorePersistsAndRemainsSuppressedOnExplicitRecheck() async throws {
         let defaults = try makeDefaults()
         let local = Self.sampleLocal()
