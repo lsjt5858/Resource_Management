@@ -11,6 +11,14 @@ ROOT = Path(__file__).resolve().parent.parent
 # SwiftPM currently keeps business modules in two shared, flat test targets.
 # Keep exact discovered identifiers here, not broad substrings or whole targets.
 SWIFT = {
+    "optimize-flow": (
+        "DesktopPresentationTests.OptimizeFlowTests/optimizeRunsRealStepsAndReturnsFromTheGroupedReport()",
+        "DesktopPresentationTests.OptimizeFlowTests/optimizeReadOnlyInspectionCannotCountCandidatesAsMaintained()",
+        "DesktopPresentationTests.OptimizeFlowTests/stoppedOptimizationCannotReplaceANewerInspectionOrLoseAFinishedAction()",
+        "DesktopPresentationTests.OptimizeFlowTests/maintenancePlanAndExclusionsNeverWidenRefreshCommands()",
+        "DesktopPresentationTests.DesktopPresentationTests/navigationAndReferenceCoverageAreDistinctFromBusinessProgress()",
+    ),
+    "optimize-scan-live": ("DesktopPresentationTests.OptimizeFlowTests/liveOptimizationInspectsLocalMachineWithoutApplyingActions()",),
     "software-update-replica": (
         "DesktopPresentationTests.SoftwareUpdateReplicaTests/automaticScanChecksReceiptBackedAppsOnlyAndReusesTheWindowCache()",
         "DesktopPresentationTests.SoftwareUpdateReplicaTests/installedListUsesRealSizeDatesAndStableFilters()",
@@ -645,6 +653,8 @@ def main():
         env["RESOURCE_LIVE_SPEED"] = "1"
     if "software-updates-live" in modules:
         env["RESOURCE_LIVE_UPDATE_REPLICA"] = "1"
+    if "optimize-scan-live" in modules:
+        env["RESOURCE_OPTIMIZE_LIVE"] = "1"
     env.setdefault("TERM", "xterm-256color")
     # Scope must be determined by this tool, not ambient test-runner flags.
     package = ROOT / "desktop"

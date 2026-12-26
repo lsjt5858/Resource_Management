@@ -192,7 +192,9 @@ struct Dashboard: View {
          previewUpdateIgnored: Bool = false,
          previewSnapshot: Snapshot? = nil,
          previewHealthExpanded: Bool = false,
-         statusNotifications: StatusNotificationCoordinatorF070? = nil) {
+         statusNotifications: StatusNotificationCoordinatorF070? = nil,
+         optimizeFlow: OptimizeFlow? = nil) {
+        _optimizeFlow = StateObject(wrappedValue: optimizeFlow ?? OptimizeFlow())
         self.statusNotifications = preview ? nil : statusNotifications
         self.previewHealthExpanded = preview && previewHealthExpanded
         self.previewUpdateIgnored = preview && previewUpdateIgnored
@@ -233,6 +235,7 @@ struct Dashboard: View {
         }
     }
 
+    @StateObject private var optimizeFlow: OptimizeFlow
     private var visible: DesktopPage { navigation.primaryRoute }
     private var hasModal: Bool { showingPicker || showingExclusions }
 
@@ -244,7 +247,7 @@ struct Dashboard: View {
             }
 
             VStack(spacing: 0) {
-                if !(navigation.panel == nil && !menuOpen && visible == .clean && !showProjectReview && currentInventory.showingResult && currentInventory.items != nil) { topBar }
+                if !(navigation.panel == nil && !menuOpen && ((visible == .clean && !showProjectReview && currentInventory.showingResult && currentInventory.items != nil) || (visible == .optimize && optimizeFlow.coversNavigation))) { topBar }
                 ZStack {
                     VStack(spacing: 0) {
                         chrome
@@ -490,7 +493,7 @@ struct Dashboard: View {
                 appsPage
             }
         case .optimize:
-            OptimizeCommandPage(preview: preview)
+            OptimizeCommandPage(preview: preview, flow: optimizeFlow)
         case .disk:
             diskPage
         case .status:

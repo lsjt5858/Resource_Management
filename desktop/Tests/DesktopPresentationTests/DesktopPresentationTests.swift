@@ -12,7 +12,7 @@ import Testing
         #expect(DesktopPage.networkTabs == [.network, .speed])
         #expect(DesktopPage.allCases.allSatisfy { DesktopPage.primaryTabs.contains($0.primary) })
         #expect(Set(DesktopPage.allCases.filter { $0.referenceImage == nil }) == [.updates, .startup, .ai, .speed, .tools, .diagnostics, .about])
-        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.optimize, .preferencesTools, .speed])
+        #expect(Set(DesktopPage.allCases.filter(\.isPlaceholder)) == [.preferencesTools, .speed])
     }
 
     @MainActor @Test func mainMenuKeepsStableOrderAndWiresQuickActions() {
