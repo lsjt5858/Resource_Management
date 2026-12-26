@@ -40,6 +40,12 @@ struct ProcessRankingContent: View {
                               shown: shown, activeIndex: activeIndex)
             }
         }
+        .onAppear {
+            iconStore.retain(pids: ranking?.rows?.map(\.pid) ?? [])
+        }
+        .onChange(of: ranking?.rows) { _, rows in
+            iconStore.retain(pids: rows?.map(\.pid) ?? [])
+        }
         .onChange(of: activeIndex) { _, index in
             if index == nil { selection = nil }
         }

@@ -62,6 +62,7 @@ SWIFT = {
         "DesktopPresentationTests.StatusDashboardProcessRankingTests/nativeSearchEditsTheNarrowStatusPageWithoutRefreshing()",
         "DesktopPresentationTests.StatusDashboardProcessRankingTests/processListKeepsOnlyApplicationRowsWhenAppFilterHidesSystemProcesses()",
         "DesktopPresentationTests.StatusDashboardProcessRankingTests/processListDistinguishesNoApplicationRowsFromUnavailableRanking()",
+        "DesktopPresentationTests.StatusDashboardProcessRankingTests/processAppIconStoreEvictsDepartedPIDs()",
         "DesktopPresentationTests.StatusTrendTests/trendStoreRecordsFiniteInRangeSamplesAndBoundsHistory()",
         "DesktopPresentationTests.StatusTrendTests/chartGeometryNormalizesBoundedFlatAndInvalidSeries()",
         "DesktopPresentationTests.StatusTrendTests/previewTrendsAreDeterministicAroundFixtureValues()",
@@ -382,7 +383,12 @@ SWIFT = {
         "batchUninstallRemovesAppAndDataAndBlocksRunningOrUnconfirmed",
         "batchUninstallBlocksSystemPathsSharedTargetsAndUnsafeTargets",
         "batchUninstallDirectTrashFallbackHandlesRootOwnedAppAndTccContainer",
+        "batchUninstallFinderReceivesPathAsOneArgument",
         "batchUninstallFinderFallbackAndFailureReason",
+        "batchUninstallPrivilegedFallbackHandlesProtectedApp",
+        "batchUninstallPrivilegedCancellationReturnsReason",
+        "batchUninstallRemovesAppWhenSelectedDataFails",
+        "batchUninstallAppFailureLeavesSelectedDataUntouched",
         "batchUninstallPreviewRendersOffscreenWithoutScanningOrTrashing",
     ]),
     "optimize-audit": tuple("ResourceCoreTests." + name + "()" for name in [
@@ -425,6 +431,7 @@ SWIFT = {
         "stopSendsSignalAfterIdentityMatches",
         "stopBlocksIdentityChangesMissingProtectedAndInvalidProcesses",
         "stopReportsSignalFailureAndStopsOnlyAllowedSelectedProcesses",
+        "observePrunesDepartedProcessesAndOutcomes",
         "previewRendersOffscreenWithoutStoppingProcesses",
     ]),
     "command-line-updates": tuple("DesktopPresentationTests.CommandLineUpdateTests/" + name + "()" for name in [

@@ -104,6 +104,38 @@ import Vision
         #expect(text.contains("未发现带应用图标的进程"))
     }
 
+    @Test func processAppIconStoreEvictsDepartedPIDs() {
+        var iconLookups = 0
+        var appLookups = 0
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        let store = ProcessAppIconStore(
+            iconLookup: { _ in iconLookups += 1; return image },
+            applicationLookup: { _ in appLookups += 1; return true }
+        )
+        #expect(store.icon(for: 100) === image)
+        #expect(store.icon(for: 100) === image)
+        #expect(store.isApplication(pid: 100))
+        #expect(store.isApplication(pid: 100))
+        #expect(iconLookups == 1 && appLookups == 1)
+
+        store.retain(pids: [200])
+        #expect(store.icon(for: 100) === image)
+        #expect(store.isApplication(pid: 100))
+        #expect(iconLookups == 2 && appLookups == 2)
+
+        var missLookups = 0
+        let missStore = ProcessAppIconStore(
+            iconLookup: { _ in missLookups += 1; return nil },
+            applicationLookup: { _ in false }
+        )
+        #expect(missStore.icon(for: 100) == nil)
+        #expect(missStore.icon(for: 100) == nil)
+        #expect(missLookups == 1)
+        missStore.retain(pids: [200])
+        #expect(missStore.icon(for: 100) == nil)
+        #expect(missLookups == 2)
+    }
+
     @Test(arguments: [
         (#"{"collected_at":"2020-01-02T03:04:56Z"}"#, "未取得进程榜", false),
         (#"{"top_processes":null,"process_stale":true}"#, "未取得进程榜", true),

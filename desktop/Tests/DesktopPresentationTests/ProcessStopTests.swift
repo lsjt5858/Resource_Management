@@ -7,6 +7,7 @@ import Testing
 @MainActor private final class MockProcessStopBackend: ProcessStopBackend {
     var identities: [Int32: ProcessTerminationGuard.ProcessIdentity]
     var signals: [(pid: Int32, force: Bool)] = []
+    var identityRequests: [Int32] = []
     var sendResult = true
 
     init(identities: [Int32: ProcessTerminationGuard.ProcessIdentity]) {
@@ -14,7 +15,8 @@ import Testing
     }
 
     func identity(for pid: Int32) -> ProcessTerminationGuard.ProcessIdentity? {
-        identities[pid]
+        identityRequests.append(pid)
+        return identities[pid]
     }
 
     func sendSignal(pid: Int32, force: Bool) -> Bool {
@@ -91,6 +93,29 @@ import Testing
         #expect(results[7] == .completed)
         #expect(results[8]?.title.contains("不存在") == true)
         #expect(backend.signals.map(\.pid) == [7])
+    }
+
+    @Test func observePrunesDepartedProcessesAndOutcomes() {
+        let backend = MockProcessStopBackend(identities: [42: identity(), 43: identity(pid: 43)])
+        let controller = ProcessStopController(backend: backend)
+        controller.observe(pids: [42, 43])
+        #expect(Set(backend.identityRequests) == [42, 43])
+        #expect(backend.identityRequests.count == 2)
+
+        controller.observe(pids: [42])
+        controller.observe(pids: [42, 43])
+        #expect(backend.identityRequests.count == 3)
+        #expect(backend.identityRequests.last == 43)
+
+        #expect(controller.stop(.terminate, pid: 42) == .completed)
+        #expect(controller.outcome(for: 42) == .completed)
+        controller.observe(pids: [43])
+        #expect(controller.outcome(for: 42) == nil)
+        #expect(backend.identityRequests.count == 4)
+
+        controller.observe(pids: [42, 43])
+        #expect(backend.identityRequests.count == 5)
+        #expect(backend.identityRequests.last == 42)
     }
 
     @Test func previewRendersOffscreenWithoutStoppingProcesses() async throws {

@@ -22,17 +22,44 @@ import SwiftUI
 /// `NSRunningApplication`; preview and offscreen fixtures always use the
 /// neutral fallback without host reads.
 @MainActor final class ProcessAppIconStore: ObservableObject {
-    static let shared = ProcessAppIconStore()
+    typealias IconLookup = @MainActor (Int) -> NSImage?
+    typealias ApplicationLookup = @MainActor (Int) -> Bool
+
+    private let iconLookup: IconLookup
+    private let applicationLookup: ApplicationLookup
     private var icons: [pid_t: NSImage] = [:]
     private var misses: Set<pid_t> = []
     private var appStatus: [pid_t: Bool] = [:]
+
+    init(
+        iconLookup: IconLookup? = nil,
+        applicationLookup: ApplicationLookup? = nil
+    ) {
+        self.iconLookup = iconLookup ?? { pid in
+            RunningApplicationLookup.application(for: pid)?.icon
+        }
+        self.applicationLookup = applicationLookup ?? { pid in
+            RunningApplicationLookup.isApplication(pid: pid)
+        }
+    }
+
+    /// 只保留当前进程榜中的 PID，避免长时间停留状态页时缓存随 PID 变化无限增长。
+    func retain(pids: [Int]) {
+        let live = Set(pids.compactMap { pid -> pid_t? in
+            guard pid > 0, pid <= Int(Int32.max) else { return nil }
+            return pid_t(pid)
+        })
+        icons = icons.filter { live.contains($0.key) }
+        misses = misses.intersection(live)
+        appStatus = appStatus.filter { live.contains($0.key) }
+    }
 
     func icon(for pid: Int) -> NSImage? {
         guard pid > 0, pid <= Int(Int32.max) else { return nil }
         let key = pid_t(pid)
         if let cached = icons[key] { return cached }
         if misses.contains(key) { return nil }
-        guard let image = RunningApplicationLookup.application(for: pid)?.icon else {
+        guard let image = iconLookup(pid) else {
             misses.insert(key)
             return nil
         }
@@ -44,7 +71,7 @@ import SwiftUI
         guard pid > 0, pid <= Int(Int32.max) else { return false }
         let key = pid_t(pid)
         if let cached = appStatus[key] { return cached }
-        let value = RunningApplicationLookup.isApplication(pid: pid)
+        let value = applicationLookup(pid)
         appStatus[key] = value
         return value
     }

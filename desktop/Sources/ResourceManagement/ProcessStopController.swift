@@ -44,9 +44,13 @@ final class ProcessStopController: ObservableObject {
     }
 
     func observe(pids: [Int]) {
-        for pid in pids {
+        let live = Set(pids.filter { $0 > 0 && $0 <= Int(Int32.max) })
+        // 只保留当前榜单中的进程，避免单例长期累积历史 PID 与结果。
+        observed = observed.filter { live.contains(Int($0.key)) }
+        outcomes = outcomes.filter { live.contains($0.key) }
+        for pid in live {
             let id = Int32(pid)
-            guard id > 0, observed[id] == nil else { continue }
+            guard observed[id] == nil else { continue }
             if let current = backend.identity(for: id) {
                 observed[id] = current
             }

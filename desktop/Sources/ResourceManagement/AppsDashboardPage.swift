@@ -499,8 +499,9 @@ struct AppsDashboardPage: View {
                     .foregroundStyle(loadFailed ? Color.orange : Color.secondary)
             }
             if let uninstallNotice {
-                Label(uninstallNotice, systemImage: "info.circle")
+                Label(compactUninstallNotice(uninstallNotice), systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2)
                     .accessibilityIdentifier("apps.uninstallNotice")
             }
             if droppedRows > 0 {
@@ -763,6 +764,12 @@ struct AppsDashboardPage: View {
         }
     }
 
+    private func compactUninstallNotice(_ text: String) -> String {
+        let firstLine = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let limit = 180
+        return firstLine.count > limit ? String(firstLine.prefix(limit)) + "…" : firstLine
+    }
+
     private func cancelSelection() {
         if let selectedAppID { uninstallController.setSelected(false, for: selectedAppID) }
         selectedAppID = nil
@@ -782,6 +789,10 @@ struct AppsDashboardPage: View {
                     removedAppIDs.insert(row.id)
                     selectedAppID = nil
                     uninstallNotice = "已移到废纸篓：\(row.name)"
+                case .removedAppWithDataFailures(let failed):
+                    removedAppIDs.insert(row.id)
+                    selectedAppID = nil
+                    uninstallNotice = "已移到废纸篓：\(row.name)；部分残留未能清理：\(failed.joined(separator: "、"))"
                 case .clearedData:
                     uninstallNotice = "已清理所选数据，应用包保留。"
                 case .blocked(let reason):

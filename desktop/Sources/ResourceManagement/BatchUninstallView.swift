@@ -260,7 +260,7 @@ struct BatchUninstallView: View {
     private func resultColor(_ outcome: BatchUninstallOutcome) -> Color {
         switch outcome {
         case .removedAppAndData, .clearedData: return .green
-        case .blocked, .failed: return .orange
+        case .removedAppWithDataFailures, .blocked, .failed: return .orange
         }
     }
 }
