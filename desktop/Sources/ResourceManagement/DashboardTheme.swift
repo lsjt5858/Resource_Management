@@ -77,9 +77,9 @@ struct DashboardCenterpiece: View {
     var body: some View {
         let surface = PlanetSurface(page: page)
         let artwork = surface.artwork
-        let texture = artwork?.texture ?? surface.bundledTexture
+        let texture = artwork == nil ? surface.bundledTexture : artwork?.texture
         if artwork != nil || texture != nil {
-            PlanetRotation(texture: texture, still: artwork?.still, previewPhase: previewPhase)
+            PlanetRotation(texture: texture, still: artwork?.still, renderDiameter: diameter, previewPhase: previewPhase)
                 .background { Circle().fill(DashboardTheme.accent(page).opacity(0.26)).blur(radius: diameter * 0.16) }
                 .frame(width: diameter, height: diameter)
                 .accessibilityHidden(true)

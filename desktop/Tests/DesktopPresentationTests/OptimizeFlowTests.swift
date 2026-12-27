@@ -12,25 +12,88 @@ private actor OptimizeGate {
 }
 
 @MainActor @Suite struct OptimizeFlowTests {
+    @Test func openingOptimizeTabNeverRequestsAnInspection() async throws {
+        _ = NSApplication.shared
+        var requestedPlans = 0
+        let flow = OptimizeFlow(steps: { requestedPlans += 1; return [.quickLook] }) { _, _ in .init(.ready, "可刷新") }
+
+        // Mount the live page twice (not a preview). Navigation must not even
+        // discover the list of steps, including after a previous visit.
+        for visit in 1...2 {
+            let rect = CGRect(x: 0, y: 0, width: 900, height: 620)
+            let page = OptimizeCommandPage(preview: false, flow: flow)
+                .frame(width: rect.width, height: rect.height)
+            let view = NSHostingView(rootView: page)
+            let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = view
+            view.frame = rect; view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(flow.screen == .landing, "visit \(visit) should only open the landing page")
+            #expect(requestedPlans == 0 && flow.rows.isEmpty)
+            #expect(!window.isVisible)
+            window.contentView = nil
+        }
+    }
+
+    @Test func maintenanceNeedsACompletedInspectionWithReadyItems() async throws {
+        var plan: [OptimizeStep] = [.quickLook]
+        let flow = OptimizeFlow(steps: { plan }) { step, mode in
+            if mode == .maintain {
+                #expect(step == .quickLook, "Only explicitly reviewed, ready items may run")
+                return .init(.done, "已完成")
+            }
+            return step == .quickLook ? .init(.ready, "可刷新") : .init(.review, "待复核")
+        }
+        let onLanding = flow.start(.maintain)
+        #expect(onLanding == nil)
+        await onLanding?.value
+
+        let cancelled = try #require(flow.start(.inspect))
+        flow.stop(); await cancelled.value
+        let afterCancel = flow.start(.maintain)
+        #expect(afterCancel == nil)
+        await afterCancel?.value
+
+        plan = [.commands]
+        await flow.start(.inspect)?.value
+        let nothingReady = flow.start(.maintain)
+        #expect(nothingReady == nil)
+        await nothingReady?.value
+
+        plan = [.quickLook, .commands]
+        await flow.start(.inspect)?.value
+        #expect(flow.rows.count == 2 && flow.completed.isEmpty)
+        plan.append(.thumbnails) // A newly discovered item wasn't part of the reviewed result.
+        let confirmed = try #require(flow.start(.maintain))
+        await confirmed.value
+        #expect(flow.completed.map(\.step) == [.quickLook] && flow.rows.count == 2)
+        #expect(flow.skipped.map(\.step) == [.commands])
+    }
+
     @Test func optimizeRunsRealStepsAndReturnsFromTheGroupedReport() async throws {
         let gate = OptimizeGate()
         let plan = OptimizeStep.plan(hasPeriodic: false)
         let flow = OptimizeFlow(steps: { plan }) { step, mode in
-            #expect(mode == .maintain)
-            if step == .preferences { await gate.hold() }
+            if mode == .inspect {
+                if step.repair || step == .quickLook || step == .thumbnails { return .init(.ready, "可刷新") }
+                return step == .commands ? .init(.review, "2 个命令链接待复核") : .init(.skipped, "系统状态正常")
+            }
+            if step == .thumbnails { await gate.hold() }
             if step.repair { return .init(.done, "已刷新") }
-            if step == .quickLook || step == .thumbnails { return .init(.done, "已完成") }
-            return step == .commands ? .init(.review, "2 个命令链接待复核") : .init(.skipped, "系统状态正常")
+            return .init(.done, "已完成")
         }
         flow.enter(preview: true)
         #expect(flow.screen == .landing && flow.rows.isEmpty)
+        let dir = ProcessInfo.processInfo.environment["RESOURCE_OPTIMIZE_IMAGES"]
+        try await render(flow, "optimize", dir)
+        await flow.start(.inspect)?.value
+        #expect(flow.canRequestMaintenance && flow.completed.isEmpty)
         let job = try #require(flow.start(.maintain))
         let limit = ContinuousClock.now + .seconds(3)
         while !(await gate.isWaiting), ContinuousClock.now < limit { await Task.yield() }
         try #require(await gate.isWaiting)
-        #expect(flow.screen == .running && flow.current == .preferences && flow.rows.count == 14)
+        #expect(flow.screen == .running && flow.current == .thumbnails && flow.rows.count == 5)
         #expect(flow.start(.inspect) == nil)
-        let dir = ProcessInfo.processInfo.environment["RESOURCE_OPTIMIZE_IMAGES"]
         try await render(flow, "optimize-running", dir)
         await gate.release(); await job.value
         #expect(flow.screen == .summary && flow.completed.map(\.id) == [.quickLook, .thumbnails])
@@ -55,12 +118,15 @@ private actor OptimizeGate {
             }
         }
         flow.enter(preview: false)
-        let limit = ContinuousClock.now + .seconds(3)
-        while flow.screen == .running && ContinuousClock.now < limit { await Task.yield() }
+        #expect(flow.screen == .landing && flow.plan.isEmpty)
+        let inspection = try #require(flow.start(.inspect))
+        await inspection.value
         #expect(flow.screen == .summary && flow.completed.isEmpty && flow.available.count == 1)
         #expect(flow.skipped.count == 3 && flow.rows.last?.observation.state == .unavailable)
-        flow.details(); flow.closeDetails(); flow.enter(preview: false)
+        flow.details(); flow.closeDetails()
         #expect(flow.rows.count == 5 && flow.screen == .summary)
+        flow.enter(preview: false)
+        #expect(flow.screen == .landing && flow.rows.isEmpty && !flow.canRequestMaintenance)
     }
 
     @Test func stoppedOptimizationCannotReplaceANewerInspectionOrLoseAFinishedAction() async throws {
@@ -69,6 +135,7 @@ private actor OptimizeGate {
             if step == .quickLook && mode == .maintain { await gate.hold() }
             return .init(mode == .maintain ? .done : .ready, "已核实")
         }
+        await flow.start(.inspect)?.value
         let first = try #require(flow.start(.maintain))
         let limit = ContinuousClock.now + .seconds(3)
         while !(await gate.isWaiting), ContinuousClock.now < limit { await Task.yield() }

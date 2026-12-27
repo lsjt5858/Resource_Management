@@ -83,7 +83,7 @@ TESTS = (
 )
 
 
-def build_desktop(run, frontend, link, args, repo, working):
+def build_desktop(run, frontend, link, args, repo, working, target, sdk):
     desktop = repo / "desktop/Sources/ResourceManagement"
     logo = desktop / "Resources/ProjectLogo.png"
     name = "ResourceManagement_ResourceManagement.bundle"
@@ -106,9 +106,14 @@ extension Bundle {{
 }}
 ''')
     sources = sorted(desktop.glob("*.swift"))
+    raster = desktop.parent / "PlanetRaster"
+    raster_object = working / "PlanetRaster.o"
+    run(frontend.with_name("clang"), "-target", target, "-isysroot", sdk, "-I", raster / "include",
+        "-c", raster / "PlanetRaster.c", "-o", raster_object)
+    args = [*args, "-I", raster / "include"]
     app = working / "ResourceManagement"
     run(frontend, "-c", *args, "-module-name", "ResourceManagement", *sources, accessor, "-o", working / "ResourceManagement.o")
-    link(app, working / "ResourceManagement.o")
+    link(app, working / "ResourceManagement.o", raster_object)
     if not os.access(app, os.X_OK):
         raise RuntimeError(f"Missing desktop executable at {app}")
     print(f"Linked desktop (not launched): {app}", flush=True)
@@ -132,7 +137,7 @@ extension Bundle {{
     checks = working / "PresentationVerification.o"
     run(frontend, "-c", *args, "-D", "MOLE_MEMORY_CHECK", "-module-name", "PresentationVerification", test, runner, "-o", checks)
     executable = working / "verify-presentation"
-    link(executable, test_object, checks)
+    link(executable, test_object, checks, raster_object)
     run(executable, timeout=30)
 
 
@@ -162,7 +167,7 @@ def main():
     with runner.open("x", encoding="utf-8") as f:
         f.write(RUNNER)
     target = platform.machine() + "-apple-macosx14.0"
-    args = ["-target", target, "-swift-version", "6", "-sdk", sdk, "-enable-testing",
+    args = ["-target", target, "-swift-version", "6", "-package-name", "desktop", "-sdk", sdk, "-enable-testing",
             "-parse-as-library", "-I", working, "-module-cache-path", working / "ModuleCache",
             "-Xcc", "-fmodules-prune-interval=0"]
     def run(*command, timeout=None):
@@ -181,7 +186,7 @@ def main():
     link(executable, working / "Verification.o")
     run(executable, working, timeout=30)
     if len(sys.argv) == 3:
-        build_desktop(run, frontend, link, args, repo, working)
+        build_desktop(run, frontend, link, args, repo, working, target, sdk)
 
 
 if __name__ == "__main__":

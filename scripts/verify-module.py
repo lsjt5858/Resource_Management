@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # Keep exact discovered identifiers here, not broad substrings or whole targets.
 SWIFT = {
     "optimize-flow": (
+        "DesktopPresentationTests.OptimizeFlowTests/openingOptimizeTabNeverRequestsAnInspection()",
+        "DesktopPresentationTests.OptimizeFlowTests/maintenanceNeedsACompletedInspectionWithReadyItems()",
         "DesktopPresentationTests.OptimizeFlowTests/optimizeRunsRealStepsAndReturnsFromTheGroupedReport()",
         "DesktopPresentationTests.OptimizeFlowTests/optimizeReadOnlyInspectionCannotCountCandidatesAsMaintained()",
         "DesktopPresentationTests.OptimizeFlowTests/stoppedOptimizationCannotReplaceANewerInspectionOrLoseAFinishedAction()",
@@ -64,7 +66,12 @@ SWIFT = {
         "DesktopPresentationTests.twoCleanPlanetsFollowDistinctArcsIntoAndOutOfTheSameCenter()",
     ),
     "optimize-command": ("ResourceCoreTests.appCommandAuditRejectsBrokenHelpersValidAppsAndUnrelatedLinks()",),
-    "planet-motion": ("DesktopPresentationTests.planetTexturesRotateContinuouslyAtDisplayRefresh()",),
+    "planet-motion": (
+        "DesktopPresentationTests.nativePlanetTexturePreservesFineMeridiansInsteadOfUpscalingABlurredImage()",
+        "DesktopPresentationTests.cleanHomeShowsTheTwoPlanetSizesInANativeRetinaWindow()",
+        "DesktopPresentationTests.planetTexturesRotateContinuouslyAtDisplayRefresh()",
+        "DesktopPresentationTests.retinaPlanetFramesRetainEnoughDetailForTheHomepage()",
+    ),
     "app-local-metadata": (
         "ResourceCoreTests.appLocalMetadataReadsVersionAndDatesFromFixtureBundle()",
         "ResourceCoreTests.appLocalMetadataRelativeAndDateLabels()",

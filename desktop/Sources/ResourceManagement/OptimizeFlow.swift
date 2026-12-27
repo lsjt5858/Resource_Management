@@ -21,7 +21,6 @@ final class OptimizeFlow: ObservableObject {
     private(set) var plan: [OptimizeStep] = []
     private var job: Task<Void, Never>?
     private var generation = UUID()
-    private var hasEntered = false
     var completed: [Row] { rows.filter { !$0.step.repair && $0.observation.state == .done } }
     var repairs: [Row] { rows.filter(\.step.repair) }
     var skipped: [Row] {
@@ -32,6 +31,10 @@ final class OptimizeFlow: ObservableObject {
     }
     var failed: [Row] { rows.filter { !$0.step.repair && $0.observation.state == .failed } }
     var available: [Row] { rows.filter { !$0.step.repair && $0.observation.state == .ready } }
+    var readySteps: [OptimizeStep] { rows.compactMap { $0.observation.state == .ready ? $0.step : nil } }
+    var canRequestMaintenance: Bool {
+        screen == .summary && mode == .inspect && !interrupted && !readySteps.isEmpty
+    }
     var coversNavigation: Bool { screen == .details || screen == .tools }
     private let worker: Worker
     private let steps: () -> [OptimizeStep]
@@ -41,16 +44,21 @@ final class OptimizeFlow: ObservableObject {
     }
 
     func enter(preview: Bool) {
-        guard !preview, !hasEntered else { return }
-        hasEntered = true
-        start(.inspect)
+        guard !preview, job == nil, screen != .landing else { return }
+        showLanding()
     }
 
     @discardableResult
     func start(_ next: OptimizeLocalPass.Mode) -> Task<Void, Never>? {
-        guard job == nil else { return nil }
+        guard job == nil, next != .maintain || canRequestMaintenance else { return nil }
+        // Use exactly the reviewed report for this confirmation. Only ready steps
+        // reach the maintenance worker, which checks them again before acting.
+        let review = next == .maintain ? rows : []
+        let retained = Dictionary(uniqueKeysWithValues: review.filter { $0.observation.state != .ready }
+            .map { ($0.step, $0.observation) })
         let ticket = UUID()
-        generation = ticket; plan = steps(); mode = next; rows = []; interrupted = false; stopping = false
+        generation = ticket; plan = next == .maintain ? review.map(\.step) : steps()
+        mode = next; rows = []; interrupted = false; stopping = false
         waiting = next == .maintain
         current = waiting ? nil : plan.first; screen = .running
         let task = Task { @MainActor in
@@ -58,7 +66,7 @@ final class OptimizeFlow: ObservableObject {
                 _ = await OperationQueueCenterController.shared.enqueue(kind: .optimize, title: "系统维护") { [self] in
                     guard generation == ticket, !stopping else { return .skipped("已停止") }
                     waiting = false
-                    await process(ticket, next)
+                    await process(ticket, next, retaining: retained)
                     if rows.contains(where: { $0.observation.state == .failed }) { return .failed("部分维护未成功") }
                     if rows.count < plan.count { return .skipped("本轮提前停止") }
                     let changed = rows.filter { $0.observation.state == .done }.count
@@ -73,13 +81,15 @@ final class OptimizeFlow: ObservableObject {
         return task
     }
 
-    private func process(_ ticket: UUID, _ mode: OptimizeLocalPass.Mode) async {
+    private func process(_ ticket: UUID, _ mode: OptimizeLocalPass.Mode, retaining: [OptimizeStep: OptimizeObservation] = [:]) async {
         let deadline = ContinuousClock.now + .seconds(55)
         for step in plan {
             guard generation == ticket, !Task.isCancelled, !stopping else { return }
             current = step
             let value: OptimizeObservation
-            if ContinuousClock.now >= deadline {
+            if let reviewed = retaining[step] {
+                value = reviewed
+            } else if ContinuousClock.now >= deadline {
                 value = .init(.unavailable, "本轮检查预算已用完，未核实")
             } else {
                 do { value = try await worker(step, mode) }
@@ -105,5 +115,8 @@ final class OptimizeFlow: ObservableObject {
     func tools() { if screen == .details || screen == .landing { fromTools = screen; screen = .tools } }
     private var fromTools = Screen.details
     func closeTools() { if screen == .tools { screen = fromTools } }
-    func rest() { if screen == .summary { screen = .landing } }
+    func rest() { if screen == .summary { showLanding() } }
+    private func showLanding() {
+        mode = .inspect; rows = []; plan = []; interrupted = false; screen = .landing
+    }
 }

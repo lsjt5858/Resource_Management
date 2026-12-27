@@ -10,7 +10,7 @@ struct OptimizeCommandPage: View {
     private let accent = Color(red: 0.78, green: 0.72, blue: 0.66)
 
     var body: some View {
-        Group {
+        ZStack {
             switch flow.screen {
             case .details: detailPage
             case .tools:
@@ -22,12 +22,12 @@ struct OptimizeCommandPage: View {
             }
         }
         .onAppear { flow.enter(preview: preview) }
-        .onDisappear { if !preview { flow.stop() } }
+        .onDisappear { confirm = false; if !preview { flow.stop() } }
         .confirmationDialog("执行系统维护？", isPresented: $confirm, titleVisibility: .visible) {
             Button("执行维护") { if !preview { flow.start(.maintain) } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将刷新快速查看和文件缩略图，并尝试重启当前用户已运行的输入法、Spotlight、通知中心和接力服务。其他项目只检查，不清空剪贴板或数据库，不弹出磁盘，也不请求管理员权限。")
+            Text("本次将处理：\(flow.readySteps.map(\.title).joined(separator: "、"))。执行前会再次检查是否适用。")
         }
     }
 
@@ -35,7 +35,7 @@ struct OptimizeCommandPage: View {
         switch flow.screen {
         case .running: return flow.mode == .maintain ? "正在执行系统维护" : "正在检查系统维护"
         case .summary:
-            if flow.interrupted { return "本轮维护已停止" }
+            if flow.interrupted { return flow.mode == .inspect ? "本轮检查已停止" : "本轮维护已停止" }
             if flow.mode == .inspect { return "系统检查完成" }
             if !flow.failed.isEmpty || flow.repairs.contains(where: { $0.observation.state == .failed }) { return "系统维护已结束，部分项目失败" }
             if !flow.rows.contains(where: { $0.observation.state == .done }) {
@@ -61,15 +61,18 @@ struct OptimizeCommandPage: View {
                     case .running: history(tight: tight)
                     case .summary:
                         if flow.mode == .inspect {
-                            Button("执行系统维护") { confirm = true }
-                                .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview)
+                            if flow.canRequestMaintenance {
+                                Button("执行系统维护") { confirm = true }
+                                    .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview)
+                            } else {
+                                inspectionButton("重新检查")
+                            }
                         } else {
                             Button("水星，休息吧", action: flow.rest)
                                 .buttonStyle(MercuryButtonStyle()).accessibilityIdentifier("optimize.rest")
                         }
                     default:
-                        Button("优化 Mac") { confirm = true }.buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview)
-                        Button("只读检查") { if !preview { flow.start(.inspect) } }.buttonStyle(.link).disabled(preview)
+                        inspectionButton("开始检查")
                     }
                 }
                 .frame(maxWidth: max(1, min(560, size.width - 48)))
@@ -77,6 +80,12 @@ struct OptimizeCommandPage: View {
                 .padding(.top, size.height * (tight ? 0.57 : 0.653))
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func inspectionButton(_ title: String) -> some View {
+        Button(title) { if !preview { flow.start(.inspect) } }
+            .buttonStyle(DashboardHeroButtonStyle(sampleAppearance: preview)).disabled(preview)
+            .accessibilityIdentifier("optimize.inspect")
     }
 
     @ViewBuilder private var caption: some View {
@@ -97,7 +106,7 @@ struct OptimizeCommandPage: View {
                 symbol: nil, action: flow.details)
                 .fixedSize().frame(minHeight: 20)
         default:
-            Text("按本机状态检查维护项，确认后执行。").font(.callout).foregroundStyle(.secondary)
+            Text("先检查本机状态，再决定是否执行维护。").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -151,7 +160,10 @@ struct OptimizeCommandPage: View {
     }
 
     private var summaryLine: String {
-        if flow.mode == .inspect { return "已检查 \(flow.rows.count) 项 · 可执行 \(flow.available.count) 项维护" }
+        if flow.mode == .inspect {
+            let services = flow.readySteps.filter(\.repair).count
+            return "已检查 \(flow.rows.count) 项 · 可执行 \(flow.available.count) 项维护" + (services > 0 ? " · 可刷新 \(services) 项服务" : "")
+        }
         return "已优化 \(flow.completed.count) 项 · \(flow.skipped.count) 项跳过"
             + (flow.failed.isEmpty ? "" : " · \(flow.failed.count) 项失败")
     }

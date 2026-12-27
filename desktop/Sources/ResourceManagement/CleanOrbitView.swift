@@ -40,8 +40,7 @@ struct CleanOrbitView<Actions: View, Extras: View>: View {
     private func orbitingBody(_ page: DesktopPage, selected: Bool, size: CGSize, diameter: CGFloat) -> some View {
         let isMoon = page == .ai
         return Button(action: { if !selected && canSwitch { switchMode() } }) {
-            DashboardCenterpiece(page: page, diameter: diameter)
-                .scaleEffect(selected ? 1 : 0.16)
+            DashboardCenterpiece(page: page, diameter: selected ? diameter : diameter * 0.16)
                 .frame(width: selected ? diameter : max(44, diameter * 0.16),
                        height: selected ? diameter : max(44, diameter * 0.16))
                 .contentShape(Circle())
